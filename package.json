@@ -1,0 +1,29 @@
+{
+  "name": "yastr",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "vitest run",
+    "build": "npm run build --workspace=@yastr/ontology && npm run build --workspace=@yastr/engine && npm run build --workspace=@yastr/web",
+    "sync:day1": "npm run generate:day1 --workspace=@yastr/sync-agent",
+    "sync:day2": "npm run generate:day2 --workspace=@yastr/sync-agent",
+    "sync:north": "npm run generate:north --workspace=@yastr/sync-agent",
+    "smoke:local": "node scripts/e2e-smoke.mjs",
+    "db:generate": "npm run db:generate --workspace=@yastr/api",
+    "db:migrate:local": "npm run db:migrate:local --workspace=@yastr/api",
+    "db:seed:local": "npm run db:seed:local --workspace=@yastr/api",
+    "dev:api": "npm run dev --workspace=@yastr/api",
+    "dev:engine": "npm run dev --workspace=@yastr/engine",
+    "dev:web": "npm run dev --workspace=@yastr/web"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.2",
+    "vitest": "^3.1.1"
+  }
+}

@@ -1,0 +1,11 @@
+# Local Cloudflare Worker secrets template (copy to apps/api/.dev.vars — NEVER commit .dev.vars)
+# In production, set these via `wrangler secret put <NAME> --env production`
+
+SESSION_SECRET=replace-with-random-32-byte-hex
+ENGINE_INTERNAL_TOKEN=replace-with-shared-engine-token
+
+# Email delivery (leave EMAIL_MODE=dry_run locally; set OAuth token only when enabling graph or gmail)
+EMAIL_MODE=dry_run
+EMAIL_FROM=accounts@example.com
+MS_GRAPH_ACCESS_TOKEN=
+GMAIL_ACCESS_TOKEN=

@@ -1,0 +1,61 @@
+name = "yastr-mvp"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+compatibility_flags = ["nodejs_compat"]
+
+[assets]
+directory = "../web/dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "yastr-db"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "drizzle"
+
+[[r2_buckets]]
+binding = "DATA_LAKE"
+bucket_name = "yastr-data-lake"
+
+[vars]
+APP_VERSION = "0.1.0"
+EMAIL_MODE = "dry_run"
+DAILY_EMAIL_LIMIT = "50"
+ENGINE_URL = "http://127.0.0.1:8080"
+SESSION_COOKIE_SECURE = "false"
+
+# Production environment enables the native DuckDB Cloudflare Container
+[env.production]
+name = "yastr-mvp"
+
+[env.production.vars]
+APP_VERSION = "0.1.0"
+EMAIL_MODE = "dry_run" # Switch to "graph" or "gmail" after setting OAuth secrets
+DAILY_EMAIL_LIMIT = "50"
+SESSION_COOKIE_SECURE = "true"
+
+[[env.production.d1_databases]]
+binding = "DB"
+database_name = "yastr-db"
+database_id = "<PROD_D1_DATABASE_ID>"
+migrations_dir = "drizzle"
+
+[[env.production.r2_buckets]]
+binding = "DATA_LAKE"
+bucket_name = "yastr-data-lake"
+
+[[env.production.containers]]
+class_name = "EngineContainer"
+image = "../engine/Dockerfile"
+max_instances = 3
+instance_type = "standard-1"
+
+[[env.production.durable_objects.bindings]]
+name = "ENGINE_CONTAINER"
+class_name = "EngineContainer"
+
+[[env.production.migrations]]
+tag = "v1"
+new_sqlite_classes = ["EngineContainer"]

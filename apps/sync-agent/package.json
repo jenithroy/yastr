@@ -1,0 +1,19 @@
+{
+  "name": "@yastr/sync-agent",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "generate:day1": "node --import tsx src/cli.ts generate --company comp_thames --wave day_1 --run-id run_thames_day1",
+    "generate:day2": "node --import tsx src/cli.ts generate --company comp_thames --wave day_2 --run-id run_thames_day2",
+    "generate:north": "node --import tsx src/cli.ts generate --company comp_north --wave day_1 --run-id run_north_day1"
+  },
+  "dependencies": {
+    "@yastr/ontology": "*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.10",
+    "tsx": "^4.19.3"
+  }
+}

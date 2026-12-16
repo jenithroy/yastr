@@ -1,0 +1,272 @@
+import {
+  index,
+  integer,
+  primaryKey,
+  sqliteTable,
+  text,
+} from 'drizzle-orm/sqlite-core';
+
+// ============================================================================
+// APP ZONE (OLTP transactional state — non-rebuildable, backed up)
+// ============================================================================
+
+export const companies = sqliteTable('companies', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  r2Prefix: text('r2_prefix').notNull(),
+  dailyEmailLimit: integer('daily_email_limit').notNull().default(50),
+  createdAt: text('created_at').notNull(),
+});
+
+export const users = sqliteTable(
+  'users',
+  {
+    id: text('id').primaryKey(),
+    companyId: text('company_id')
+      .notNull()
+      .references(() => companies.id),
+    email: text('email').notNull().unique(),
+    passwordHash: text('password_hash').notNull(),
+    name: text('name').notNull(),
+    role: text('role', {
+      enum: ['owner', 'credit_control', 'sales_rep', 'admin'],
+    }).notNull(),
+    repCode: text('rep_code'),
+    active: integer('active', { mode: 'boolean' }).notNull().default(true),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [index('idx_users_company').on(table.companyId)],
+);
+
+export const sessions = sqliteTable(
+  'sessions',
+  {
+    id: text('id').primaryKey(), // SHA-256 hash of opaque session token
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id),
+    companyId: text('company_id')
+      .notNull()
+      .references(() => companies.id),
+    expiresAt: text('expires_at').notNull(),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [index('idx_sessions_user').on(table.userId)],
+);
+
+export const identityCrosswalk = sqliteTable(
+  'identity_crosswalk',
+  {
+    companyId: text('company_id')
+      .notNull()
+      .references(() => companies.id),
+    sourceSystem: text('source_system').notNull(),
+    entityType: text('entity_type').notNull(), // e.g. 'customer', 'product'
+    sourceId: text('source_id').notNull(),
+    goldenId: text('golden_id').notNull(), // Immutable once minted
+    matchKey: text('match_key').notNull(),
+    firstSeenRunId: text('first_seen_run_id').notNull(),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.companyId, table.sourceSystem, table.entityType, table.sourceId],
+    }),
+    index('idx_crosswalk_match').on(table.companyId, table.entityType, table.matchKey),
+    index('idx_crosswalk_golden').on(table.companyId, table.goldenId),
+  ],
+);
+
+export const identityRedirects = sqliteTable(
+  'identity_redirects',
+  {
+    id: text('id').primaryKey(),
+    companyId: text('company_id')
+      .notNull()
+      .references(() => companies.id),
+    fromGoldenId: text('from_golden_id').notNull(),
+    toGoldenId: text('to_golden_id').notNull(),
+    reason: text('reason').notNull(),
+    mergedBy: text('merged_by').notNull(),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [
+    index('idx_redirects_from').on(table.companyId, table.fromGoldenId),
+  ],
+);
+
+export const actions = sqliteTable(
+  'actions',
+  {
+    id: text('id').primaryKey(), // Deterministic SHA-256 hash
+    companyId: text('company_id')
+      .notNull()
+      .references(() => companies.id),
+    playbook: text('playbook', {
+      enum: ['overdue_invoices', 'dormant_accounts'],
+    }).notNull(),
+    actionType: text('action_type', { enum: ['send_email'] }).notNull(),
+    subjectType: text('subject_type').notNull().default('customer'),
+    subjectId: text('subject_id').notNull(), // golden customer_id
+    subjectName: text('subject_name').notNull(),
+    repCode: text('rep_code').notNull(),
+    title: text('title').notNull(),
+    impactPence: integer('impact_pence').notNull(),
+    urgency: text('urgency', { enum: ['high', 'medium', 'low'] }).notNull(),
+    status: text('status', {
+      enum: ['open', 'approved', 'scheduled', 'done', 'dismissed', 'resolved'],
+    }).notNull(),
+    evidenceJson: text('evidence_json').notNull(),
+    draftJson: text('draft_json').notNull(),
+    scheduledFor: text('scheduled_for'),
+    runId: text('run_id').notNull(),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [
+    index('idx_actions_company_status').on(table.companyId, table.status),
+    index('idx_actions_company_rep').on(table.companyId, table.repCode),
+    index('idx_actions_subject').on(table.companyId, table.subjectId),
+  ],
+);
+
+export const actionDecisions = sqliteTable(
+  'action_decisions',
+  {
+    id: text('id').primaryKey(),
+    companyId: text('company_id')
+      .notNull()
+      .references(() => companies.id),
+    actionId: text('action_id')
+      .notNull()
+      .references(() => actions.id),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id),
+    decision: text('decision', {
+      enum: ['approve', 'dismiss', 'schedule'],
+    }).notNull(),
+    editedDraftJson: text('edited_draft_json'),
+    note: text('note'),
+    emailMessageId: text('email_message_id'),
+    deliveryMode: text('delivery_mode', { enum: ['dry_run', 'graph', 'gmail'] }),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [
+    index('idx_decisions_action').on(table.companyId, table.actionId),
+    index('idx_decisions_created').on(table.companyId, table.createdAt),
+  ],
+);
+
+export const actionOutcomes = sqliteTable(
+  'action_outcomes',
+  {
+    id: text('id').primaryKey(),
+    companyId: text('company_id')
+      .notNull()
+      .references(() => companies.id),
+    actionId: text('action_id')
+      .notNull()
+      .references(() => actions.id),
+    outcomeType: text('outcome_type', {
+      enum: ['invoice_paid', 'customer_reordered'],
+    }).notNull(),
+    recoveredPence: integer('recovered_pence').notNull(),
+    evidenceJson: text('evidence_json').notNull(),
+    detectedRunId: text('detected_run_id').notNull(),
+    detectedAt: text('detected_at').notNull(),
+  },
+  (table) => [index('idx_outcomes_action').on(table.companyId, table.actionId)],
+);
+
+export const notes = sqliteTable(
+  'notes',
+  {
+    id: text('id').primaryKey(),
+    companyId: text('company_id')
+      .notNull()
+      .references(() => companies.id),
+    objectType: text('object_type').notNull(),
+    objectId: text('object_id').notNull(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id),
+    body: text('body').notNull(),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [index('idx_notes_object').on(table.companyId, table.objectType, table.objectId)],
+);
+
+// ============================================================================
+// META ZONE (Pipeline runs, data checks, transform versions, append-only audit)
+// ============================================================================
+
+export const pipelineRuns = sqliteTable(
+  'pipeline_runs',
+  {
+    id: text('id').primaryKey(),
+    companyId: text('company_id')
+      .notNull()
+      .references(() => companies.id),
+    status: text('status', {
+      enum: ['running', 'failed_checks', 'failed', 'succeeded'],
+    }).notNull(),
+    transformVersion: text('transform_version').notNull(),
+    rawPrefix: text('raw_prefix').notNull(),
+    ontPrefix: text('ont_prefix'),
+    rowCountsJson: text('row_counts_json'),
+    startedAt: text('started_at').notNull(),
+    finishedAt: text('finished_at'),
+    errorMessage: text('error_message'),
+  },
+  (table) => [index('idx_runs_company_started').on(table.companyId, table.startedAt)],
+);
+
+export const dataChecks = sqliteTable(
+  'data_checks',
+  {
+    id: text('id').primaryKey(),
+    companyId: text('company_id')
+      .notNull()
+      .references(() => companies.id),
+    runId: text('run_id')
+      .notNull()
+      .references(() => pipelineRuns.id),
+    checkName: text('check_name').notNull(),
+    passed: integer('passed', { mode: 'boolean' }).notNull(),
+    actualValue: text('actual_value').notNull(),
+    threshold: text('threshold').notNull(),
+    detailsJson: text('details_json'),
+    checkedAt: text('checked_at').notNull(),
+  },
+  (table) => [index('idx_checks_run').on(table.companyId, table.runId)],
+);
+
+export const transformVersions = sqliteTable('transform_versions', {
+  version: text('version').primaryKey(),
+  gitSha: text('git_sha').notNull(),
+  sqlHash: text('sql_hash').notNull(),
+  appliedAt: text('applied_at').notNull(),
+});
+
+/**
+ * Append-only audit log. Never update or delete rows in this table.
+ */
+export const auditEvents = sqliteTable(
+  'audit_events',
+  {
+    id: text('id').primaryKey(),
+    companyId: text('company_id').notNull(),
+    userId: text('user_id'),
+    role: text('role'),
+    eventType: text('event_type').notNull(),
+    resourceType: text('resource_type').notNull(),
+    resourceId: text('resource_id'),
+    metadataJson: text('metadata_json'),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [
+    index('idx_audit_company_created').on(table.companyId, table.createdAt),
+    index('idx_audit_event_type').on(table.companyId, table.eventType),
+  ],
+);

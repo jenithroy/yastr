@@ -1,0 +1,25 @@
+{
+  "name": "@yastr/api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "db:generate": "drizzle-kit generate",
+    "db:migrate:local": "wrangler d1 migrations apply yastr-db --local",
+    "db:seed:local": "node --import tsx src/db/seed.ts && wrangler d1 execute yastr-db --local --file=./drizzle/seed.local.sql"
+  },
+  "dependencies": {
+    "@yastr/ontology": "*",
+    "drizzle-orm": "^0.41.0",
+    "hono": "^4.7.4",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250321.0",
+    "drizzle-kit": "^0.30.6",
+    "tsx": "^4.19.3",
+    "wrangler": "^4.4.0"
+  }
+}
