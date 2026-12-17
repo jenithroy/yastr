@@ -38,6 +38,7 @@ interface Scenario {
 
 interface OutcomeState {
   label: string;
+  shortLabel: string;
   glow: number;
   checkProgress: number;
 }
@@ -282,11 +283,11 @@ export function LandingPage() {
     const mouse = { x: -9999, y: -9999, active: false };
     let hoveredNodeId: NodeId | null = null;
 
-    const outcomes: OutcomeState[] = [
-      { label: 'Invoice chased automatically', glow: 0, checkProgress: 0 },
-      { label: 'Schedule re-balanced', glow: 0, checkProgress: 0 },
-      { label: 'Client updated in 2s', glow: 0, checkProgress: 0 },
-      { label: 'Margin optimized', glow: 0, checkProgress: 0 },
+  const outcomes: Array<{ label: string; shortLabel: string; glow: number; checkProgress: number }> = [
+      { label: 'Invoice chased automatically', shortLabel: 'Invoice chased', glow: 0, checkProgress: 0 },
+      { label: 'Schedule re-balanced', shortLabel: 'Re-scheduled', glow: 0, checkProgress: 0 },
+      { label: 'Client updated in 2s', shortLabel: 'Client updated', glow: 0, checkProgress: 0 },
+      { label: 'Margin optimized', shortLabel: 'Margin lifted', glow: 0, checkProgress: 0 },
     ];
 
     let layout: CanvasLayout = {
@@ -322,31 +323,41 @@ export function LandingPage() {
     let rafId = 0;
 
     function computeLayout() {
-      const isCompact = width < 768;
-      const padX = isCompact ? 14 : 32;
+      const isMobile = width < 640;
+      const isCompact = width < 960;
+      const padX = isMobile ? 12 : isCompact ? 18 : 32;
       const headerBottomY = height - 14;
-      const topSafeY = isCompact ? 46 : 64;
+      const topSafeY = isMobile ? 44 : isCompact ? 50 : 64;
       const usableH = Math.max(140, headerBottomY - topSafeY - 18);
 
-      const stage1End = width * (isCompact ? 0.25 : 0.26);
-      const stage2End = width * 0.72;
+      const stage1End = width * (isMobile ? 0.22 : 0.26);
+      const stage2End = width * (isMobile ? 0.64 : 0.72);
 
-      const s2Left = stage1End + (isCompact ? 14 : 26);
-      const s2Right = stage2End - (isCompact ? 14 : 26);
-      const s2W = Math.max(120, s2Right - s2Left);
+      const s2Left = stage1End + (isMobile ? 10 : isCompact ? 16 : 26);
+      const s2Right = stage2End - (isMobile ? 10 : isCompact ? 16 : 26);
+      const s2W = Math.max(110, s2Right - s2Left);
       const s2CenterY = topSafeY + usableH * 0.52;
 
-      const nodeW = isCompact ? 68 : 96;
-      const nodeH = isCompact ? 28 : 34;
+      const nodeW = isMobile ? Math.min(58, Math.floor(s2W * 0.42)) : isCompact ? 76 : 96;
+      const nodeH = isMobile ? 25 : isCompact ? 29 : 34;
 
-      const defs: ReadonlyArray<{ id: NodeId; rx: number; ry: number; meta: string }> = [
-        { id: 'CLIENT', rx: 0.14, ry: 0.22, meta: 'OBJECT: CLIENT // 4 LIVE RULES' },
-        { id: 'TEAM', rx: 0.14, ry: 0.78, meta: 'OBJECT: TEAM // 5 LIVE RULES' },
-        { id: 'RULES', rx: 0.5, ry: 0.18, meta: 'CORE ENGINE // SELF-IMPROVING' },
-        { id: 'WORKFLOW', rx: 0.5, ry: 0.82, meta: 'OBJECT: WORKFLOW // 6 LIVE RULES' },
-        { id: 'INVOICE', rx: 0.86, ry: 0.26, meta: 'OBJECT: INVOICE // 3 LIVE RULES' },
-        { id: 'JOB', rx: 0.86, ry: 0.74, meta: 'OBJECT: JOB // 4 LIVE RULES' },
-      ];
+      const defs: ReadonlyArray<{ id: NodeId; rx: number; ry: number; meta: string }> = isMobile
+        ? [
+            { id: 'CLIENT', rx: 0.26, ry: 0.18, meta: 'OBJECT: CLIENT // 4 LIVE RULES' },
+            { id: 'RULES', rx: 0.74, ry: 0.18, meta: 'CORE ENGINE // SELF-IMPROVING' },
+            { id: 'TEAM', rx: 0.26, ry: 0.5, meta: 'OBJECT: TEAM // 5 LIVE RULES' },
+            { id: 'INVOICE', rx: 0.74, ry: 0.5, meta: 'OBJECT: INVOICE // 3 LIVE RULES' },
+            { id: 'WORKFLOW', rx: 0.26, ry: 0.82, meta: 'OBJECT: WORKFLOW // 6 LIVE RULES' },
+            { id: 'JOB', rx: 0.74, ry: 0.82, meta: 'OBJECT: JOB // 4 LIVE RULES' },
+          ]
+        : [
+            { id: 'CLIENT', rx: 0.14, ry: 0.22, meta: 'OBJECT: CLIENT // 4 LIVE RULES' },
+            { id: 'TEAM', rx: 0.14, ry: 0.78, meta: 'OBJECT: TEAM // 5 LIVE RULES' },
+            { id: 'RULES', rx: 0.5, ry: 0.18, meta: 'CORE ENGINE // SELF-IMPROVING' },
+            { id: 'WORKFLOW', rx: 0.5, ry: 0.82, meta: 'OBJECT: WORKFLOW // 6 LIVE RULES' },
+            { id: 'INVOICE', rx: 0.86, ry: 0.26, meta: 'OBJECT: INVOICE // 3 LIVE RULES' },
+            { id: 'JOB', rx: 0.86, ry: 0.74, meta: 'OBJECT: JOB // 4 LIVE RULES' },
+          ];
 
       nodes = {};
       nodeList = [];
@@ -357,7 +368,7 @@ export function LandingPage() {
           id: d.id,
           x,
           y,
-          w: d.id === 'RULES' ? (isCompact ? 86 : 118) : nodeW,
+          w: d.id === 'RULES' ? (isMobile ? Math.min(68, Math.floor(s2W * 0.48)) : isCompact ? 94 : 118) : nodeW,
           h: nodeH,
           meta: d.meta,
           glow: 0,
@@ -375,11 +386,11 @@ export function LandingPage() {
         }
       }
 
-      const s3Left = stage2End + (isCompact ? 12 : 24);
+      const s3Left = stage2End + (isMobile ? 10 : isCompact ? 14 : 24);
       const s3Right = width - padX;
-      const cardW = Math.max(96, s3Right - s3Left);
-      const cardH = isCompact ? 30 : 34;
-      const cardGap = isCompact ? 10 : 12;
+      const cardW = Math.max(72, s3Right - s3Left);
+      const cardH = isMobile ? 28 : isCompact ? 30 : 34;
+      const cardGap = isMobile ? 8 : isCompact ? 10 : 12;
       const totalStackH = outcomes.length * cardH + (outcomes.length - 1) * cardGap;
       const stackStartY = s2CenterY - totalStackH * 0.5;
 
@@ -924,12 +935,12 @@ export function LandingPage() {
         ctx.stroke();
         ctx.restore();
 
-        const cx = card.x + 15;
+        const cx = card.x + (layout.isCompact ? 12 : 15);
         const cy = card.y + card.h * 0.5;
         const checked = state.checkProgress > 0.1;
 
         ctx.beginPath();
-        ctx.arc(cx, cy, 6.5, 0, Math.PI * 2);
+        ctx.arc(cx, cy, layout.isCompact ? 5.5 : 6.5, 0, Math.PI * 2);
         ctx.fillStyle = checked ? `rgba(255, 255, 255, ${0.25 + g * 0.75})` : 'transparent';
         ctx.fill();
         ctx.strokeStyle = `rgba(255, 255, 255, ${0.35 + g * 0.65})`;
@@ -937,19 +948,21 @@ export function LandingPage() {
         ctx.stroke();
 
         if (checked) {
-          ctx.font = `700 8.5px ${FONT_STACK}`;
+          ctx.font = `700 8px ${FONT_STACK}`;
           ctx.fillStyle = g > 0.3 ? '#050505' : '#FFFFFF';
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
           ctx.fillText('✓', cx, cy + 0.5);
         }
 
-        ctx.font = layout.isCompact ? `400 9.5px ${FONT_STACK}` : `400 11px ${FONT_STACK}`;
+        const textStartX = card.x + (layout.isCompact ? 22 : 28);
+        ctx.font = layout.isCompact ? `400 9px ${FONT_STACK}` : `400 11px ${FONT_STACK}`;
         ctx.fillStyle = `rgba(255, 255, 255, ${0.62 + g * 0.38})`;
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
-        const maxTextW = card.w - 34;
-        ctx.fillText(state.label, card.x + 28, cy + 0.5, maxTextW);
+        const maxTextW = Math.max(24, card.w - (layout.isCompact ? 27 : 34));
+        const outcomeText = width < 640 ? state.shortLabel : state.label;
+        ctx.fillText(outcomeText, textStartX, cy + 0.5, maxTextW);
       }
 
       /* 4. STAGE 4: OVERHEAD SELF-IMPROVING FEEDBACK ARC -> RULES NODE */
@@ -1140,29 +1153,29 @@ export function LandingPage() {
   }
 
   return (
-    <div className="yastr-landing mono-grid-bg min-h-screen lg:h-screen lg:overflow-hidden flex flex-col justify-between text-white selection:bg-white selection:text-black">
+    <div className="yastr-landing mono-grid-bg min-h-[100dvh] xl:h-[100dvh] xl:overflow-hidden flex flex-col justify-between text-white selection:bg-white selection:text-black">
       {/* ==================== TOP NAVIGATION BAR ==================== */}
-      <header className="w-full max-w-[1440px] mx-auto px-5 sm:px-8 lg:px-12 pt-5 sm:pt-7 pb-2 flex items-center justify-between z-20 shrink-0">
+      <header className="w-full max-w-[1440px] mx-auto px-4 sm:px-8 lg:px-12 pt-4 sm:pt-7 pb-2 flex items-center justify-between gap-2 z-20 shrink-0">
         {/* Left: Monochrome Swiss Wordmark + Nav Links */}
-        <div className="flex items-center gap-7 sm:gap-10">
-          <a href="/" className="flex items-center focus:outline-none" aria-label="yastr home">
-            <span className="font-sans font-medium text-[21px] tracking-[-0.045em] text-white lowercase leading-none hover:opacity-80 transition-opacity">
+        <div className="flex items-center gap-4 sm:gap-10 min-w-0">
+          <a href="/" className="flex items-center focus:outline-none shrink-0" aria-label="yastr home">
+            <span className="font-sans font-medium text-[20px] sm:text-[21px] tracking-[-0.045em] text-white lowercase leading-none hover:opacity-80 transition-opacity">
               yastr
             </span>
           </a>
 
-          <nav className="flex items-center gap-5 sm:gap-7" aria-label="Primary">
+          <nav className="flex items-center gap-3.5 sm:gap-7" aria-label="Primary">
             <button
               type="button"
               onClick={() => setModalSection('Research')}
-              className="text-sm font-normal tracking-[-0.015em] text-subtext hover:text-white transition-colors py-1.5 px-1 cursor-pointer"
+              className="text-xs sm:text-sm font-normal tracking-[-0.015em] text-subtext hover:text-white transition-colors py-1.5 px-1 cursor-pointer"
             >
               Research
             </button>
             <button
               type="button"
               onClick={() => setModalSection('Blog')}
-              className="text-sm font-normal tracking-[-0.015em] text-subtext hover:text-white transition-colors py-1.5 px-1 cursor-pointer"
+              className="text-xs sm:text-sm font-normal tracking-[-0.015em] text-subtext hover:text-white transition-colors py-1.5 px-1 cursor-pointer"
             >
               Blog
             </button>
@@ -1170,10 +1183,10 @@ export function LandingPage() {
         </div>
 
         {/* Right: Minimalist Monochrome Status Badge with 1px Corner Brackets */}
-        <div className="corner-brackets border border-hairline bg-surface/90">
-          <div className="corner-brackets-inner px-3 sm:px-3.5 py-1.5 sm:py-2 flex items-center gap-2.5">
+        <div className="corner-brackets border border-hairline bg-surface/90 shrink-0">
+          <div className="corner-brackets-inner px-2.5 sm:px-3.5 py-1.5 sm:py-2 flex items-center gap-2 sm:gap-2.5">
             <span className="status-dot-pulse shrink-0" aria-hidden="true" />
-            <span className="font-mono text-[10px] sm:text-[11px] font-medium tracking-[0.14em] text-white uppercase">
+            <span className="font-mono text-[9.5px] sm:text-[11px] font-medium tracking-[0.14em] text-white uppercase whitespace-nowrap">
               COMING SOON
             </span>
           </div>
@@ -1181,21 +1194,21 @@ export function LandingPage() {
       </header>
 
       {/* ==================== CENTERED HERO SECTION ==================== */}
-      <main className="w-full max-w-4xl mx-auto px-5 sm:px-8 flex flex-col items-center justify-center text-center z-20 py-8 sm:py-10 lg:py-4 flex-1">
-        {/* Swiss Neo-Grotesque Headline (Pure White Period) */}
-        <h1 className="swiss-headline text-[2.45rem] sm:text-[3.75rem] lg:text-[4.6rem] text-white max-w-4xl">
-          Turning Businesses into code
-          <br className="hidden sm:inline" />
-          {' '}&amp; Making it self-improving.
+      <main className="w-full max-w-6xl mx-auto px-4 sm:px-8 flex flex-col items-center justify-center text-center z-20 py-6 sm:py-10 lg:py-6 flex-1">
+        {/* Swiss Neo-Grotesque Headline — strictly 2 balanced lines on Tablet & PC, clean on Mobile */}
+        <h1 className="swiss-headline text-[clamp(1.95rem,7.8vw,2.5rem)] sm:text-[clamp(2.25rem,5.7vw,4.6rem)] text-white max-w-full">
+          <span className="sm:whitespace-nowrap">Turning Businesses into code</span>
+          <br />
+          <span className="sm:whitespace-nowrap">&amp; Making it self-improving.</span>
         </h1>
 
         {/* Concise Muted Gray Sub-Headline */}
-        <p className="mt-4 sm:mt-5 text-sm sm:text-base lg:text-[1.05rem] text-subtext max-w-xl leading-relaxed font-normal tracking-[-0.01em]">
+        <p className="mt-4 sm:mt-5 text-[13.5px] sm:text-base lg:text-[1.05rem] text-subtext max-w-xl leading-relaxed font-normal tracking-[-0.01em] px-1 sm:px-0">
           The operating layer that compiles company operations into deterministic code and autonomous feedback loops.
         </p>
 
         {/* Clean Monochrome Waitlist Sign-Up Box */}
-        <div className="mt-7 sm:mt-8 w-full max-w-[520px]">
+        <div className="mt-6 sm:mt-8 w-full max-w-[520px]">
           <div className="corner-brackets p-[4px] border border-hairline bg-surface/85">
             <div className="corner-brackets-inner">
               {!confirmed ? (
@@ -1220,14 +1233,14 @@ export function LandingPage() {
                       if (formError) setFormError(null);
                     }}
                     placeholder="ENTER YOUR WORK EMAIL"
-                    className="yastr-input flex-1 bg-obsidian border border-white/25 px-4 py-3.5 font-mono text-xs sm:text-[13px] tracking-wider text-white placeholder:text-muted transition-colors rounded-none"
+                    className="yastr-input flex-1 min-h-[44px] bg-obsidian border border-white/25 px-4 py-3 sm:py-3.5 font-mono text-base sm:text-[13px] tracking-wider text-white placeholder:text-xs sm:placeholder:text-[13px] placeholder:text-muted transition-colors rounded-none"
                     required
                   />
                   <button
                     id="submit-btn"
                     type="submit"
                     disabled={submitting}
-                    className="bg-white hover:bg-silver active:scale-[0.99] text-black font-mono font-semibold text-xs sm:text-[13px] tracking-[0.1em] px-5 py-3.5 uppercase transition-all flex items-center justify-center gap-2 shrink-0 cursor-pointer rounded-none disabled:opacity-80"
+                    className="min-h-[44px] bg-white hover:bg-silver active:scale-[0.99] text-black font-mono font-semibold text-xs sm:text-[13px] tracking-[0.1em] px-5 py-3 sm:py-3.5 uppercase transition-all flex items-center justify-center gap-2 shrink-0 cursor-pointer rounded-none disabled:opacity-80"
                   >
                     <span id="submit-btn-label">
                       {submitting ? 'COMPILING...' : 'REQUEST ACCESS'}
@@ -1290,7 +1303,7 @@ export function LandingPage() {
       {/* ==================== BOTTOM FULL-WIDTH MONOCHROME ANIMATION ==================== */}
       <section
         aria-label="Live monochrome architectural visualization of Yastr compiling business operations into self-improving code"
-        className="relative w-full h-[320px] sm:h-[360px] lg:h-[44vh] min-h-[300px] max-h-[440px] shrink-0 overflow-hidden z-10 border-t border-hairline/70 cursor-pointer"
+        className="relative w-full h-[290px] sm:h-[340px] lg:h-[40vh] min-h-[260px] max-h-[430px] shrink-0 overflow-hidden z-10 border-t border-hairline/70 cursor-pointer"
       >
         <canvas ref={canvasRef} id="architecture-canvas" className="block w-full h-full" />
       </section>
