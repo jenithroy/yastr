@@ -1,11 +1,152 @@
 @import "tailwindcss";
 
+@theme {
+  --color-obsidian: #050505;
+  --color-surface: #0A0A0A;
+  --color-hairline: #262626;
+  --color-muted: #737373;
+  --color-subtext: #A3A3A3;
+  --color-silver: #D4D4D4;
+}
+
 @layer base {
   :root {
     --radius: 0.5rem;
+    --bg-obsidian: #050505;
+    --bg-surface: #0A0A0A;
+    --border-hairline: #262626;
+    --text-primary: #FFFFFF;
+    --text-secondary: #A3A3A3;
+    --text-muted: #737373;
   }
 
   body {
     font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    overflow-x: hidden;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
+}
+
+/* ==================== LANDING PAGE MONOCHROME SWISS STYLES ==================== */
+.yastr-landing {
+  --font-sans: 'Helvetica Neue', Helvetica, 'Inter', Arial, sans-serif;
+  --font-mono: 'Helvetica Neue', Helvetica, 'Inter', Arial, sans-serif;
+  font-family: 'Helvetica Neue', Helvetica, 'Inter', Arial, sans-serif;
+}
+
+/* Strict Monochrome Obsidian Background + 24px Subtle White Dot Grid */
+.mono-grid-bg {
+  background-color: var(--bg-obsidian);
+  background-image: radial-gradient(rgba(255, 255, 255, 0.10) 1px, transparent 1px);
+  background-size: 24px 24px;
+  background-position: 12px 12px;
+}
+
+/* Crisp 1px Architectural L-Shaped Corner Brackets */
+.corner-brackets {
+  position: relative;
+}
+.corner-brackets::before,
+.corner-brackets::after,
+.corner-brackets-inner::before,
+.corner-brackets-inner::after {
+  content: '';
+  position: absolute;
+  width: 6px;
+  height: 6px;
+  pointer-events: none;
+}
+.corner-brackets::before {
+  top: -1px;
+  left: -1px;
+  border-top: 1px solid rgba(255, 255, 255, 0.75);
+  border-left: 1px solid rgba(255, 255, 255, 0.75);
+}
+.corner-brackets::after {
+  top: -1px;
+  right: -1px;
+  border-top: 1px solid rgba(255, 255, 255, 0.75);
+  border-right: 1px solid rgba(255, 255, 255, 0.75);
+}
+.corner-brackets-inner::before {
+  bottom: -1px;
+  left: -1px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.75);
+  border-left: 1px solid rgba(255, 255, 255, 0.75);
+}
+.corner-brackets-inner::after {
+  bottom: -1px;
+  right: -1px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.75);
+  border-right: 1px solid rgba(255, 255, 255, 0.75);
+}
+
+/* Subtle White Pulsing Status Dot (Circular — No Diamonds) */
+@keyframes dotPulse {
+  0%, 100% {
+    opacity: 1;
+    box-shadow: 0 0 0 0 rgba(255, 255, 255, 0.55);
+  }
+  50% {
+    opacity: 0.55;
+    box-shadow: 0 0 0 4px rgba(255, 255, 255, 0);
+  }
+}
+.status-dot-pulse {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background-color: #FFFFFF;
+  animation: dotPulse 2.4s ease-in-out infinite;
+}
+
+/* Blinking Monochrome Terminal Cursor */
+@keyframes blinkCursor {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+.cursor-blink {
+  display: inline-block;
+  width: 5px;
+  height: 11px;
+  background-color: #FFFFFF;
+  vertical-align: middle;
+  margin-left: 4px;
+  animation: blinkCursor 1.05s steps(1) infinite;
+}
+
+/* Swiss Neo-Grotesque Headline Typography (Helvetica Specimen Style) */
+.swiss-headline {
+  font-family: 'Helvetica Neue', Helvetica, 'Inter', Arial, sans-serif;
+  font-weight: 400;
+  letter-spacing: -0.045em;
+  line-height: 1.02;
+}
+
+/* Modal Transitions */
+.modal-backdrop {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s ease;
+}
+.modal-backdrop.open {
+  opacity: 1;
+  pointer-events: auto;
+}
+.modal-panel {
+  transform: translateY(8px) scale(0.985);
+  opacity: 0;
+  transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.2s ease;
+}
+.modal-backdrop.open .modal-panel {
+  transform: translateY(0) scale(1);
+  opacity: 1;
+}
+
+/* Sharp Monochrome Input Focus */
+.yastr-input:focus {
+  outline: none;
+  border-color: #FFFFFF;
+  background-color: #0F0F0F;
 }

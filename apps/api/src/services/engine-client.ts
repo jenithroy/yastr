@@ -1,4 +1,7 @@
+import { and, eq, like } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/d1';
 import type { OntologyObjectType } from '@yastr/ontology';
+import { ontObjectSnapshots } from '../db/schema.js';
 import type { Env } from '../env.js';
 
 export interface EngineListObjectsRequest {
@@ -129,10 +132,36 @@ async function callEngine(
   return fetch(`${baseUrl}${path}`, init);
 }
 
+function hasLiveEngine(env: Env): boolean {
+  return Boolean(env.ENGINE_FETCH || env.ENGINE_CONTAINER || env.ENGINE_URL);
+}
+
 export async function engineListObjects(
   env: Env,
   req: EngineListObjectsRequest,
 ): Promise<Record<string, unknown>[]> {
+  if (!hasLiveEngine(env)) {
+    const db = drizzle(env.DB);
+    const conditions = [
+      eq(ontObjectSnapshots.companyId, req.company_id),
+      eq(ontObjectSnapshots.runId, req.run_id),
+      eq(ontObjectSnapshots.objectType, req.type),
+    ];
+    if (req.rep_code) {
+      conditions.push(eq(ontObjectSnapshots.repCode, req.rep_code));
+    }
+    if (req.search && req.search.trim()) {
+      conditions.push(like(ontObjectSnapshots.searchText, `%${req.search.trim().toLowerCase()}%`));
+    }
+    const rows = await db
+      .select({ summaryJson: ontObjectSnapshots.summaryJson })
+      .from(ontObjectSnapshots)
+      .where(and(...conditions))
+      .limit(Math.min(Math.max(req.limit ?? 50, 1), 200));
+
+    return rows.map((r) => JSON.parse(r.summaryJson) as Record<string, unknown>);
+  }
+
   const res = await callEngine(env, req.company_id, '/internal/query/objects', req);
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
@@ -146,6 +175,29 @@ export async function engineGetObjectProfile(
   env: Env,
   req: EngineProfileRequest,
 ): Promise<Record<string, unknown> | null> {
+  if (!hasLiveEngine(env)) {
+    const db = drizzle(env.DB);
+    const conditions = [
+      eq(ontObjectSnapshots.companyId, req.company_id),
+      eq(ontObjectSnapshots.runId, req.run_id),
+      eq(ontObjectSnapshots.objectType, req.type),
+      eq(ontObjectSnapshots.objectId, req.id),
+    ];
+    if (req.rep_code) {
+      conditions.push(eq(ontObjectSnapshots.repCode, req.rep_code));
+    }
+    const [row] = await db
+      .select({ profileJson: ontObjectSnapshots.profileJson })
+      .from(ontObjectSnapshots)
+      .where(and(...conditions))
+      .limit(1);
+
+    if (!row || !row.profileJson) {
+      return null;
+    }
+    return JSON.parse(row.profileJson) as Record<string, unknown>;
+  }
+
   const res = await callEngine(env, req.company_id, '/internal/query/profile', req);
   if (res.status === 404) {
     return null;
@@ -162,6 +214,11 @@ export async function engineRunPipeline(
   env: Env,
   req: EnginePipelineRequest,
 ): Promise<EnginePipelineResponse> {
+  if (!hasLiveEngine(env)) {
+    throw new Error(
+      'Live pipeline trigger requires Cloudflare Containers (Workers Paid) or ENGINE_URL. On Free Tier, run the DuckDB batch publisher locally or in GitHub Actions.',
+    );
+  }
   const res = await callEngine(env, req.company_id, '/internal/pipeline/run', req);
   if (!res.ok) {
     const errText = await res.text().catch(() => '');

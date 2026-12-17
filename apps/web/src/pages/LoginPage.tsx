@@ -32,7 +32,7 @@ export function LoginPage({ onSignedIn }: { onSignedIn: (me: MePayload) => void 
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-slate-50 p-6">
+    <div className="flex min-h-screen items-center justify-center bg-slate-50 p-6 text-slate-900">
       <Card className="w-full max-w-md p-6">
         <div className="mb-6 flex items-center gap-2.5">
           <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-slate-900 text-white">

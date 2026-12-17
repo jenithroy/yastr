@@ -270,3 +270,46 @@ export const auditEvents = sqliteTable(
     index('idx_audit_event_type').on(table.companyId, table.eventType),
   ],
 );
+
+/**
+ * Optional Free-Tier OLAP read-cache snapshot populated by native DuckDB batch runs
+ * when Cloudflare Containers are not attached. Enforces company_id and rep_code filtering in SQL.
+ */
+export const ontObjectSnapshots = sqliteTable(
+  'ont_object_snapshots',
+  {
+    companyId: text('company_id')
+      .notNull()
+      .references(() => companies.id),
+    runId: text('run_id')
+      .notNull()
+      .references(() => pipelineRuns.id),
+    objectType: text('object_type').notNull(),
+    objectId: text('object_id').notNull(),
+    repCode: text('rep_code'),
+    searchText: text('search_text').notNull().default(''),
+    summaryJson: text('summary_json').notNull(),
+    profileJson: text('profile_json'),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.companyId, table.runId, table.objectType, table.objectId],
+    }),
+    index('idx_ont_snap_lookup').on(table.companyId, table.runId, table.objectType, table.repCode),
+  ],
+);
+
+/**
+ * Public waitlist signups collected from the landing page.
+ */
+export const waitlistSignups = sqliteTable(
+  'waitlist_signups',
+  {
+    id: text('id').primaryKey(),
+    email: text('email').notNull().unique(),
+    source: text('source').notNull().default('landing'),
+    userAgent: text('user_agent'),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [index('idx_waitlist_created').on(table.createdAt)],
+);

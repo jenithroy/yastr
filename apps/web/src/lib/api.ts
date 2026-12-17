@@ -213,6 +213,12 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<ApiEnvelop
 }
 
 export const api = {
+  joinWaitlist(email: string, source = 'landing') {
+    return apiFetch<{ registered: boolean; already_registered: boolean }>('/waitlist', {
+      method: 'POST',
+      body: JSON.stringify({ email, source }),
+    });
+  },
   login(email: string, password: string) {
     return apiFetch<MePayload>('/auth/login', {
       method: 'POST',

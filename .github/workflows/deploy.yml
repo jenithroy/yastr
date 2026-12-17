@@ -24,18 +24,18 @@ jobs:
       - name: Typecheck & test before deploy
         run: npm run typecheck && npm test
 
-      - name: Apply D1 migrations (production)
+      - name: Apply D1 migrations (free tier)
         uses: cloudflare/wrangler-action@v4
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           workingDirectory: apps/api
-          command: d1 migrations apply yastr-db --remote --env production
+          command: d1 migrations apply yastr-db --remote --env free
 
-      - name: Deploy Cloudflare Worker, Static Assets & DuckDB Container
+      - name: Deploy Cloudflare Worker & Static Assets
         uses: cloudflare/wrangler-action@v4
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           workingDirectory: apps/api
-          command: deploy --env production
+          command: deploy --env free

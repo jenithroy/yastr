@@ -9,10 +9,15 @@ import {
 import { formatDateTime } from './lib/utils';
 import { Badge, Button, Card } from './components/ui';
 import { InboxPage } from './pages/InboxPage';
+import { LandingPage } from './pages/LandingPage';
 import { LoginPage } from './pages/LoginPage';
 import { ProfilePage } from './pages/ProfilePage';
 
 type Screen = 'inbox' | 'profile';
+
+function isAppRoute(pathname: string): boolean {
+  return pathname === '/app' || pathname.startsWith('/app/') || pathname === '/login';
+}
 
 function AdminOpsReadOnly() {
   const [runs, setRuns] = useState<PipelineRunItem[]>([]);
@@ -83,13 +88,14 @@ function AdminOpsReadOnly() {
   );
 }
 
-export function App() {
+function MvpWorkspaceApp() {
   const [me, setMe] = useState<MePayload | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [screen, setScreen] = useState<Screen>('inbox');
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
 
   useEffect(() => {
+    document.title = 'yastr — Governed Operations Inbox';
     api
       .me()
       .then((res) => setMe(res.data))
@@ -104,7 +110,7 @@ export function App() {
 
   if (checkingAuth) {
     return (
-      <div className="flex min-h-screen items-center justify-center text-sm text-slate-500">
+      <div className="flex min-h-screen items-center justify-center bg-slate-50 text-sm text-slate-500">
         Checking session...
       </div>
     );
@@ -117,7 +123,7 @@ export function App() {
   const isAdmin = me.principal.role === 'admin';
 
   return (
-    <div className="min-h-screen bg-slate-50">
+    <div className="min-h-screen bg-slate-50 text-slate-900">
       <header className="sticky top-0 z-10 border-b border-slate-200 bg-white">
         <div className="mx-auto flex h-14 max-w-7xl items-center justify-between px-4 sm:px-6">
           <div className="flex items-center gap-6">
@@ -195,4 +201,20 @@ export function App() {
       </main>
     </div>
   );
+}
+
+export function App() {
+  const [pathname, setPathname] = useState(() => window.location.pathname);
+
+  useEffect(() => {
+    const onPopState = () => setPathname(window.location.pathname);
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  if (isAppRoute(pathname)) {
+    return <MvpWorkspaceApp />;
+  }
+
+  return <LandingPage />;
 }

@@ -8,7 +8,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "db:generate": "drizzle-kit generate",
     "db:migrate:local": "wrangler d1 migrations apply yastr-db --local",
-    "db:seed:local": "node --import tsx src/db/seed.ts && wrangler d1 execute yastr-db --local --file=./drizzle/seed.local.sql"
+    "db:seed:local": "node --import tsx src/db/seed.ts && wrangler d1 execute yastr-db --local --file=./.tmp-sql/seed.local.sql"
   },
   "dependencies": {
     "@yastr/ontology": "*",

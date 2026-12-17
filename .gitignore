@@ -11,7 +11,7 @@ dist/
 !.dev.vars.example
 *.pem
 *.key
-apps/api/drizzle/seed.local.sql
+apps/api/.tmp-sql/
 *.db
 *.db-shm
 *.db-wal

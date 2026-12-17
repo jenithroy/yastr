@@ -1,4 +1,4 @@
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hashPassword } from '../lib/crypto.js';
@@ -127,7 +127,9 @@ export async function generateSeedSql(): Promise<string> {
 const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   const sql = await generateSeedSql();
-  const outPath = resolve(dirname(fileURLToPath(import.meta.url)), '../../drizzle/seed.local.sql');
+  const outDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../.tmp-sql');
+  mkdirSync(outDir, { recursive: true });
+  const outPath = resolve(outDir, 'seed.local.sql');
   writeFileSync(outPath, sql, 'utf8');
   console.log(`Wrote local seed SQL to ${outPath}`);
 }

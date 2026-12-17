@@ -5,6 +5,7 @@ import { authRoutes } from './routes/auth.js';
 import { objectRoutes } from './routes/objects.js';
 import { ontologyRoutes } from './routes/ontology.js';
 import { opsRoutes } from './routes/ops.js';
+import { waitlistRoutes } from './routes/waitlist.js';
 
 export function createApp() {
   const app = new Hono<AppContextEnv>();
@@ -15,6 +16,7 @@ export function createApp() {
   v1.route('/', objectRoutes);
   v1.route('/', actionRoutes);
   v1.route('/', opsRoutes);
+  v1.route('/', waitlistRoutes);
 
   app.route('/api/v1', v1);
 
