@@ -1,14 +1,13 @@
-import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from '../src/app.js';
 import { generateSeedSql } from '../src/db/seed.js';
 import type { Env } from '../src/env.js';
-import { createSqliteD1Shim } from './d1-shim.js';
+import { createSqliteD1Shim, loadDrizzleMigrationsSql } from './d1-shim.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const migrationSql = readFileSync(resolve(__dirname, '../drizzle/0001_initial.sql'), 'utf8');
+const migrationSql = loadDrizzleMigrationsSql(resolve(__dirname, '../drizzle'));
 
 function extractCookie(res: Response): string {
   const header = res.headers.get('set-cookie');
@@ -156,5 +155,44 @@ describe('Milestone 1: Hono Auth, RBAC Policy & Audit Core', () => {
     const adminOnt = await app.request('/api/v1/ontology', { headers: { cookie: adminCookie } }, env);
     const adminOntBody = (await adminOnt.json()) as { data: { object_types: unknown[] } };
     expect(adminOntBody.data.object_types).toHaveLength(0);
+  });
+
+  it('rate-limits repeated failed login attempts by email before running PBKDF2', async () => {
+    for (let i = 0; i < 8; i++) {
+      const res = await app.request(
+        '/api/v1/auth/login',
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'cf-connecting-ip': `198.51.100.${i + 10}`,
+          },
+          body: JSON.stringify({
+            email: 'bruteforce@thames.test',
+            password: 'wrong-password',
+          }),
+        },
+        env,
+      );
+      expect(res.status).toBe(401);
+    }
+
+    const blocked = await app.request(
+      '/api/v1/auth/login',
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'cf-connecting-ip': '198.51.100.99',
+        },
+        body: JSON.stringify({
+          email: 'bruteforce@thames.test',
+          password: 'wrong-password',
+        }),
+      },
+      env,
+    );
+    expect(blocked.status).toBe(429);
+    expect(Number(blocked.headers.get('retry-after'))).toBeGreaterThan(0);
   });
 });

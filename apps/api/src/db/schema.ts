@@ -313,3 +313,16 @@ export const waitlistSignups = sqliteTable(
   },
   (table) => [index('idx_waitlist_created').on(table.createdAt)],
 );
+
+/**
+ * Fixed-window rate limit counters for public endpoints (/auth/login, /waitlist).
+ */
+export const rateLimits = sqliteTable(
+  'rate_limits',
+  {
+    key: text('key').primaryKey(),
+    count: integer('count').notNull(),
+    resetAt: integer('reset_at').notNull(),
+  },
+  (table) => [index('idx_rate_limits_reset').on(table.resetAt)],
+);

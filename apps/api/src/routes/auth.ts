@@ -7,6 +7,7 @@ import { apiEnvelope } from '@yastr/ontology';
 import { companies, sessions, users } from '../db/schema.js';
 import type { AppContextEnv } from '../env.js';
 import { randomToken, sha256Hex, verifyPassword } from '../lib/crypto.js';
+import { checkRateLimit, getClientIp } from '../lib/rate-limit.js';
 import { writeAuditEvent } from '../middleware/audit.js';
 import { requireAuth, SESSION_COOKIE_NAME } from '../middleware/auth.js';
 import { getPrincipal, sendGovernedJson } from '../middleware/policy.js';
@@ -21,6 +22,19 @@ const SESSION_TTL_SECONDS = 60 * 60 * 12; // 12 hours
 export const authRoutes = new Hono<AppContextEnv>();
 
 authRoutes.post('/auth/login', async (c) => {
+  const clientIp = getClientIp(c);
+  const ipLimit = await checkRateLimit(c, {
+    binding: c.env.AUTH_LIMITER,
+    namespace: 'login_ip',
+    identifier: clientIp,
+    max: 20,
+    windowSeconds: 900,
+  });
+  if (!ipLimit.allowed) {
+    c.header('Retry-After', String(ipLimit.retryAfterSeconds));
+    return c.json({ error: 'Too many login attempts. Please try again later.' }, 429);
+  }
+
   const body = await c.req.json().catch(() => null);
   const parsed = LoginInputSchema.safeParse(body);
   if (!parsed.success) {
@@ -28,6 +42,17 @@ authRoutes.post('/auth/login', async (c) => {
   }
 
   const email = parsed.data.email.trim().toLowerCase();
+  const emailLimit = await checkRateLimit(c, {
+    namespace: 'login_email',
+    identifier: email,
+    max: 8,
+    windowSeconds: 900,
+  });
+  if (!emailLimit.allowed) {
+    c.header('Retry-After', String(emailLimit.retryAfterSeconds));
+    return c.json({ error: 'Too many login attempts for this account. Please try again later.' }, 429);
+  }
+
   const db = drizzle(c.env.DB);
 
   const rows = await db

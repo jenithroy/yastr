@@ -53,6 +53,16 @@ database_name = "yastr-db"
 database_id = "2ec0fb31-2b52-4376-84d6-3f5c0c0a2ec3"
 migrations_dir = "drizzle"
 
+[[env.free.ratelimits]]
+name = "WAITLIST_LIMITER"
+namespace_id = "1001"
+simple = { limit = 5, period = 60 }
+
+[[env.free.ratelimits]]
+name = "AUTH_LIMITER"
+namespace_id = "1002"
+simple = { limit = 10, period = 60 }
+
 # Production environment enables the native DuckDB Cloudflare Container (requires Workers Paid + R2)
 [env.production]
 name = "yastr-mvp"
@@ -79,6 +89,16 @@ binding = "DB"
 database_name = "yastr-db"
 database_id = "2ec0fb31-2b52-4376-84d6-3f5c0c0a2ec3"
 migrations_dir = "drizzle"
+
+[[env.production.ratelimits]]
+name = "WAITLIST_LIMITER"
+namespace_id = "1001"
+simple = { limit = 5, period = 60 }
+
+[[env.production.ratelimits]]
+name = "AUTH_LIMITER"
+namespace_id = "1002"
+simple = { limit = 10, period = 60 }
 
 [[env.production.r2_buckets]]
 binding = "DATA_LAKE"

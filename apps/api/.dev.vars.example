@@ -9,3 +9,7 @@ EMAIL_MODE=dry_run
 EMAIL_FROM=accounts@example.com
 MS_GRAPH_ACCESS_TOKEN=
 GMAIL_ACCESS_TOKEN=
+
+# Waitlist notifications & bot protection (optional locally; set via `wrangler secret put` in prod)
+WAITLIST_WEBHOOK_URL=
+TURNSTILE_SECRET_KEY=

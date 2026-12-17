@@ -213,10 +213,14 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<ApiEnvelop
 }
 
 export const api = {
-  joinWaitlist(email: string, source = 'landing') {
+  joinWaitlist(email: string, source = 'landing', turnstileToken?: string) {
     return apiFetch<{ registered: boolean; already_registered: boolean }>('/waitlist', {
       method: 'POST',
-      body: JSON.stringify({ email, source }),
+      body: JSON.stringify({
+        email,
+        source,
+        ...(turnstileToken ? { turnstile_token: turnstileToken } : {}),
+      }),
     });
   },
   login(email: string, password: string) {

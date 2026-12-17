@@ -10,6 +10,8 @@ export interface Env {
   ENGINE_CONTAINER?: DurableObjectNamespace;
   /** Optional direct fetch handler for zero-network Vitest integration tests */
   ENGINE_FETCH?: EngineFetcher;
+  WAITLIST_LIMITER?: RateLimit;
+  AUTH_LIMITER?: RateLimit;
   APP_VERSION?: string;
   EMAIL_MODE?: string; // 'dry_run' | 'graph' | 'gmail'
   EMAIL_FROM?: string;
@@ -19,6 +21,8 @@ export interface Env {
   ENGINE_URL?: string;
   ENGINE_INTERNAL_TOKEN?: string;
   SESSION_COOKIE_SECURE?: string;
+  WAITLIST_WEBHOOK_URL?: string;
+  TURNSTILE_SECRET_KEY?: string;
 }
 
 export interface AppVariables {

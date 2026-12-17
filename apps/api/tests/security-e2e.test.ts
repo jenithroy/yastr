@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,10 +15,10 @@ import {
 import { createApp } from '../src/app.js';
 import { generateSeedSql } from '../src/db/seed.js';
 import type { EngineFetcher, Env } from '../src/env.js';
-import { createSqliteD1Shim } from './d1-shim.js';
+import { createSqliteD1Shim, loadDrizzleMigrationsSql } from './d1-shim.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const migrationSql = readFileSync(resolve(__dirname, '../drizzle/0001_initial.sql'), 'utf8');
+const migrationSql = loadDrizzleMigrationsSql(resolve(__dirname, '../drizzle'));
 
 function extractCookie(res: Response): string {
   const header = res.headers.get('set-cookie');

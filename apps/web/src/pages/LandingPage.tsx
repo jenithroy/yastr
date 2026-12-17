@@ -3,6 +3,29 @@ import { api, ApiError } from '../lib/api';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const FONT_STACK = '"Helvetica Neue", Helvetica, "Inter", Arial, sans-serif';
+const TURNSTILE_SITE_KEY = import.meta.env.VITE_TURNSTILE_SITE_KEY?.trim() || '';
+
+interface TurnstileApi {
+  render(
+    container: HTMLElement,
+    options: {
+      sitekey: string;
+      theme?: 'light' | 'dark' | 'auto';
+      appearance?: 'always' | 'execute' | 'interaction-only';
+      callback?: (token: string) => void;
+      'expired-callback'?: () => void;
+      'error-callback'?: () => void;
+    },
+  ): string;
+  reset(widgetId?: string): void;
+  remove(widgetId?: string): void;
+}
+
+declare global {
+  interface Window {
+    turnstile?: TurnstileApi;
+  }
+}
 
 type NodeId = 'CLIENT' | 'TEAM' | 'RULES' | 'WORKFLOW' | 'INVOICE' | 'JOB';
 
@@ -173,8 +196,11 @@ export function LandingPage() {
   const [submitting, setSubmitting] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [turnstileToken, setTurnstileToken] = useState<string | undefined>(undefined);
 
   const emailInputRef = useRef<HTMLInputElement | null>(null);
+  const turnstileContainerRef = useRef<HTMLDivElement | null>(null);
+  const turnstileWidgetIdRef = useRef<string | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const triggerCompilerWaveRef = useRef<(() => void) | null>(null);
 
@@ -182,6 +208,51 @@ export function LandingPage() {
   useEffect(() => {
     document.title = 'yastr — Turning Businesses into code';
   }, []);
+
+  // Optional Cloudflare Turnstile widget (active when VITE_TURNSTILE_SITE_KEY is set)
+  useEffect(() => {
+    if (!TURNSTILE_SITE_KEY || !turnstileContainerRef.current || confirmed) return;
+
+    let cancelled = false;
+    const mountWidget = () => {
+      if (cancelled || !window.turnstile || !turnstileContainerRef.current) return;
+      if (turnstileWidgetIdRef.current !== null) return;
+      turnstileWidgetIdRef.current = window.turnstile.render(turnstileContainerRef.current, {
+        sitekey: TURNSTILE_SITE_KEY,
+        theme: 'dark',
+        appearance: 'interaction-only',
+        callback: (token) => setTurnstileToken(token),
+        'expired-callback': () => setTurnstileToken(undefined),
+        'error-callback': () => setTurnstileToken(undefined),
+      });
+    };
+
+    if (window.turnstile) {
+      mountWidget();
+    } else {
+      const existingScript = document.querySelector<HTMLScriptElement>(
+        'script[src^="https://challenges.cloudflare.com/turnstile/v0/api.js"]',
+      );
+      if (existingScript) {
+        existingScript.addEventListener('load', mountWidget);
+      } else {
+        const script = document.createElement('script');
+        script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+        script.async = true;
+        script.defer = true;
+        script.addEventListener('load', mountWidget);
+        document.head.appendChild(script);
+      }
+    }
+
+    return () => {
+      cancelled = true;
+      if (window.turnstile && turnstileWidgetIdRef.current !== null) {
+        window.turnstile.remove(turnstileWidgetIdRef.current);
+        turnstileWidgetIdRef.current = null;
+      }
+    };
+  }, [confirmed]);
 
   // Close modal on Escape
   useEffect(() => {
@@ -1020,13 +1091,18 @@ export function LandingPage() {
       return;
     }
 
+    if (TURNSTILE_SITE_KEY && !turnstileToken) {
+      setFormError('PLEASE COMPLETE THE HUMAN VERIFICATION CHECK');
+      return;
+    }
+
     setFormError(null);
     setSubmitting(true);
     triggerCompilerWaveRef.current?.();
 
     const startedAt = Date.now();
     try {
-      await api.joinWaitlist(trimmed, 'landing');
+      await api.joinWaitlist(trimmed, 'landing', turnstileToken);
       // Keep the brief compiling animation feel (min 450ms)
       const elapsed = Date.now() - startedAt;
       if (elapsed < 450) {
@@ -1039,6 +1115,10 @@ export function LandingPage() {
           ? err.message.toUpperCase()
           : 'UNABLE TO REGISTER RIGHT NOW — PLEASE TRY AGAIN';
       setFormError(msg);
+      if (TURNSTILE_SITE_KEY && window.turnstile && turnstileWidgetIdRef.current !== null) {
+        window.turnstile.reset(turnstileWidgetIdRef.current);
+        setTurnstileToken(undefined);
+      }
       emailInputRef.current?.focus();
     } finally {
       setSubmitting(false);
@@ -1188,6 +1268,10 @@ export function LandingPage() {
             >
               ! {formError}
             </p>
+          )}
+
+          {TURNSTILE_SITE_KEY && !confirmed && (
+            <div ref={turnstileContainerRef} className="mt-2 flex justify-center" />
           )}
 
           {/* Minimal Monochrome Status Bar */}

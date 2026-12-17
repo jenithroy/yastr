@@ -1,4 +1,14 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+
+export function loadDrizzleMigrationsSql(drizzleDir: string): string {
+  return readdirSync(drizzleDir)
+    .filter((name) => name.endsWith('.sql'))
+    .sort()
+    .map((name) => readFileSync(resolve(drizzleDir, name), 'utf8'))
+    .join('\n');
+}
 
 /**
  * Lightweight D1Database adapter backed by Node 24 built-in node:sqlite (DatabaseSync)
