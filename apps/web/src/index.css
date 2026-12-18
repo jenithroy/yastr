@@ -35,6 +35,20 @@
   font-family: 'Helvetica Neue', Helvetica, 'Inter', Arial, sans-serif;
 }
 
+.yastr-landing .font-mono {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes schematicDashFlow {
+  to {
+    stroke-dashoffset: -28;
+  }
+}
+
+.schematic-flow {
+  animation: schematicDashFlow 2.6s linear infinite;
+}
+
 /* Strict Monochrome Obsidian Background + 24px Subtle White Dot Grid */
 .mono-grid-bg {
   background-color: var(--bg-obsidian);

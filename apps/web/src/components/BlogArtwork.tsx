@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import type { ArtworkPattern } from '../data/blogPosts';
 
+const SVG_FONT = '"Helvetica Neue", Helvetica, "Inter", Arial, sans-serif';
+
 interface BlogArtworkProps {
   pattern: ArtworkPattern;
   interactive?: boolean;
@@ -9,34 +11,48 @@ interface BlogArtworkProps {
 
 /**
  * Interactive monochrome Swiss schematic used on Featured Dispatch cards & Article headers.
- * Hovering highlights nodes, rule diffs, or recovery trajectories without leaving the obsidian palette.
+ * Uses explicit Helvetica/Inter SVG typography, balanced geometry, and subtle animated pulse flow.
  */
 export function BlogArtworkBanner({ pattern, interactive = true, className = '' }: BlogArtworkProps) {
   const [hoveredId, setHoveredId] = useState<string | null>(null);
 
   if (pattern === 'ontology') {
     const active = (id: string) => hoveredId === id;
+    const edgeLabels = [
+      { id: 'CLIENT-RULES', x: 140, y: 66, text: 'VERIFIES', show: active('CLIENT') || active('RULES') },
+      { id: 'RULES-INVOICE', x: 280, y: 68, text: 'GOVERNS', show: active('RULES') || active('INVOICE') },
+      { id: 'CLIENT-ORDER', x: 86, y: 128, text: 'PLACES', show: active('CLIENT') || active('ORDER') },
+      { id: 'INVOICE-ACTION', x: 332, y: 128, text: 'TRIGGERS', show: active('INVOICE') || active('ACTION') },
+      { id: 'ORDER-ACTION', x: 210, y: 178, text: 'ATTRIBUTED', show: active('ORDER') || active('ACTION') },
+    ];
+
     return (
       <div
-        className={`relative w-full h-full min-h-[220px] bg-[#080808] overflow-hidden select-none ${className}`}
+        className={`relative w-full h-full min-h-[230px] bg-[#080808] overflow-hidden select-none ${className}`}
         style={{
           backgroundImage: 'radial-gradient(rgba(255,255,255,0.10) 1px, transparent 1px)',
           backgroundSize: '20px 20px',
         }}
       >
-        <div className="absolute top-3 left-3.5 font-mono text-[9.5px] tracking-[0.14em] text-muted uppercase">
-          {hoveredId ? `NODE // ${hoveredId} SELECTED` : 'ONTOLOGY // LIVE SCHEMA v2.4'}
+        <div className="absolute top-3 left-4 font-mono text-[9.5px] tracking-[0.14em] text-muted uppercase">
+          {hoveredId ? `NODE // ${hoveredId} SELECTED` : 'ONTOLOGY // LIVE SCHEMA V2.4'}
         </div>
-        <div className="absolute top-3 right-3.5 font-mono text-[9.5px] tracking-[0.14em] text-white/70 uppercase">
+        <div className="absolute top-3 right-4 font-mono text-[9.5px] tracking-[0.14em] text-white/75 uppercase">
           COMPILE →
         </div>
 
-        <svg viewBox="0 0 420 240" className="w-full h-full block" role="img" aria-label="Business ontology schematic">
-          {/* Edges */}
-          <g stroke="rgba(255,255,255,0.22)" strokeWidth="1.2">
+        <svg
+          viewBox="0 0 420 250"
+          className="w-full h-full block"
+          style={{ fontFamily: SVG_FONT }}
+          role="img"
+          aria-label="Business ontology schematic"
+        >
+          {/* Base structural edges */}
+          <g stroke="rgba(255,255,255,0.20)" strokeWidth="1.1">
             <line
-              x1="96"
-              y1="80"
+              x1="92"
+              y1="82"
               x2="210"
               y2="64"
               stroke={active('CLIENT') || active('RULES') ? 'rgba(255,255,255,0.85)' : undefined}
@@ -44,57 +60,104 @@ export function BlogArtworkBanner({ pattern, interactive = true, className = '' 
             <line
               x1="210"
               y1="64"
-              x2="324"
-              y2="86"
+              x2="328"
+              y2="82"
               stroke={active('RULES') || active('INVOICE') ? 'rgba(255,255,255,0.85)' : undefined}
             />
             <line
-              x1="96"
-              y1="80"
-              x2="132"
-              y2="168"
+              x1="88"
+              y1="98"
+              x2="112"
+              y2="162"
               stroke={active('CLIENT') || active('ORDER') ? 'rgba(255,255,255,0.85)' : undefined}
             />
             <line
-              x1="132"
-              y1="168"
-              x2="288"
-              y2="172"
+              x1="154"
+              y1="180"
+              x2="262"
+              y2="180"
               stroke={active('ORDER') || active('ACTION') ? 'rgba(255,255,255,0.85)' : undefined}
             />
             <line
-              x1="324"
-              y1="86"
-              x2="288"
-              y2="172"
+              x1="332"
+              y1="98"
+              x2="308"
+              y2="162"
               stroke={active('INVOICE') || active('ACTION') ? 'rgba(255,255,255,0.85)' : undefined}
             />
             <line
               x1="210"
-              y1="64"
-              x2="288"
-              y2="172"
+              y1="82"
+              x2="286"
+              y2="162"
               strokeDasharray="3 4"
-              stroke={active('RULES') || active('ACTION') ? 'rgba(255,255,255,0.85)' : 'rgba(255,255,255,0.3)'}
+              stroke={active('RULES') || active('ACTION') ? 'rgba(255,255,255,0.85)' : 'rgba(255,255,255,0.26)'}
             />
           </g>
 
-          {/* Overhead feedback loop */}
+          {/* Animated pulse loop: CLIENT -> RULES -> INVOICE -> ACTION */}
           <path
-            d="M 288 154 C 345 128, 305 26, 210 42"
+            id="ontology-signal-path"
+            d="M 92 82 L 210 64 L 328 82 L 308 176"
             fill="none"
-            stroke="rgba(255,255,255,0.32)"
-            strokeDasharray="3 4"
+            stroke="rgba(255,255,255,0.45)"
             strokeWidth="1"
+            strokeDasharray="4 10"
+            className="schematic-flow"
           />
 
-          {/* Nodes */}
+          {/* Self-improving feedback arc */}
+          <path
+            d="M 326 162 C 378 130, 356 26, 258 46"
+            fill="none"
+            stroke="rgba(255,255,255,0.34)"
+            strokeDasharray="3 4"
+            strokeWidth="1"
+            className="schematic-flow"
+          />
+          <polygon points="258,46 264,42 264,50" fill="rgba(255,255,255,0.55)" />
+
+          {/* Animated signal dot */}
+          <circle r="2.6" fill="#FFFFFF">
+            <animateMotion dur="4.2s" repeatCount="indefinite" path="M 92 82 L 210 64 L 328 82 L 308 176" />
+          </circle>
+
+          {/* Hover edge labels */}
+          {edgeLabels.map(
+            (lbl) =>
+              lbl.show && (
+                <g key={lbl.id}>
+                  <rect
+                    x={lbl.x - 24}
+                    y={lbl.y - 7}
+                    width="48"
+                    height="14"
+                    fill="#050505"
+                    stroke="rgba(255,255,255,0.35)"
+                    strokeWidth="0.8"
+                  />
+                  <text
+                    x={lbl.x}
+                    y={lbl.y + 2.5}
+                    textAnchor="middle"
+                    fill="#FFFFFF"
+                    fontSize="7"
+                    fontWeight="600"
+                    letterSpacing="0.08em"
+                  >
+                    {lbl.text}
+                  </text>
+                </g>
+              ),
+          )}
+
+          {/* Ontology Nodes */}
           {[
-            { id: 'CLIENT', x: 54, y: 64, w: 84, h: 32, sub: 'cust_01J9' },
-            { id: 'RULES', x: 162, y: 48, w: 96, h: 32, sub: 'v1.4 → v1.5', highlight: true },
-            { id: 'INVOICE', x: 282, y: 70, w: 84, h: 32, sub: '£7,350' },
-            { id: 'ORDER', x: 90, y: 152, w: 84, h: 32, sub: '14d gap' },
-            { id: 'ACTION', x: 244, y: 156, w: 88, h: 32, sub: 'APPROVED' },
+            { id: 'CLIENT', x: 42, y: 64, w: 92, h: 34, sub: 'cust_01J9' },
+            { id: 'RULES', x: 162, y: 46, w: 96, h: 36, sub: 'v1.4 → v1.5', highlight: true },
+            { id: 'INVOICE', x: 286, y: 64, w: 92, h: 34, sub: '£7,350' },
+            { id: 'ORDER', x: 66, y: 162, w: 92, h: 34, sub: '14d gap' },
+            { id: 'ACTION', x: 262, y: 162, w: 96, h: 34, sub: 'APPROVED' },
           ].map((node) => {
             const isHi = active(node.id) || node.highlight;
             return (
@@ -110,28 +173,28 @@ export function BlogArtworkBanner({ pattern, interactive = true, className = '' 
                   width={node.w}
                   height={node.h}
                   rx="3"
-                  fill={active(node.id) ? '#1A1A1A' : '#0A0A0A'}
-                  stroke={isHi ? 'rgba(255,255,255,0.88)' : 'rgba(255,255,255,0.32)'}
+                  fill={active(node.id) ? '#1B1B1B' : '#0A0A0A'}
+                  stroke={isHi ? 'rgba(255,255,255,0.9)' : 'rgba(255,255,255,0.34)'}
                   strokeWidth={isHi ? '1.3' : '1'}
                 />
                 <text
                   x={node.x + node.w / 2}
-                  y={node.y + 14}
+                  y={node.y + 15}
                   textAnchor="middle"
                   fill="#FFFFFF"
                   fontSize="9.5"
                   fontWeight="600"
-                  letterSpacing="0.08em"
+                  letterSpacing="0.06em"
                 >
                   {node.id}
                 </text>
                 <text
                   x={node.x + node.w / 2}
-                  y={node.y + 25}
+                  y={node.y + 26.5}
                   textAnchor="middle"
-                  fill="rgba(163,163,163,0.85)"
+                  fill="rgba(163,163,163,0.9)"
                   fontSize="7.5"
-                  letterSpacing="0.04em"
+                  letterSpacing="0.02em"
                 >
                   {node.sub}
                 </text>
@@ -140,9 +203,9 @@ export function BlogArtworkBanner({ pattern, interactive = true, className = '' 
           })}
         </svg>
 
-        <div className="absolute bottom-3 left-3.5 right-3.5 flex items-center justify-between font-mono text-[9px] tracking-[0.12em] text-muted uppercase">
+        <div className="absolute bottom-3 left-4 right-4 flex items-center justify-between font-mono text-[9px] tracking-[0.12em] text-muted uppercase">
           <span>01 // BUSINESS-AS-CODE</span>
-          <span>DETERMINISTIC GRAPH</span>
+          <span>HOVER NODES TO INSPECT</span>
         </div>
       </div>
     );
@@ -151,7 +214,7 @@ export function BlogArtworkBanner({ pattern, interactive = true, className = '' 
   if (pattern === 'diff') {
     return (
       <div
-        className={`relative w-full h-full min-h-[220px] bg-[#080808] p-5 flex flex-col justify-between overflow-hidden ${className}`}
+        className={`relative w-full h-full min-h-[230px] bg-[#080808] p-5 flex flex-col justify-between overflow-hidden ${className}`}
         style={{
           backgroundImage: 'radial-gradient(rgba(255,255,255,0.09) 1px, transparent 1px)',
           backgroundSize: '20px 20px',
@@ -181,7 +244,7 @@ export function BlogArtworkBanner({ pattern, interactive = true, className = '' 
   if (pattern === 'curve') {
     return (
       <div
-        className={`relative w-full h-full min-h-[220px] bg-[#080808] p-5 flex flex-col justify-between overflow-hidden ${className}`}
+        className={`relative w-full h-full min-h-[230px] bg-[#080808] p-5 flex flex-col justify-between overflow-hidden ${className}`}
         style={{
           backgroundImage: 'radial-gradient(rgba(255,255,255,0.09) 1px, transparent 1px)',
           backgroundSize: '20px 20px',
@@ -191,7 +254,13 @@ export function BlogArtworkBanner({ pattern, interactive = true, className = '' 
           <span>OLAP + OLTP PIPELINE</span>
           <span className="text-white">VERIFIED £</span>
         </div>
-        <svg viewBox="0 0 360 120" className="w-full h-28 block" role="img" aria-label="Recovery curve">
+        <svg
+          viewBox="0 0 360 120"
+          className="w-full h-28 block"
+          style={{ fontFamily: SVG_FONT }}
+          role="img"
+          aria-label="Recovery curve"
+        >
           <line x1="16" y1="100" x2="344" y2="100" stroke="#262626" strokeWidth="1" />
           <line x1="16" y1="60" x2="344" y2="60" stroke="#262626" strokeDasharray="3 4" strokeWidth="1" />
           <line x1="16" y1="20" x2="344" y2="20" stroke="#262626" strokeDasharray="3 4" strokeWidth="1" />
@@ -221,7 +290,7 @@ export function BlogArtworkBanner({ pattern, interactive = true, className = '' 
 
   return (
     <div
-      className={`relative w-full h-full min-h-[220px] bg-[#080808] p-5 flex flex-col justify-between overflow-hidden ${className}`}
+      className={`relative w-full h-full min-h-[230px] bg-[#080808] p-5 flex flex-col justify-between overflow-hidden ${className}`}
       style={{
         backgroundImage: 'radial-gradient(rgba(255,255,255,0.09) 1px, transparent 1px)',
         backgroundSize: '20px 20px',
@@ -231,7 +300,13 @@ export function BlogArtworkBanner({ pattern, interactive = true, className = '' 
         <span>CROSSWALK // ENTITY RESOLUTION</span>
         <span className="text-white">IMMUTABLE ID</span>
       </div>
-      <svg viewBox="0 0 360 120" className="w-full h-28 block" role="img" aria-label="Identity crosswalk">
+      <svg
+        viewBox="0 0 360 120"
+        className="w-full h-28 block"
+        style={{ fontFamily: SVG_FONT }}
+        role="img"
+        aria-label="Identity crosswalk"
+      >
         <rect x="14" y="16" width="96" height="24" rx="2" fill="#0A0A0A" stroke="rgba(255,255,255,0.35)" />
         <text x="62" y="31" textAnchor="middle" fill="#D4D4D4" fontSize="8.5">SAGE // OAK-01</text>
 
@@ -256,7 +331,7 @@ export function BlogArtworkBanner({ pattern, interactive = true, className = '' 
 }
 
 /**
- * Compact 84x54px monochrome schematic thumbnail for chronological ledger rows.
+ * Compact 84x54px monochrome schematic thumbnail with uniform 1px hairline stroke weight.
  */
 export function BlogArtworkThumb({ pattern }: { pattern: ArtworkPattern }) {
   return (
@@ -283,10 +358,15 @@ export function BlogArtworkThumb({ pattern }: { pattern: ArtworkPattern }) {
       )}
       {pattern === 'diff' && (
         <svg viewBox="0 0 84 54" className="w-full h-full">
-          <rect x="10" y="12" width="42" height="4" fill="rgba(255,255,255,0.2)" />
-          <rect x="10" y="21" width="56" height="5" fill="rgba(255,255,255,0.35)" />
-          <rect x="10" y="30" width="64" height="6" fill="#FFFFFF" />
-          <rect x="10" y="40" width="38" height="3" fill="rgba(255,255,255,0.25)" />
+          <rect x="10" y="9" width="64" height="36" rx="1.5" fill="#0A0A0A" stroke="rgba(255,255,255,0.35)" strokeWidth="1" />
+          <line x1="16" y1="17" x2="20" y2="17" stroke="rgba(255,255,255,0.4)" strokeWidth="1" />
+          <line x1="24" y1="17" x2="54" y2="17" stroke="rgba(255,255,255,0.3)" strokeWidth="1" />
+          <line x1="16" y1="27" x2="20" y2="27" stroke="#FFFFFF" strokeWidth="1.1" />
+          <line x1="18" y1="25" x2="18" y2="29" stroke="#FFFFFF" strokeWidth="1.1" />
+          <line x1="24" y1="27" x2="66" y2="27" stroke="#FFFFFF" strokeWidth="1.1" />
+          <line x1="16" y1="36" x2="20" y2="36" stroke="#FFFFFF" strokeWidth="1.1" />
+          <line x1="18" y1="34" x2="18" y2="38" stroke="#FFFFFF" strokeWidth="1.1" />
+          <line x1="24" y1="36" x2="58" y2="36" stroke="rgba(255,255,255,0.75)" strokeWidth="1.1" />
         </svg>
       )}
       {pattern === 'curve' && (
@@ -294,11 +374,18 @@ export function BlogArtworkThumb({ pattern }: { pattern: ArtworkPattern }) {
           <line x1="8" y1="42" x2="76" y2="42" stroke="#262626" strokeWidth="1" />
           <polyline
             fill="none"
+            stroke="rgba(255,255,255,0.28)"
+            strokeWidth="1"
+            strokeDasharray="2 2"
+            points="8,40 24,38 40,35 56,31 74,28"
+          />
+          <polyline
+            fill="none"
             stroke="#FFFFFF"
-            strokeWidth="1.5"
+            strokeWidth="1.25"
             points="8,40 24,35 40,28 56,19 74,12"
           />
-          <circle cx="74" cy="12" r="2.2" fill="#FFFFFF" />
+          <circle cx="74" cy="12" r="2" fill="#FFFFFF" />
         </svg>
       )}
       {pattern === 'blueprint' && (

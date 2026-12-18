@@ -235,3 +235,37 @@ D1 Audit + Approvals <-- Action Inbox <-- Playbook Compiler -+`,
 export function getPostBySlug(slug: string): BlogPost | undefined {
   return BLOG_POSTS.find((p) => p.slug === slug);
 }
+
+export interface ResearchSpecItem {
+  code: string;
+  tag: string;
+  title: string;
+  href: string;
+}
+
+export const RESEARCH_SPECS: readonly ResearchSpecItem[] = [
+  {
+    code: 'SPEC 01',
+    tag: 'SCHEMA v2.4',
+    title: 'Compiled Business Ontology Objects',
+    href: '/blog/turning-businesses-into-deterministic-code#compiled-ontology',
+  },
+  {
+    code: 'SPEC 02',
+    tag: 'RULES v1.5',
+    title: 'Diffable Rule Pull Requests & Rollbacks',
+    href: '/blog/self-improving-ops-graphs#rule-prs',
+  },
+  {
+    code: 'SPEC 03',
+    tag: 'INVARIANT',
+    title: 'Immutable Golden IDs & DQ Circuit Breakers',
+    href: '/blog/why-entity-resolution-comes-first#golden-ids',
+  },
+  {
+    code: 'SPEC 04',
+    tag: 'ARCHITECTURE',
+    title: 'DuckDB OLAP vs. Cloudflare D1 OLTP Split',
+    href: '/blog/compiling-100k-rows-at-the-edge#two-zones',
+  },
+];

@@ -13,6 +13,12 @@ export function BlogPostPage({ slug }: BlogPostPageProps) {
 
   useEffect(() => {
     document.title = post ? `${post.title} — yastr` : 'Dispatch Not Found — yastr';
+    if (post && window.location.hash) {
+      const targetId = window.location.hash.slice(1);
+      requestAnimationFrame(() => {
+        document.getElementById(targetId)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    }
   }, [post]);
 
   if (!post) {

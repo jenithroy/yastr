@@ -3,7 +3,7 @@ import { BlogArtworkBanner, BlogArtworkThumb } from '../components/BlogArtwork';
 import { BlogHeroGraph } from '../components/BlogHeroGraph';
 import { navigateTo, PublicHeader } from '../components/PublicHeader';
 import { WaitlistBox } from '../components/WaitlistBox';
-import { BLOG_CATEGORIES, BLOG_POSTS, type BlogCategory } from '../data/blogPosts';
+import { BLOG_CATEGORIES, BLOG_POSTS, RESEARCH_SPECS, type BlogCategory } from '../data/blogPosts';
 
 interface BlogPageProps {
   initialCategory?: 'All' | BlogCategory;
@@ -30,9 +30,7 @@ export function BlogPage({ initialCategory = 'All' }: BlogPageProps) {
 
   const featuredPost =
     filteredPosts.find((p) => p.featured) ?? filteredPosts[0] ?? BLOG_POSTS[0]!;
-  const listPosts = filteredPosts;
-
-  const pinnedResearch = BLOG_POSTS.slice(0, 3);
+  const listPosts = filteredPosts.filter((p) => p.slug !== featuredPost.slug);
 
   function handleSelectCategory(cat: 'All' | BlogCategory) {
     setSelectedCategory(cat);
@@ -55,8 +53,8 @@ export function BlogPage({ initialCategory = 'All' }: BlogPageProps) {
           aria-hidden="true"
         />
 
-        <div className="relative z-10 w-full max-w-[1440px] mx-auto px-4 sm:px-8 lg:px-12 pt-10 sm:pt-14 pb-10 sm:pb-12 flex flex-col items-center text-center">
-          <div className="corner-brackets border border-hairline bg-surface/90 mb-5">
+        <div className="relative z-10 w-full max-w-[1440px] mx-auto px-4 sm:px-8 lg:px-12 pt-6 sm:pt-9 pb-7 sm:pb-9 flex flex-col items-center text-center">
+          <div className="corner-brackets border border-hairline bg-surface/90 mb-4">
             <div className="corner-brackets-inner px-3 py-1.5 flex items-center gap-2">
               <span className="status-dot-pulse shrink-0" aria-hidden="true" />
               <span className="font-mono text-[10px] tracking-[0.15em] text-silver uppercase">
@@ -67,17 +65,17 @@ export function BlogPage({ initialCategory = 'All' }: BlogPageProps) {
             </div>
           </div>
 
-          <h1 className="swiss-headline text-[2.25rem] sm:text-[3.35rem] lg:text-[4rem] text-white max-w-3xl">
+          <h1 className="swiss-headline text-[2.15rem] sm:text-[3.1rem] lg:text-[3.75rem] text-white max-w-3xl">
             {selectedCategory === 'Research' ? 'yastr Research' : 'yastr Dispatches'}
           </h1>
 
-          <p className="mt-3.5 text-sm sm:text-base text-subtext max-w-xl leading-relaxed tracking-[-0.01em]">
+          <p className="mt-3 text-sm sm:text-base text-subtext max-w-xl leading-relaxed tracking-[-0.01em]">
             Technical papers, ontology architecture, and notes on compiling company operations into self-improving code.
           </p>
 
           {/* Sharp Monochrome Category Filter Bar */}
           <div
-            className="mt-7 inline-flex flex-wrap items-center justify-center gap-1 p-1 border border-hairline bg-surface/90"
+            className="mt-5 inline-flex flex-wrap items-center justify-center gap-1 p-1 border border-hairline bg-surface/90"
             role="tablist"
             aria-label="Filter dispatches by category"
           >
@@ -105,11 +103,11 @@ export function BlogPage({ initialCategory = 'All' }: BlogPageProps) {
       </section>
 
       {/* ==================== MAIN CONTENT: FEATURED + DUAL-TRACK BODY ==================== */}
-      <main className="w-full max-w-[1440px] mx-auto px-4 sm:px-8 lg:px-12 py-10 sm:py-12 space-y-12 flex-1">
+      <main className="w-full max-w-[1440px] mx-auto px-4 sm:px-8 lg:px-12 py-8 sm:py-10 space-y-10 flex-1">
         {/* 50/50 FEATURED DISPATCH CARD WITH INTERACTIVE SCHEMATIC */}
         <article className="corner-brackets border border-hairline bg-surface/90 group">
           <div className="corner-brackets-inner grid grid-cols-1 lg:grid-cols-12">
-            <div className="lg:col-span-6 p-6 sm:p-8 lg:p-10 flex flex-col justify-between border-b lg:border-b-0 lg:border-r border-hairline">
+            <div className="lg:col-span-6 p-6 sm:p-8 flex flex-col justify-between border-b lg:border-b-0 lg:border-r border-hairline">
               <div>
                 <div className="flex flex-wrap items-center gap-2.5 font-mono text-[10.5px] tracking-[0.13em] uppercase">
                   <span className="border border-white/40 bg-obsidian px-2 py-0.5 text-white">
@@ -121,7 +119,7 @@ export function BlogPage({ initialCategory = 'All' }: BlogPageProps) {
                   <span className="text-muted">{featuredPost.date}</span>
                 </div>
 
-                <h2 className="mt-5 swiss-headline text-[1.75rem] sm:text-[2.25rem] lg:text-[2.5rem] text-white">
+                <h2 className="mt-4 swiss-headline text-[1.75rem] sm:text-[2.2rem] lg:text-[2.45rem] text-white">
                   <a
                     href={`/blog/${featuredPost.slug}`}
                     onClick={(e) => {
@@ -134,12 +132,12 @@ export function BlogPage({ initialCategory = 'All' }: BlogPageProps) {
                   </a>
                 </h2>
 
-                <p className="mt-4 text-sm sm:text-[15px] text-subtext leading-relaxed max-w-xl">
+                <p className="mt-3.5 text-sm sm:text-[15px] text-subtext leading-relaxed max-w-xl">
                   {featuredPost.summary}
                 </p>
               </div>
 
-              <div className="mt-8 pt-5 border-t border-hairline/70 flex flex-wrap items-center justify-between gap-4">
+              <div className="mt-6 pt-5 border-t border-hairline/70 flex flex-wrap items-center justify-between gap-4">
                 <div className="flex items-center gap-2.5 font-mono text-[11px] tracking-[0.08em] text-muted uppercase">
                   <span className="inline-flex h-5 w-5 items-center justify-center bg-white text-black font-sans font-semibold text-[11px] lowercase">
                     y
@@ -163,7 +161,7 @@ export function BlogPage({ initialCategory = 'All' }: BlogPageProps) {
               </div>
             </div>
 
-            <div className="lg:col-span-6 min-h-[240px] sm:min-h-[280px] lg:min-h-[320px]">
+            <div className="lg:col-span-6 min-h-[240px] sm:min-h-[270px] lg:min-h-[296px]">
               <BlogArtworkBanner pattern={featuredPost.artwork} interactive />
             </div>
           </div>
@@ -178,94 +176,111 @@ export function BlogPage({ initialCategory = 'All' }: BlogPageProps) {
                 CHRONOLOGICAL INDEX
               </h2>
               <span className="font-mono text-[11px] tracking-[0.14em] text-muted uppercase">
-                {String(listPosts.length).padStart(2, '0')} ENTRIES
+                {String(listPosts.length).padStart(2, '0')} {listPosts.length === 1 ? 'ENTRY' : 'ENTRIES'}
               </span>
             </div>
 
-            <div className="divide-y divide-hairline border-b border-hairline">
-              {listPosts.map((post) => (
-                <a
-                  key={post.slug}
-                  href={`/blog/${post.slug}`}
-                  onClick={(e) => {
-                    e.preventDefault();
-                    navigateTo(`/blog/${post.slug}`);
-                  }}
-                  className="group py-5 flex flex-col sm:flex-row sm:items-center gap-4 sm:gap-5 hover:bg-surface/65 transition-colors px-2 -mx-2"
+            {listPosts.length === 0 ? (
+              <div className="py-10 border-b border-hairline flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <p className="text-sm text-subtext">
+                  Showing the latest dispatch in <span className="text-white">{selectedCategory}</span> above.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => handleSelectCategory('All')}
+                  className="self-start sm:self-auto border border-hairline hover:border-white/60 bg-surface px-4 py-2 font-mono text-[11px] tracking-[0.12em] text-white uppercase transition-colors cursor-pointer"
                 >
-                  {/* Date & Index */}
-                  <div className="sm:w-[104px] shrink-0 flex sm:flex-col items-center sm:items-start justify-between gap-1 font-mono text-[10.5px] tracking-[0.1em] text-muted uppercase">
-                    <span>{post.date}</span>
-                    <span className="text-white/50">#{post.code}</span>
-                  </div>
+                  VIEW ALL DISPATCHES ↗
+                </button>
+              </div>
+            ) : (
+              <div className="divide-y divide-hairline border-b border-hairline">
+                {listPosts.map((post) => (
+                  <a
+                    key={post.slug}
+                    href={`/blog/${post.slug}`}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      navigateTo(`/blog/${post.slug}`);
+                    }}
+                    className="group py-5 flex flex-col sm:grid sm:grid-cols-[96px_84px_1fr_98px_52px_16px] sm:items-center gap-3.5 sm:gap-4 hover:bg-surface/65 transition-colors px-2 -mx-2"
+                  >
+                    {/* Date & Index */}
+                    <div className="flex sm:flex-col items-center sm:items-start justify-between gap-1 font-mono text-[10.5px] tracking-[0.1em] text-muted uppercase">
+                      <span>{post.date}</span>
+                      <span className="text-white/50">#{post.code}</span>
+                    </div>
 
-                  {/* Monochrome Schematic Thumbnail */}
-                  <div className="hidden sm:block">
-                    <BlogArtworkThumb pattern={post.artwork} />
-                  </div>
+                    {/* Monochrome Schematic Thumbnail */}
+                    <div className="hidden sm:block">
+                      <BlogArtworkThumb pattern={post.artwork} />
+                    </div>
 
-                  {/* Title + 1-line Summary */}
-                  <div className="flex-1 min-w-0">
-                    <h3 className="font-sans text-base sm:text-[17px] font-medium tracking-[-0.02em] text-white group-hover:text-silver transition-colors">
-                      {post.title}
-                    </h3>
-                    <p className="mt-1 text-xs sm:text-[13px] text-subtext line-clamp-1">
-                      {post.summary}
-                    </p>
-                  </div>
+                    {/* Title + 2-line Summary */}
+                    <div className="min-w-0 pr-2">
+                      <h3 className="font-sans text-base sm:text-[17px] font-medium tracking-[-0.02em] text-white group-hover:text-silver transition-colors">
+                        {post.title}
+                      </h3>
+                      <p className="mt-1 text-xs sm:text-[13px] text-subtext line-clamp-2 leading-relaxed">
+                        {post.summary}
+                      </p>
+                    </div>
 
-                  {/* Category Tag + Read Time */}
-                  <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0 pt-1 sm:pt-0">
-                    <span className="border border-hairline bg-obsidian px-2.5 py-1 font-mono text-[10px] tracking-[0.12em] text-silver uppercase">
-                      {post.category}
-                    </span>
-                    <span className="font-mono text-[10.5px] tracking-[0.1em] text-muted uppercase w-12 text-right">
-                      {post.readTime}
-                    </span>
-                    <span
-                      className="font-mono text-xs text-muted group-hover:text-white group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-all"
-                      aria-hidden="true"
-                    >
-                      ↗
-                    </span>
-                  </div>
-                </a>
-              ))}
-            </div>
+                    {/* Fixed-width Category Tag + Read Time + Arrow */}
+                    <div className="flex items-center justify-between sm:contents pt-1 sm:pt-0">
+                      <span className="sm:w-[98px] text-center border border-hairline bg-obsidian px-2.5 py-1 font-mono text-[10px] tracking-[0.12em] text-silver uppercase">
+                        {post.category}
+                      </span>
+                      <div className="flex items-center gap-3 sm:contents">
+                        <span className="font-mono text-[10.5px] tracking-[0.1em] text-muted uppercase sm:text-right">
+                          {post.readTime}
+                        </span>
+                        <span
+                          className="font-mono text-xs text-muted group-hover:text-white group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-all sm:text-right"
+                          aria-hidden="true"
+                        >
+                          ↗
+                        </span>
+                      </div>
+                    </div>
+                  </a>
+                ))}
+              </div>
+            )}
           </section>
 
-          {/* RIGHT: STICKY SIDEBAR (PINNED SPECS + COMPACT WAITLIST + TELEMETRY) */}
+          {/* RIGHT: STICKY SIDEBAR (ARCHITECTURE SPECS + COMPACT WAITLIST) */}
           <aside className="lg:col-span-4 space-y-6 lg:sticky lg:top-8">
-            {/* Pinned Research & Specs */}
+            {/* Pinned Architecture Specs (Deep-links into article sections) */}
             <div className="border border-hairline bg-surface/90 p-5">
               <div className="flex items-center justify-between pb-3 border-b border-hairline">
                 <span className="font-mono text-[11px] font-medium tracking-[0.15em] text-white uppercase">
                   RESEARCH &amp; SPECS
                 </span>
                 <span className="font-mono text-[10px] tracking-[0.12em] text-muted uppercase">
-                  PINNED
+                  DEEP LINKS
                 </span>
               </div>
 
               <div className="mt-3 space-y-2">
-                {pinnedResearch.map((item) => (
+                {RESEARCH_SPECS.map((spec) => (
                   <a
-                    key={item.slug}
-                    href={`/blog/${item.slug}`}
+                    key={spec.code}
+                    href={spec.href}
                     onClick={(e) => {
                       e.preventDefault();
-                      navigateTo(`/blog/${item.slug}`);
+                      navigateTo(spec.href);
                     }}
-                    className="block border border-hairline/80 bg-obsidian hover:border-white/50 p-3 transition-colors group"
+                    className="block border border-hairline/80 border-l-2 border-l-hairline hover:border-hairline hover:border-l-white bg-obsidian p-3 transition-colors group"
                   >
                     <div className="flex items-center justify-between font-mono text-[10px] tracking-[0.12em] text-muted uppercase">
                       <span>
-                        {item.code} // {item.category}
+                        {spec.code} // <span className="text-silver">{spec.tag}</span>
                       </span>
                       <span className="group-hover:text-white transition-colors">↗</span>
                     </div>
                     <div className="mt-1.5 text-xs sm:text-[13px] font-medium text-silver group-hover:text-white transition-colors leading-snug">
-                      {item.title}
+                      {spec.title}
                     </div>
                   </a>
                 ))}

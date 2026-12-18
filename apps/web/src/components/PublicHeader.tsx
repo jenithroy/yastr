@@ -1,8 +1,24 @@
 export function navigateTo(path: string) {
-  if (window.location.pathname === path) return;
-  window.history.pushState({}, '', path);
-  window.dispatchEvent(new PopStateEvent('popstate'));
-  window.scrollTo({ top: 0, behavior: 'auto' });
+  const [pathnamePart, hashPart] = path.split('#');
+  const targetPathname = pathnamePart || '/';
+  const currentFull = `${window.location.pathname}${window.location.hash}`;
+  if (currentFull === path) return;
+
+  if (window.location.pathname !== targetPathname || window.location.hash !== (hashPart ? `#${hashPart}` : '')) {
+    window.history.pushState({}, '', path);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  }
+
+  if (hashPart) {
+    requestAnimationFrame(() => {
+      const el = document.getElementById(hashPart);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    });
+  } else {
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }
 }
 
 interface PublicHeaderProps {
