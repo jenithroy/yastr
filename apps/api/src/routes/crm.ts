@@ -1,0 +1,1159 @@
+import { and, desc, eq, inArray } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/d1';
+import { Hono } from 'hono';
+import { z } from 'zod';
+import {
+  canReadObjectType,
+  getRowFilter,
+  IsoDateSchema,
+  penceToGbp,
+} from '@yastr/ontology';
+import {
+  actionOutcomes,
+  actions,
+  crmContacts,
+  crmCustomers,
+  crmInvoices,
+  crmOrders,
+  crmPayments,
+  crmTasks,
+  notes,
+  pipelineRuns,
+  users,
+} from '../db/schema.js';
+import type { AppContextEnv } from '../env.js';
+import { randomId, sha256Hex } from '../lib/crypto.js';
+import { writeAuditEvent } from '../middleware/audit.js';
+import { requireAuth } from '../middleware/auth.js';
+import { getPrincipal, sendGovernedJson } from '../middleware/policy.js';
+import { engineGetObjectProfile, engineListObjects } from '../services/engine-client.js';
+
+const CreateAccountSchema = z.object({
+  name: z.string().trim().min(1).max(160),
+  postcode: z.string().trim().max(24).default(''),
+  terms_days: z.number().int().min(0).max(365).default(30),
+  credit_limit_gbp: z.number().min(0).max(10_000_000).default(0),
+  max_discount: z.number().int().min(0).max(100).default(0),
+  rep_code: z.string().trim().min(1).max(32).optional(),
+  contact_person: z.string().trim().max(120).optional(),
+  contact_email: z.string().trim().email().max(254).optional(),
+  contact_phone: z.string().trim().max(40).optional(),
+});
+
+const DisputeToggleSchema = z.object({
+  dispute_paused: z.boolean(),
+  dispute_reason: z.string().trim().max(300).nullable().optional(),
+  customer_name: z.string().trim().max(160).optional(),
+  rep_code: z.string().trim().max(32).optional(),
+});
+
+const CreateContactSchema = z.object({
+  person: z.string().trim().min(1).max(120),
+  email: z.string().trim().email().max(254),
+  phone: z.string().trim().max(40).nullable().optional(),
+  notes: z.string().trim().max(500).nullable().optional(),
+  is_primary: z.boolean().default(false),
+});
+
+const CreateOrderSchema = z.object({
+  order_number: z.string().trim().min(1).max(64).optional(),
+  order_date: IsoDateSchema,
+  total_gbp: z.number().positive().max(10_000_000),
+  status: z.enum(['draft', 'confirmed', 'fulfilled', 'cancelled']).default('confirmed'),
+  notes: z.string().trim().max(500).nullable().optional(),
+});
+
+const CreateInvoiceSchema = z.object({
+  invoice_number: z.string().trim().min(1).max(64).optional(),
+  order_id: z.string().trim().max(64).nullable().optional(),
+  invoice_date: IsoDateSchema,
+  due_date: IsoDateSchema,
+  amount_gbp: z.number().positive().max(10_000_000),
+});
+
+const RecordPaymentSchema = z.object({
+  payment_date: IsoDateSchema,
+  amount_gbp: z.number().positive().max(10_000_000),
+  reference: z.string().trim().max(120).nullable().optional(),
+});
+
+const CreateTaskSchema = z.object({
+  customer_id: z.string().trim().min(1).max(80).nullable().optional(),
+  customer_name: z.string().trim().min(1).max(160).nullable().optional(),
+  assigned_rep_code: z.string().trim().min(1).max(32).optional(),
+  title: z.string().trim().min(1).max(240),
+  due_date: IsoDateSchema.nullable().optional(),
+});
+
+const UpdateTaskSchema = z.object({
+  status: z.enum(['open', 'done']),
+});
+
+function gbpToPence(amountGbp: number): number {
+  return Math.round(amountGbp * 100);
+}
+
+function todayIso(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+async function getLatestSucceededRunId(db: ReturnType<typeof drizzle>, companyId: string): Promise<string | null> {
+  const [latest] = await db
+    .select({ id: pipelineRuns.id })
+    .from(pipelineRuns)
+    .where(and(eq(pipelineRuns.companyId, companyId), eq(pipelineRuns.status, 'succeeded')))
+    .orderBy(desc(pipelineRuns.startedAt))
+    .limit(1);
+  return latest?.id ?? null;
+}
+
+export const crmRoutes = new Hono<AppContextEnv>();
+
+/**
+ * GET /api/v1/crm/accounts
+ * Unified customer directory merging native D1 accounts + synced ontology accounts.
+ */
+crmRoutes.get('/crm/accounts', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  if (!canReadObjectType(principal.role, 'customer')) {
+    return c.json({ error: `Forbidden: role ${principal.role} cannot access accounts` }, 403);
+  }
+
+  const search = c.req.query('search')?.trim().toLowerCase() ?? '';
+  const rowFilter = getRowFilter(principal);
+  const db = drizzle(c.env.DB);
+
+  const custConditions = [eq(crmCustomers.companyId, rowFilter.company_id)];
+  if (rowFilter.rep_code) {
+    custConditions.push(eq(crmCustomers.repCode, rowFilter.rep_code));
+  }
+
+  const [nativeCustomers, nativeInvoices, openTasks, latestRunId] = await Promise.all([
+    db.select().from(crmCustomers).where(and(...custConditions)).orderBy(desc(crmCustomers.updatedAt)),
+    db.select().from(crmInvoices).where(eq(crmInvoices.companyId, rowFilter.company_id)),
+    db
+      .select()
+      .from(crmTasks)
+      .where(and(eq(crmTasks.companyId, rowFilter.company_id), eq(crmTasks.status, 'open'))),
+    getLatestSucceededRunId(db, rowFilter.company_id),
+  ]);
+
+  let syncedCustomers: Record<string, unknown>[] = [];
+  if (latestRunId) {
+    syncedCustomers = await engineListObjects(c.env, {
+      company_id: rowFilter.company_id,
+      run_id: latestRunId,
+      type: 'customer',
+      rep_code: rowFilter.rep_code,
+      search: search || undefined,
+      limit: 200,
+    }).catch(() => []);
+  }
+
+  const today = todayIso();
+  const invStats = new Map<string, { openPence: number; overdueCount: number }>();
+  for (const inv of nativeInvoices) {
+    if (inv.status === 'void' || inv.openBalancePence <= 0) continue;
+    const prev = invStats.get(inv.customerId) ?? { openPence: 0, overdueCount: 0 };
+    prev.openPence += inv.openBalancePence;
+    if (inv.dueDate < today) prev.overdueCount += 1;
+    invStats.set(inv.customerId, prev);
+  }
+
+  const taskCounts = new Map<string, number>();
+  for (const t of openTasks) {
+    if (!t.customerId) continue;
+    taskCounts.set(t.customerId, (taskCounts.get(t.customerId) ?? 0) + 1);
+  }
+
+  const merged = new Map<string, Record<string, unknown>>();
+
+  for (const sc of syncedCustomers) {
+    const id = String(sc.id ?? '');
+    if (!id) continue;
+    const stats = invStats.get(id) ?? { openPence: 0, overdueCount: 0 };
+    merged.set(id, {
+      id,
+      name: String(sc.name ?? id),
+      postcode: String(sc.postcode ?? ''),
+      terms_days: Number(sc.terms_days ?? 30),
+      credit_limit: sc.credit_limit,
+      max_discount: Number(sc.max_discount ?? 0),
+      rep_code: String(sc.rep_code ?? 'HOUSE'),
+      source_system: 'erp_sync',
+      dispute_paused: false,
+      dispute_reason: null,
+      native_open_balance: penceToGbp(stats.openPence),
+      native_overdue_count: stats.overdueCount,
+      open_tasks_count: taskCounts.get(id) ?? 0,
+      metrics: sc.metrics ?? null,
+    });
+  }
+
+  for (const nc of nativeCustomers) {
+    if (search && !`${nc.name} ${nc.postcode} ${nc.repCode}`.toLowerCase().includes(search)) {
+      continue;
+    }
+    const existing = merged.get(nc.id);
+    const stats = invStats.get(nc.id) ?? { openPence: 0, overdueCount: 0 };
+    if (existing) {
+      existing.dispute_paused = nc.disputePaused;
+      existing.dispute_reason = nc.disputeReason;
+      existing.native_open_balance = penceToGbp(stats.openPence);
+      existing.native_overdue_count = stats.overdueCount;
+      existing.open_tasks_count = taskCounts.get(nc.id) ?? 0;
+    } else {
+      merged.set(nc.id, {
+        id: nc.id,
+        name: nc.name,
+        postcode: nc.postcode,
+        terms_days: nc.termsDays,
+        credit_limit: penceToGbp(nc.creditLimitPence),
+        max_discount: nc.maxDiscount,
+        rep_code: nc.repCode,
+        source_system: nc.sourceSystem,
+        dispute_paused: nc.disputePaused,
+        dispute_reason: nc.disputeReason,
+        native_open_balance: penceToGbp(stats.openPence),
+        native_overdue_count: stats.overdueCount,
+        open_tasks_count: taskCounts.get(nc.id) ?? 0,
+        metrics: null,
+      });
+    }
+  }
+
+  return sendGovernedJson(c, {
+    items: Array.from(merged.values()),
+  });
+});
+
+/**
+ * POST /api/v1/crm/accounts
+ * Creates a native customer (source_system = 'yastr') and optional primary contact.
+ */
+crmRoutes.post('/crm/accounts', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  if (!canReadObjectType(principal.role, 'customer')) {
+    return c.json({ error: `Forbidden: role ${principal.role} cannot create accounts` }, 403);
+  }
+
+  const body = await c.req.json().catch(() => null);
+  const parsed = CreateAccountSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid account payload', details: parsed.error.flatten() }, 400);
+  }
+
+  const rowFilter = getRowFilter(principal);
+  const assignedRep = rowFilter.rep_code ?? parsed.data.rep_code ?? 'HOUSE';
+  const now = new Date().toISOString();
+  const id = randomId('cust');
+  const db = drizzle(c.env.DB);
+
+  await db.insert(crmCustomers).values({
+    id,
+    companyId: principal.company_id,
+    name: parsed.data.name,
+    postcode: parsed.data.postcode,
+    termsDays: parsed.data.terms_days,
+    creditLimitPence: gbpToPence(parsed.data.credit_limit_gbp),
+    maxDiscount: parsed.data.max_discount,
+    repCode: assignedRep,
+    sourceSystem: 'yastr',
+    disputePaused: false,
+    disputeReason: null,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  if (parsed.data.contact_person && parsed.data.contact_email) {
+    await db.insert(crmContacts).values({
+      id: randomId('cnt'),
+      companyId: principal.company_id,
+      customerId: id,
+      person: parsed.data.contact_person,
+      email: parsed.data.contact_email.toLowerCase(),
+      phone: parsed.data.contact_phone ?? null,
+      notes: null,
+      isPrimary: true,
+      createdAt: now,
+    });
+  }
+
+  await writeAuditEvent(c.env.DB, {
+    companyId: principal.company_id,
+    userId: principal.user_id,
+    role: principal.role,
+    eventType: 'crm_create_account',
+    resourceType: 'customer',
+    resourceId: id,
+    metadata: { name: parsed.data.name, rep_code: assignedRep },
+  });
+
+  return sendGovernedJson(
+    c,
+    {
+      id,
+      name: parsed.data.name,
+      postcode: parsed.data.postcode,
+      terms_days: parsed.data.terms_days,
+      credit_limit: penceToGbp(gbpToPence(parsed.data.credit_limit_gbp)),
+      max_discount: parsed.data.max_discount,
+      rep_code: assignedRep,
+      source_system: 'yastr',
+      dispute_paused: false,
+      dispute_reason: null,
+    },
+    201,
+  );
+});
+
+/**
+ * GET /api/v1/crm/accounts/:id
+ * Unified Account Detail merging native CRM/ledger records + synced ERP profile.
+ */
+crmRoutes.get('/crm/accounts/:id', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  if (!canReadObjectType(principal.role, 'customer')) {
+    return c.json({ error: `Forbidden: role ${principal.role} cannot access account details` }, 403);
+  }
+
+  const customerId = c.req.param('id');
+  const rowFilter = getRowFilter(principal);
+  const db = drizzle(c.env.DB);
+
+  const [nativeCustomerRows, latestRunId] = await Promise.all([
+    db
+      .select()
+      .from(crmCustomers)
+      .where(and(eq(crmCustomers.companyId, rowFilter.company_id), eq(crmCustomers.id, customerId)))
+      .limit(1),
+    getLatestSucceededRunId(db, rowFilter.company_id),
+  ]);
+
+  const nativeCustomer = nativeCustomerRows[0] ?? null;
+  if (nativeCustomer && rowFilter.rep_code && nativeCustomer.repCode !== rowFilter.rep_code) {
+    return c.json({ error: 'Account not found' }, 404);
+  }
+
+  let syncedProfile: Record<string, unknown> | null = null;
+  if (latestRunId) {
+    syncedProfile = await engineGetObjectProfile(c.env, {
+      company_id: rowFilter.company_id,
+      run_id: latestRunId,
+      type: 'customer',
+      id: customerId,
+      rep_code: rowFilter.rep_code,
+    }).catch(() => null);
+  }
+
+  if (!nativeCustomer && !syncedProfile) {
+    return c.json({ error: 'Account not found' }, 404);
+  }
+
+  const [contacts, orders, invoices, payments, tasks, noteRows, actionRows] = await Promise.all([
+    db
+      .select()
+      .from(crmContacts)
+      .where(and(eq(crmContacts.companyId, rowFilter.company_id), eq(crmContacts.customerId, customerId)))
+      .orderBy(desc(crmContacts.isPrimary), desc(crmContacts.createdAt)),
+    db
+      .select()
+      .from(crmOrders)
+      .where(and(eq(crmOrders.companyId, rowFilter.company_id), eq(crmOrders.customerId, customerId)))
+      .orderBy(desc(crmOrders.orderDate)),
+    db
+      .select()
+      .from(crmInvoices)
+      .where(and(eq(crmInvoices.companyId, rowFilter.company_id), eq(crmInvoices.customerId, customerId)))
+      .orderBy(desc(crmInvoices.dueDate)),
+    db
+      .select()
+      .from(crmPayments)
+      .where(and(eq(crmPayments.companyId, rowFilter.company_id), eq(crmPayments.customerId, customerId)))
+      .orderBy(desc(crmPayments.paymentDate)),
+    db
+      .select()
+      .from(crmTasks)
+      .where(and(eq(crmTasks.companyId, rowFilter.company_id), eq(crmTasks.customerId, customerId)))
+      .orderBy(desc(crmTasks.createdAt)),
+    db
+      .select({
+        id: notes.id,
+        body: notes.body,
+        createdAt: notes.createdAt,
+        authorName: users.name,
+      })
+      .from(notes)
+      .innerJoin(users, eq(notes.userId, users.id))
+      .where(
+        and(
+          eq(notes.companyId, rowFilter.company_id),
+          eq(notes.objectType, 'customer'),
+          eq(notes.objectId, customerId),
+        ),
+      )
+      .orderBy(desc(notes.createdAt)),
+    db
+      .select()
+      .from(actions)
+      .where(and(eq(actions.companyId, rowFilter.company_id), eq(actions.subjectId, customerId)))
+      .orderBy(desc(actions.updatedAt)),
+  ]);
+
+  const syncedObj = (syncedProfile?.object ?? null) as Record<string, unknown> | null;
+  const syncedLinked = (syncedProfile?.linked ?? null) as Record<string, unknown[]> | null;
+
+  const account = {
+    id: customerId,
+    name: nativeCustomer?.name ?? String(syncedObj?.name ?? customerId),
+    postcode: nativeCustomer?.postcode ?? String(syncedObj?.postcode ?? ''),
+    terms_days: nativeCustomer?.termsDays ?? Number(syncedObj?.terms_days ?? 30),
+    credit_limit:
+      nativeCustomer && nativeCustomer.sourceSystem === 'yastr'
+        ? penceToGbp(nativeCustomer.creditLimitPence)
+        : syncedObj?.credit_limit ?? penceToGbp(0),
+    max_discount: nativeCustomer?.maxDiscount ?? Number(syncedObj?.max_discount ?? 0),
+    rep_code: nativeCustomer?.repCode ?? String(syncedObj?.rep_code ?? 'HOUSE'),
+    source_system: syncedObj ? 'erp_sync' : nativeCustomer?.sourceSystem ?? 'yastr',
+    dispute_paused: nativeCustomer?.disputePaused ?? false,
+    dispute_reason: nativeCustomer?.disputeReason ?? null,
+    metrics: syncedProfile?.metrics ?? null,
+  };
+
+  return sendGovernedJson(c, {
+    account,
+    contacts: [
+      ...contacts.map((ct) => ({
+        id: ct.id,
+        person: ct.person,
+        email: ct.email,
+        phone: ct.phone,
+        notes: ct.notes,
+        is_primary: ct.isPrimary,
+        source_system: 'yastr',
+      })),
+      ...((syncedLinked?.contacts ?? []) as Record<string, unknown>[]).map((ct) => ({
+        ...ct,
+        source_system: 'erp_sync',
+      })),
+    ],
+    orders: [
+      ...orders.map((o) => ({
+        id: o.id,
+        order_number: o.orderNumber,
+        order_date: o.orderDate,
+        total_amount: penceToGbp(o.totalPence),
+        status: o.status,
+        notes: o.notes,
+        source_system: 'yastr',
+      })),
+      ...((syncedLinked?.orders ?? []) as Record<string, unknown>[]).map((o) => ({
+        ...o,
+        status: 'confirmed',
+        source_system: 'erp_sync',
+      })),
+    ],
+    invoices: [
+      ...invoices.map((inv) => ({
+        id: inv.id,
+        invoice_number: inv.invoiceNumber,
+        invoice_date: inv.invoiceDate,
+        due_date: inv.dueDate,
+        amount: penceToGbp(inv.amountPence),
+        open_balance: penceToGbp(inv.openBalancePence),
+        status: inv.status,
+        source_system: 'yastr',
+      })),
+      ...((syncedLinked?.invoices ?? []) as Record<string, unknown>[]).map((inv) => ({
+        ...inv,
+        status: Number((inv.open_balance as { amount?: number } | undefined)?.amount ?? 0) > 0 ? 'open' : 'paid',
+        source_system: 'erp_sync',
+      })),
+    ],
+    payments: [
+      ...payments.map((p) => ({
+        id: p.id,
+        invoice_id: p.invoiceId,
+        payment_date: p.paymentDate,
+        amount: penceToGbp(p.amountPence),
+        reference: p.reference,
+        source_system: 'yastr',
+      })),
+      ...((syncedLinked?.payments ?? []) as Record<string, unknown>[]).map((p) => ({
+        ...p,
+        source_system: 'erp_sync',
+      })),
+    ],
+    tasks: tasks.map((t) => ({
+      id: t.id,
+      customer_id: t.customerId,
+      customer_name: t.customerName,
+      assigned_rep_code: t.assignedRepCode,
+      title: t.title,
+      due_date: t.dueDate,
+      status: t.status,
+      created_at: t.createdAt,
+      completed_at: t.completedAt,
+    })),
+    notes: noteRows.map((n) => ({
+      id: n.id,
+      body: n.body,
+      author_name: n.authorName,
+      created_at: n.createdAt,
+    })),
+    actions: actionRows.map((a) => ({
+      id: a.id,
+      playbook: a.playbook,
+      title: a.title,
+      status: a.status,
+      urgency: a.urgency,
+      impact: penceToGbp(a.impactPence),
+      updated_at: a.updatedAt,
+    })),
+  });
+});
+
+/**
+ * PATCH /api/v1/crm/accounts/:id/dispute
+ * Pauses or resumes automated chases on an account (works for both native and synced ERP accounts).
+ */
+crmRoutes.patch('/crm/accounts/:id/dispute', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  if (!canReadObjectType(principal.role, 'customer')) {
+    return c.json({ error: 'Forbidden' }, 403);
+  }
+
+  const customerId = c.req.param('id');
+  const body = await c.req.json().catch(() => null);
+  const parsed = DisputeToggleSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid dispute payload', details: parsed.error.flatten() }, 400);
+  }
+
+  const rowFilter = getRowFilter(principal);
+  const db = drizzle(c.env.DB);
+  const now = new Date().toISOString();
+
+  const [existing] = await db
+    .select()
+    .from(crmCustomers)
+    .where(and(eq(crmCustomers.companyId, rowFilter.company_id), eq(crmCustomers.id, customerId)))
+    .limit(1);
+
+  if (existing) {
+    if (rowFilter.rep_code && existing.repCode !== rowFilter.rep_code) {
+      return c.json({ error: 'Account not found' }, 404);
+    }
+    await db
+      .update(crmCustomers)
+      .set({
+        disputePaused: parsed.data.dispute_paused,
+        disputeReason: parsed.data.dispute_paused ? (parsed.data.dispute_reason ?? null) : null,
+        updatedAt: now,
+      })
+      .where(and(eq(crmCustomers.companyId, rowFilter.company_id), eq(crmCustomers.id, customerId)));
+  } else {
+    // Overlay row for an ERP-synced customer
+    await db.insert(crmCustomers).values({
+      id: customerId,
+      companyId: rowFilter.company_id,
+      name: parsed.data.customer_name ?? customerId,
+      postcode: '',
+      termsDays: 30,
+      creditLimitPence: 0,
+      maxDiscount: 0,
+      repCode: rowFilter.rep_code ?? parsed.data.rep_code ?? 'HOUSE',
+      sourceSystem: 'erp_sync',
+      disputePaused: parsed.data.dispute_paused,
+      disputeReason: parsed.data.dispute_paused ? (parsed.data.dispute_reason ?? null) : null,
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+
+  await writeAuditEvent(c.env.DB, {
+    companyId: principal.company_id,
+    userId: principal.user_id,
+    role: principal.role,
+    eventType: parsed.data.dispute_paused ? 'crm_pause_dispute' : 'crm_resume_dispute',
+    resourceType: 'customer',
+    resourceId: customerId,
+    metadata: { reason: parsed.data.dispute_reason ?? null },
+  });
+
+  return sendGovernedJson(c, {
+    customer_id: customerId,
+    dispute_paused: parsed.data.dispute_paused,
+    dispute_reason: parsed.data.dispute_paused ? (parsed.data.dispute_reason ?? null) : null,
+  });
+});
+
+/**
+ * POST /api/v1/crm/accounts/:id/contacts
+ */
+crmRoutes.post('/crm/accounts/:id/contacts', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  if (!canReadObjectType(principal.role, 'contact')) {
+    return c.json({ error: 'Forbidden' }, 403);
+  }
+
+  const customerId = c.req.param('id');
+  const body = await c.req.json().catch(() => null);
+  const parsed = CreateContactSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid contact payload', details: parsed.error.flatten() }, 400);
+  }
+
+  const db = drizzle(c.env.DB);
+  const now = new Date().toISOString();
+  const id = randomId('cnt');
+
+  await db.insert(crmContacts).values({
+    id,
+    companyId: principal.company_id,
+    customerId,
+    person: parsed.data.person,
+    email: parsed.data.email.toLowerCase(),
+    phone: parsed.data.phone ?? null,
+    notes: parsed.data.notes ?? null,
+    isPrimary: parsed.data.is_primary,
+    createdAt: now,
+  });
+
+  await writeAuditEvent(c.env.DB, {
+    companyId: principal.company_id,
+    userId: principal.user_id,
+    role: principal.role,
+    eventType: 'crm_add_contact',
+    resourceType: 'contact',
+    resourceId: id,
+    metadata: { customer_id: customerId },
+  });
+
+  return sendGovernedJson(
+    c,
+    {
+      id,
+      person: parsed.data.person,
+      email: parsed.data.email.toLowerCase(),
+      phone: parsed.data.phone ?? null,
+      notes: parsed.data.notes ?? null,
+      is_primary: parsed.data.is_primary,
+      source_system: 'yastr',
+    },
+    201,
+  );
+});
+
+/**
+ * POST /api/v1/crm/accounts/:id/orders
+ */
+crmRoutes.post('/crm/accounts/:id/orders', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  if (!canReadObjectType(principal.role, 'order')) {
+    return c.json({ error: 'Forbidden' }, 403);
+  }
+
+  const customerId = c.req.param('id');
+  const body = await c.req.json().catch(() => null);
+  const parsed = CreateOrderSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid order payload', details: parsed.error.flatten() }, 400);
+  }
+
+  const db = drizzle(c.env.DB);
+  const now = new Date().toISOString();
+  const id = randomId('ord');
+  const orderNumber = parsed.data.order_number ?? `ORD-${Date.now().toString().slice(-6)}`;
+  const totalPence = gbpToPence(parsed.data.total_gbp);
+
+  await db.insert(crmOrders).values({
+    id,
+    companyId: principal.company_id,
+    customerId,
+    orderNumber,
+    orderDate: parsed.data.order_date,
+    totalPence,
+    status: parsed.data.status,
+    notes: parsed.data.notes ?? null,
+    createdAt: now,
+  });
+
+  await writeAuditEvent(c.env.DB, {
+    companyId: principal.company_id,
+    userId: principal.user_id,
+    role: principal.role,
+    eventType: 'crm_create_order',
+    resourceType: 'order',
+    resourceId: id,
+    metadata: { customer_id: customerId, total_pence: totalPence },
+  });
+
+  return sendGovernedJson(
+    c,
+    {
+      id,
+      order_number: orderNumber,
+      order_date: parsed.data.order_date,
+      total_amount: penceToGbp(totalPence),
+      status: parsed.data.status,
+      notes: parsed.data.notes ?? null,
+      source_system: 'yastr',
+    },
+    201,
+  );
+});
+
+/**
+ * POST /api/v1/crm/accounts/:id/invoices
+ * Creates a native invoice and automatically compiles an overdue_invoices action if already past due.
+ */
+crmRoutes.post('/crm/accounts/:id/invoices', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  if (!canReadObjectType(principal.role, 'invoice')) {
+    return c.json({ error: 'Forbidden' }, 403);
+  }
+
+  const customerId = c.req.param('id');
+  const body = await c.req.json().catch(() => null);
+  const parsed = CreateInvoiceSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid invoice payload', details: parsed.error.flatten() }, 400);
+  }
+
+  const db = drizzle(c.env.DB);
+  const now = new Date().toISOString();
+  const id = randomId('inv');
+  const invoiceNumber = parsed.data.invoice_number ?? `INV-${Date.now().toString().slice(-6)}`;
+  const amountPence = gbpToPence(parsed.data.amount_gbp);
+
+  await db.insert(crmInvoices).values({
+    id,
+    companyId: principal.company_id,
+    customerId,
+    orderId: parsed.data.order_id ?? null,
+    invoiceNumber,
+    invoiceDate: parsed.data.invoice_date,
+    dueDate: parsed.data.due_date,
+    amountPence,
+    openBalancePence: amountPence,
+    status: 'open',
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  // If the native invoice is already overdue and the customer isn't dispute-paused,
+  // compile a deterministic overdue_invoices action into the Action Inbox immediately.
+  let generatedActionId: string | null = null;
+  if (parsed.data.due_date < todayIso()) {
+    const [cust] = await db
+      .select()
+      .from(crmCustomers)
+      .where(and(eq(crmCustomers.companyId, principal.company_id), eq(crmCustomers.id, customerId)))
+      .limit(1);
+
+    if (!cust?.disputePaused) {
+      const [primaryContact] = await db
+        .select()
+        .from(crmContacts)
+        .where(and(eq(crmContacts.companyId, principal.company_id), eq(crmContacts.customerId, customerId)))
+        .orderBy(desc(crmContacts.isPrimary), desc(crmContacts.createdAt))
+        .limit(1);
+
+      const actionId = (await sha256Hex(`${principal.company_id}:native_overdue:${id}`)).slice(0, 32);
+      const customerName = cust?.name ?? customerId;
+      const gbpFormatted = `£${(amountPence / 100).toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      const recipientEmail = primaryContact?.email ?? 'accounts@customer.example';
+      const contactName = primaryContact?.person ?? 'Accounts Payable';
+
+      await db
+        .insert(actions)
+        .values({
+          id: actionId,
+          companyId: principal.company_id,
+          playbook: 'overdue_invoices',
+          actionType: 'send_email',
+          subjectType: 'customer',
+          subjectId: customerId,
+          subjectName: customerName,
+          repCode: cust?.repCode ?? principal.rep_code ?? 'HOUSE',
+          title: `Chase overdue invoice ${invoiceNumber} (${gbpFormatted})`,
+          impactPence: amountPence,
+          urgency: amountPence >= 200_000 ? 'high' : 'medium',
+          status: 'open',
+          evidenceJson: JSON.stringify([
+            { label: 'Invoice', value: invoiceNumber },
+            { label: 'Due date', value: parsed.data.due_date },
+            { label: 'Open balance', value: penceToGbp(amountPence) },
+            { label: 'Source', value: 'yastr native ledger' },
+          ]),
+          draftJson: JSON.stringify({
+            to: recipientEmail,
+            contact_name: contactName,
+            subject: `Overdue invoice ${invoiceNumber} — ${gbpFormatted}`,
+            body: `Hi ${contactName},\n\nQuick reminder that invoice ${invoiceNumber} for ${gbpFormatted} was due on ${parsed.data.due_date}.\n\nPlease let us know when payment is scheduled or if there are any queries.\n\nBest regards,\nAccounts Team`,
+          }),
+          scheduledFor: null,
+          runId: 'native_ledger',
+          createdAt: now,
+          updatedAt: now,
+        })
+        .onConflictDoNothing();
+
+      generatedActionId = actionId;
+    }
+  }
+
+  await writeAuditEvent(c.env.DB, {
+    companyId: principal.company_id,
+    userId: principal.user_id,
+    role: principal.role,
+    eventType: 'crm_create_invoice',
+    resourceType: 'invoice',
+    resourceId: id,
+    metadata: { customer_id: customerId, amount_pence: amountPence, generated_action_id: generatedActionId },
+  });
+
+  return sendGovernedJson(
+    c,
+    {
+      id,
+      invoice_number: invoiceNumber,
+      invoice_date: parsed.data.invoice_date,
+      due_date: parsed.data.due_date,
+      amount: penceToGbp(amountPence),
+      open_balance: penceToGbp(amountPence),
+      status: 'open',
+      generated_action_id: generatedActionId,
+      source_system: 'yastr',
+    },
+    201,
+  );
+});
+
+/**
+ * POST /api/v1/crm/invoices/:id/payments
+ * Records a payment against a native invoice and logs verified £ recovered on related approved/done actions.
+ */
+crmRoutes.post('/crm/invoices/:id/payments', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  if (!canReadObjectType(principal.role, 'payment')) {
+    return c.json({ error: 'Forbidden' }, 403);
+  }
+
+  const invoiceId = c.req.param('id');
+  const body = await c.req.json().catch(() => null);
+  const parsed = RecordPaymentSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid payment payload', details: parsed.error.flatten() }, 400);
+  }
+
+  const db = drizzle(c.env.DB);
+  const [invoice] = await db
+    .select()
+    .from(crmInvoices)
+    .where(and(eq(crmInvoices.companyId, principal.company_id), eq(crmInvoices.id, invoiceId)))
+    .limit(1);
+
+  if (!invoice) {
+    return c.json({ error: 'Invoice not found' }, 404);
+  }
+
+  const paymentPence = gbpToPence(parsed.data.amount_gbp);
+  const appliedPence = Math.min(paymentPence, invoice.openBalancePence);
+  const newOpenPence = Math.max(0, invoice.openBalancePence - paymentPence);
+  const newStatus: 'open' | 'partial' | 'paid' =
+    newOpenPence === 0 ? 'paid' : newOpenPence < invoice.amountPence ? 'partial' : 'open';
+
+  const now = new Date().toISOString();
+  const paymentId = randomId('pay');
+
+  await db.insert(crmPayments).values({
+    id: paymentId,
+    companyId: principal.company_id,
+    customerId: invoice.customerId,
+    invoiceId: invoice.id,
+    paymentDate: parsed.data.payment_date,
+    amountPence: paymentPence,
+    reference: parsed.data.reference ?? null,
+    createdAt: now,
+  });
+
+  await db
+    .update(crmInvoices)
+    .set({
+      openBalancePence: newOpenPence,
+      status: newStatus,
+      updatedAt: now,
+    })
+    .where(and(eq(crmInvoices.companyId, principal.company_id), eq(crmInvoices.id, invoice.id)));
+
+  // Closed-loop outcome verification: if an approved/done overdue chase exists for this customer, record £ recovered
+  let recoveredActionId: string | null = null;
+  if (appliedPence > 0) {
+    const [relatedAction] = await db
+      .select()
+      .from(actions)
+      .where(
+        and(
+          eq(actions.companyId, principal.company_id),
+          eq(actions.subjectId, invoice.customerId),
+          eq(actions.playbook, 'overdue_invoices'),
+          inArray(actions.status, ['approved', 'done']),
+        ),
+      )
+      .orderBy(desc(actions.updatedAt))
+      .limit(1);
+
+    if (relatedAction) {
+      await db.insert(actionOutcomes).values({
+        id: randomId('out'),
+        companyId: principal.company_id,
+        actionId: relatedAction.id,
+        outcomeType: 'invoice_paid',
+        recoveredPence: appliedPence,
+        evidenceJson: JSON.stringify({
+          invoice_number: invoice.invoiceNumber,
+          payment_id: paymentId,
+          payment_date: parsed.data.payment_date,
+          source: 'yastr_native_payment',
+        }),
+        detectedRunId: 'native_ledger',
+        detectedAt: now,
+      });
+
+      if (newStatus === 'paid') {
+        await db
+          .update(actions)
+          .set({ status: 'resolved', updatedAt: now })
+          .where(and(eq(actions.companyId, principal.company_id), eq(actions.id, relatedAction.id)));
+      }
+      recoveredActionId = relatedAction.id;
+    }
+  }
+
+  await writeAuditEvent(c.env.DB, {
+    companyId: principal.company_id,
+    userId: principal.user_id,
+    role: principal.role,
+    eventType: 'crm_record_payment',
+    resourceType: 'payment',
+    resourceId: paymentId,
+    metadata: {
+      invoice_id: invoice.id,
+      amount_pence: paymentPence,
+      new_status: newStatus,
+      recovered_action_id: recoveredActionId,
+    },
+  });
+
+  return sendGovernedJson(
+    c,
+    {
+      id: paymentId,
+      invoice_id: invoice.id,
+      payment_date: parsed.data.payment_date,
+      amount: penceToGbp(paymentPence),
+      invoice_status: newStatus,
+      invoice_open_balance: penceToGbp(newOpenPence),
+      recovered_action_id: recoveredActionId,
+    },
+    201,
+  );
+});
+
+/**
+ * GET /api/v1/crm/tasks
+ */
+crmRoutes.get('/crm/tasks', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  if (!canReadObjectType(principal.role, 'customer')) {
+    return c.json({ error: 'Forbidden' }, 403);
+  }
+
+  const statusParam = c.req.query('status');
+  const rowFilter = getRowFilter(principal);
+  const conditions = [eq(crmTasks.companyId, rowFilter.company_id)];
+  if (rowFilter.rep_code) {
+    conditions.push(eq(crmTasks.assignedRepCode, rowFilter.rep_code));
+  }
+  if (statusParam === 'open' || statusParam === 'done') {
+    conditions.push(eq(crmTasks.status, statusParam));
+  }
+
+  const db = drizzle(c.env.DB);
+  const rows = await db
+    .select()
+    .from(crmTasks)
+    .where(and(...conditions))
+    .orderBy(desc(crmTasks.createdAt));
+
+  return sendGovernedJson(c, {
+    items: rows.map((t) => ({
+      id: t.id,
+      customer_id: t.customerId,
+      customer_name: t.customerName,
+      assigned_rep_code: t.assignedRepCode,
+      title: t.title,
+      due_date: t.dueDate,
+      status: t.status,
+      created_at: t.createdAt,
+      completed_at: t.completedAt,
+    })),
+  });
+});
+
+/**
+ * POST /api/v1/crm/tasks
+ */
+crmRoutes.post('/crm/tasks', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  if (!canReadObjectType(principal.role, 'customer')) {
+    return c.json({ error: 'Forbidden' }, 403);
+  }
+
+  const body = await c.req.json().catch(() => null);
+  const parsed = CreateTaskSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid task payload', details: parsed.error.flatten() }, 400);
+  }
+
+  const rowFilter = getRowFilter(principal);
+  const assignedRep = rowFilter.rep_code ?? parsed.data.assigned_rep_code ?? 'HOUSE';
+  const now = new Date().toISOString();
+  const id = randomId('tsk');
+  const db = drizzle(c.env.DB);
+
+  await db.insert(crmTasks).values({
+    id,
+    companyId: principal.company_id,
+    customerId: parsed.data.customer_id ?? null,
+    customerName: parsed.data.customer_name ?? null,
+    assignedRepCode: assignedRep,
+    title: parsed.data.title,
+    dueDate: parsed.data.due_date ?? null,
+    status: 'open',
+    createdBy: principal.user_id,
+    createdAt: now,
+    completedAt: null,
+  });
+
+  return sendGovernedJson(
+    c,
+    {
+      id,
+      customer_id: parsed.data.customer_id ?? null,
+      customer_name: parsed.data.customer_name ?? null,
+      assigned_rep_code: assignedRep,
+      title: parsed.data.title,
+      due_date: parsed.data.due_date ?? null,
+      status: 'open',
+      created_at: now,
+      completed_at: null,
+    },
+    201,
+  );
+});
+
+/**
+ * PATCH /api/v1/crm/tasks/:id
+ */
+crmRoutes.patch('/crm/tasks/:id', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  if (!canReadObjectType(principal.role, 'customer')) {
+    return c.json({ error: 'Forbidden' }, 403);
+  }
+
+  const taskId = c.req.param('id');
+  const body = await c.req.json().catch(() => null);
+  const parsed = UpdateTaskSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid task status payload' }, 400);
+  }
+
+  const rowFilter = getRowFilter(principal);
+  const conditions = [eq(crmTasks.companyId, rowFilter.company_id), eq(crmTasks.id, taskId)];
+  if (rowFilter.rep_code) {
+    conditions.push(eq(crmTasks.assignedRepCode, rowFilter.rep_code));
+  }
+
+  const db = drizzle(c.env.DB);
+  const [existing] = await db.select().from(crmTasks).where(and(...conditions)).limit(1);
+  if (!existing) {
+    return c.json({ error: 'Task not found' }, 404);
+  }
+
+  const completedAt = parsed.data.status === 'done' ? new Date().toISOString() : null;
+  await db
+    .update(crmTasks)
+    .set({ status: parsed.data.status, completedAt })
+    .where(and(...conditions));
+
+  return sendGovernedJson(c, {
+    id: existing.id,
+    status: parsed.data.status,
+    completed_at: completedAt,
+  });
+});
+
+/**
+ * GET /api/v1/crm/rules
+ * Returns compiled playbook rules, versions, and live recovery telemetry for the workspace.
+ */
+crmRoutes.get('/crm/rules', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  const db = drizzle(c.env.DB);
+
+  const [companyActions, companyOutcomes, latestRun] = await Promise.all([
+    db.select().from(actions).where(eq(actions.companyId, principal.company_id)),
+    db.select().from(actionOutcomes).where(eq(actionOutcomes.companyId, principal.company_id)),
+    db
+      .select()
+      .from(pipelineRuns)
+      .where(eq(pipelineRuns.companyId, principal.company_id))
+      .orderBy(desc(pipelineRuns.startedAt))
+      .limit(1),
+  ]);
+
+  const recoveredByAction = new Map<string, number>();
+  for (const out of companyOutcomes) {
+    recoveredByAction.set(out.actionId, (recoveredByAction.get(out.actionId) ?? 0) + out.recoveredPence);
+  }
+
+  const summarizePlaybook = (pb: 'overdue_invoices' | 'dormant_accounts') => {
+    const items = companyActions.filter((a) => a.playbook === pb);
+    const open = items.filter((a) => a.status === 'open' || a.status === 'scheduled').length;
+    const completed = items.filter((a) => a.status === 'done' || a.status === 'resolved').length;
+    const recoveredPence = items.reduce((sum, a) => sum + (recoveredByAction.get(a.id) ?? 0), 0);
+    return { total: items.length, open, completed, recovered: penceToGbp(recoveredPence) };
+  };
+
+  return sendGovernedJson(c, {
+    schema_version: '2.4',
+    last_sync_run: latestRun[0]
+      ? {
+          run_id: latestRun[0].id,
+          status: latestRun[0].status,
+          finished_at: latestRun[0].finishedAt,
+        }
+      : null,
+    rules: [
+      {
+        id: 'overdue_invoices',
+        name: 'Overdue Invoice Recovery',
+        version: 'v1.4',
+        trigger: 'open_balance > £0 AND due_date < as_of_date AND NOT dispute_paused',
+        approvers: ['owner', 'credit_control'],
+        stats: summarizePlaybook('overdue_invoices'),
+      },
+      {
+        id: 'dormant_accounts',
+        name: 'Dormant Account Reactivation',
+        version: 'v1.4',
+        trigger: 'days_since_last_order > 1.5 * order_gap_median AND revenue_12m > £0',
+        approvers: ['owner', 'sales_rep'],
+        stats: summarizePlaybook('dormant_accounts'),
+      },
+    ],
+  });
+});

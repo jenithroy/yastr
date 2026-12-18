@@ -20,6 +20,7 @@ import { randomId } from '../lib/crypto.js';
 import { writeAuditEvent } from '../middleware/audit.js';
 import { requireAuth } from '../middleware/auth.js';
 import { getPrincipal, sendGovernedJson } from '../middleware/policy.js';
+import { claimActionForSend, releaseClaimedAction } from '../services/action-dispatcher.js';
 import { DailySendLimitError, sendApprovedEmail } from '../services/mailer.js';
 
 export const actionRoutes = new Hono<AppContextEnv>();
@@ -238,17 +239,37 @@ actionRoutes.post('/actions/:id/approve', requireAuth, async (c) => {
     );
   }
 
-  if (existing.status === 'done' || existing.status === 'resolved' || existing.status === 'dismissed') {
+  if (existing.status !== 'open' && existing.status !== 'scheduled') {
     return c.json({ error: `Action is already ${existing.status}` }, 409);
   }
 
   const storedDraft = EmailDraftSchema.parse(JSON.parse(existing.draftJson));
   const finalDraft = parsed.data.draft ? EmailDraftSchema.parse(parsed.data.draft) : storedDraft;
 
+  const claimNow = new Date().toISOString();
+  const previousStatus: 'open' | 'scheduled' = existing.status;
+  const claimed = await claimActionForSend(
+    c.env.DB,
+    principal.company_id,
+    existing.id,
+    ['open', 'scheduled'],
+    claimNow,
+  );
+  if (!claimed) {
+    return c.json({ error: 'Action was already claimed or processed by another request' }, 409);
+  }
+
   let delivery;
   try {
     delivery = await sendApprovedEmail(c.env, principal.company_id, finalDraft);
   } catch (err) {
+    await releaseClaimedAction(
+      c.env.DB,
+      principal.company_id,
+      existing.id,
+      previousStatus,
+      new Date().toISOString(),
+    );
     if (err instanceof DailySendLimitError) {
       return c.json({ error: err.message }, 429);
     }

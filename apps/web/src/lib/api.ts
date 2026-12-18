@@ -184,6 +184,125 @@ export interface DataCheckItem {
   checked_at: string;
 }
 
+export interface CrmAccountSummary {
+  id: string;
+  name: string;
+  postcode: string;
+  terms_days: number;
+  credit_limit?: Money;
+  max_discount: number;
+  rep_code: string;
+  source_system: string;
+  dispute_paused: boolean;
+  dispute_reason: string | null;
+  native_open_balance: Money;
+  native_overdue_count: number;
+  open_tasks_count: number;
+  metrics: CustomerSummaryItem['metrics'] | null;
+}
+
+export interface CrmTaskItem {
+  id: string;
+  customer_id: string | null;
+  customer_name: string | null;
+  assigned_rep_code: string;
+  title: string;
+  due_date: string | null;
+  status: 'open' | 'done';
+  created_at: string;
+  completed_at: string | null;
+}
+
+export interface CrmAccountDetailPayload {
+  account: {
+    id: string;
+    name: string;
+    postcode: string;
+    terms_days: number;
+    credit_limit?: Money;
+    max_discount: number;
+    rep_code: string;
+    source_system: string;
+    dispute_paused: boolean;
+    dispute_reason: string | null;
+    metrics: CustomerSummaryItem['metrics'] | null;
+  };
+  contacts: Array<{
+    id: string;
+    person: string;
+    email: string;
+    phone: string | null;
+    notes: string | null;
+    is_primary: boolean;
+    source_system: string;
+  }>;
+  orders: Array<{
+    id: string;
+    order_number: string;
+    order_date: string;
+    total_amount: Money;
+    status: string;
+    notes?: string | null;
+    source_system: string;
+  }>;
+  invoices: Array<{
+    id: string;
+    invoice_number: string;
+    invoice_date: string;
+    due_date: string;
+    amount: Money;
+    open_balance: Money;
+    status: string;
+    source_system: string;
+  }>;
+  payments: Array<{
+    id: string;
+    invoice_id: string;
+    payment_date: string;
+    amount: Money;
+    reference?: string | null;
+    source_system: string;
+  }>;
+  tasks: CrmTaskItem[];
+  notes: Array<{
+    id: string;
+    body: string;
+    author_name: string;
+    created_at: string;
+  }>;
+  actions: Array<{
+    id: string;
+    playbook: PlaybookName;
+    title: string;
+    status: ActionStatus;
+    urgency: ActionUrgency;
+    impact: Money;
+    updated_at: string;
+  }>;
+}
+
+export interface CrmRulesPayload {
+  schema_version: string;
+  last_sync_run: {
+    run_id: string;
+    status: string;
+    finished_at: string | null;
+  } | null;
+  rules: Array<{
+    id: string;
+    name: string;
+    version: string;
+    trigger: string;
+    approvers: string[];
+    stats: {
+      total: number;
+      open: number;
+      completed: number;
+      recovered: Money;
+    };
+  }>;
+}
+
 export class ApiError extends Error {
   constructor(
     public readonly status: number,
@@ -301,5 +420,113 @@ export const api = {
   listChecks(runId?: string) {
     const qs = runId ? `?run_id=${encodeURIComponent(runId)}` : '';
     return apiFetch<DataCheckItem[]>(`/checks${qs}`);
+  },
+  listCrmAccounts(search?: string) {
+    const qs = search ? `?search=${encodeURIComponent(search)}` : '';
+    return apiFetch<{ items: CrmAccountSummary[] }>(`/crm/accounts${qs}`);
+  },
+  createCrmAccount(payload: {
+    name: string;
+    postcode?: string;
+    terms_days?: number;
+    credit_limit_gbp?: number;
+    rep_code?: string;
+    contact_person?: string;
+    contact_email?: string;
+    contact_phone?: string;
+  }) {
+    return apiFetch<CrmAccountSummary>('/crm/accounts', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  getCrmAccountDetail(id: string) {
+    return apiFetch<CrmAccountDetailPayload>(`/crm/accounts/${encodeURIComponent(id)}`);
+  },
+  toggleAccountDispute(
+    id: string,
+    payload: {
+      dispute_paused: boolean;
+      dispute_reason?: string | null;
+      customer_name?: string;
+      rep_code?: string;
+    },
+  ) {
+    return apiFetch<{ customer_id: string; dispute_paused: boolean; dispute_reason: string | null }>(
+      `/crm/accounts/${encodeURIComponent(id)}/dispute`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      },
+    );
+  },
+  addCrmContact(
+    customerId: string,
+    payload: { person: string; email: string; phone?: string; is_primary?: boolean },
+  ) {
+    return apiFetch<{ id: string }>(`/crm/accounts/${encodeURIComponent(customerId)}/contacts`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  createCrmOrder(
+    customerId: string,
+    payload: { order_number?: string; order_date: string; total_gbp: number; notes?: string },
+  ) {
+    return apiFetch<{ id: string; order_number: string }>(
+      `/crm/accounts/${encodeURIComponent(customerId)}/orders`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    );
+  },
+  createCrmInvoice(
+    customerId: string,
+    payload: { invoice_number?: string; invoice_date: string; due_date: string; amount_gbp: number },
+  ) {
+    return apiFetch<{ id: string; invoice_number: string; generated_action_id: string | null }>(
+      `/crm/accounts/${encodeURIComponent(customerId)}/invoices`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    );
+  },
+  recordCrmPayment(
+    invoiceId: string,
+    payload: { payment_date: string; amount_gbp: number; reference?: string },
+  ) {
+    return apiFetch<{ id: string; invoice_status: string; recovered_action_id: string | null }>(
+      `/crm/invoices/${encodeURIComponent(invoiceId)}/payments`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    );
+  },
+  listCrmTasks(status?: 'open' | 'done') {
+    const qs = status ? `?status=${status}` : '';
+    return apiFetch<{ items: CrmTaskItem[] }>(`/crm/tasks${qs}`);
+  },
+  createCrmTask(payload: {
+    customer_id?: string | null;
+    customer_name?: string | null;
+    title: string;
+    due_date?: string | null;
+  }) {
+    return apiFetch<CrmTaskItem>('/crm/tasks', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  updateCrmTask(id: string, status: 'open' | 'done') {
+    return apiFetch<{ id: string; status: 'open' | 'done' }>(`/crm/tasks/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    });
+  },
+  getCrmRules() {
+    return apiFetch<CrmRulesPayload>('/crm/rules');
   },
 };

@@ -326,3 +326,131 @@ export const rateLimits = sqliteTable(
   },
   (table) => [index('idx_rate_limits_reset').on(table.resetAt)],
 );
+
+// ============================================================================
+// NATIVE CRM & LEDGER ZONE (source_system = 'yastr' + overlays on synced ERP IDs)
+// ============================================================================
+
+export const crmCustomers = sqliteTable(
+  'crm_customers',
+  {
+    id: text('id').primaryKey(),
+    companyId: text('company_id')
+      .notNull()
+      .references(() => companies.id),
+    name: text('name').notNull(),
+    postcode: text('postcode').notNull().default(''),
+    termsDays: integer('terms_days').notNull().default(30),
+    creditLimitPence: integer('credit_limit_pence').notNull().default(0),
+    maxDiscount: integer('max_discount').notNull().default(0),
+    repCode: text('rep_code').notNull().default('HOUSE'),
+    sourceSystem: text('source_system').notNull().default('yastr'),
+    disputePaused: integer('dispute_paused', { mode: 'boolean' }).notNull().default(false),
+    disputeReason: text('dispute_reason'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [index('idx_crm_customers_company_rep').on(table.companyId, table.repCode)],
+);
+
+export const crmContacts = sqliteTable(
+  'crm_contacts',
+  {
+    id: text('id').primaryKey(),
+    companyId: text('company_id')
+      .notNull()
+      .references(() => companies.id),
+    customerId: text('customer_id').notNull(),
+    person: text('person').notNull(),
+    email: text('email').notNull(),
+    phone: text('phone'),
+    notes: text('notes'),
+    isPrimary: integer('is_primary', { mode: 'boolean' }).notNull().default(false),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [index('idx_crm_contacts_customer').on(table.companyId, table.customerId)],
+);
+
+export const crmOrders = sqliteTable(
+  'crm_orders',
+  {
+    id: text('id').primaryKey(),
+    companyId: text('company_id')
+      .notNull()
+      .references(() => companies.id),
+    customerId: text('customer_id').notNull(),
+    orderNumber: text('order_number').notNull(),
+    orderDate: text('order_date').notNull(),
+    totalPence: integer('total_pence').notNull(),
+    status: text('status', { enum: ['draft', 'confirmed', 'fulfilled', 'cancelled'] })
+      .notNull()
+      .default('confirmed'),
+    notes: text('notes'),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [index('idx_crm_orders_customer').on(table.companyId, table.customerId, table.orderDate)],
+);
+
+export const crmInvoices = sqliteTable(
+  'crm_invoices',
+  {
+    id: text('id').primaryKey(),
+    companyId: text('company_id')
+      .notNull()
+      .references(() => companies.id),
+    customerId: text('customer_id').notNull(),
+    orderId: text('order_id'),
+    invoiceNumber: text('invoice_number').notNull(),
+    invoiceDate: text('invoice_date').notNull(),
+    dueDate: text('due_date').notNull(),
+    amountPence: integer('amount_pence').notNull(),
+    openBalancePence: integer('open_balance_pence').notNull(),
+    status: text('status', { enum: ['open', 'partial', 'paid', 'void'] })
+      .notNull()
+      .default('open'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [index('idx_crm_invoices_customer').on(table.companyId, table.customerId, table.dueDate)],
+);
+
+export const crmPayments = sqliteTable(
+  'crm_payments',
+  {
+    id: text('id').primaryKey(),
+    companyId: text('company_id')
+      .notNull()
+      .references(() => companies.id),
+    customerId: text('customer_id').notNull(),
+    invoiceId: text('invoice_id')
+      .notNull()
+      .references(() => crmInvoices.id),
+    paymentDate: text('payment_date').notNull(),
+    amountPence: integer('amount_pence').notNull(),
+    reference: text('reference'),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [index('idx_crm_payments_invoice').on(table.companyId, table.invoiceId)],
+);
+
+export const crmTasks = sqliteTable(
+  'crm_tasks',
+  {
+    id: text('id').primaryKey(),
+    companyId: text('company_id')
+      .notNull()
+      .references(() => companies.id),
+    customerId: text('customer_id'),
+    customerName: text('customer_name'),
+    assignedRepCode: text('assigned_rep_code').notNull().default('HOUSE'),
+    title: text('title').notNull(),
+    dueDate: text('due_date'),
+    status: text('status', { enum: ['open', 'done'] }).notNull().default('open'),
+    createdBy: text('created_by')
+      .notNull()
+      .references(() => users.id),
+    createdAt: text('created_at').notNull(),
+    completedAt: text('completed_at'),
+  },
+  (table) => [index('idx_crm_tasks_company_status').on(table.companyId, table.status, table.assignedRepCode)],
+);

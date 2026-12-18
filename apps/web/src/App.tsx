@@ -1,5 +1,13 @@
 import { useEffect, useState } from 'react';
-import { Activity, Building2, Inbox, LogOut, ShieldCheck } from 'lucide-react';
+import {
+  Activity,
+  Building2,
+  CheckSquare,
+  Code2,
+  Inbox,
+  LogOut,
+  ShieldCheck,
+} from 'lucide-react';
 import {
   api,
   type DataCheckItem,
@@ -8,14 +16,16 @@ import {
 } from './lib/api';
 import { formatDateTime } from './lib/utils';
 import { Badge, Button, Card } from './components/ui';
+import { AccountsPage } from './pages/AccountsPage';
 import { BlogPage } from './pages/BlogPage';
 import { BlogPostPage } from './pages/BlogPostPage';
 import { InboxPage } from './pages/InboxPage';
 import { LandingPage } from './pages/LandingPage';
 import { LoginPage } from './pages/LoginPage';
-import { ProfilePage } from './pages/ProfilePage';
+import { RulesPage } from './pages/RulesPage';
+import { TasksPage } from './pages/TasksPage';
 
-type Screen = 'inbox' | 'profile';
+type Screen = 'inbox' | 'accounts' | 'tasks' | 'rules';
 
 function isAppRoute(pathname: string): boolean {
   return pathname === '/app' || pathname.startsWith('/app/') || pathname === '/login';
@@ -153,15 +163,39 @@ function MvpWorkspaceApp() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setScreen('profile')}
+                  onClick={() => setScreen('accounts')}
                   className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
-                    screen === 'profile'
+                    screen === 'accounts'
                       ? 'bg-slate-900 text-white'
                       : 'text-slate-600 hover:bg-slate-100'
                   }`}
                 >
                   <Building2 className="h-3.5 w-3.5" />
-                  Customer Profile
+                  Accounts
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setScreen('tasks')}
+                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
+                    screen === 'tasks'
+                      ? 'bg-slate-900 text-white'
+                      : 'text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  <CheckSquare className="h-3.5 w-3.5" />
+                  Tasks
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setScreen('rules')}
+                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
+                    screen === 'rules'
+                      ? 'bg-slate-900 text-white'
+                      : 'text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  <Code2 className="h-3.5 w-3.5" />
+                  Rules
                 </button>
               </nav>
             )}
@@ -191,14 +225,23 @@ function MvpWorkspaceApp() {
             role={me.principal.role}
             onOpenCustomer={(customerId) => {
               setSelectedCustomerId(customerId);
-              setScreen('profile');
+              setScreen('accounts');
+            }}
+          />
+        ) : screen === 'accounts' ? (
+          <AccountsPage
+            initialAccountId={selectedCustomerId}
+            onSelectAccountId={(id) => setSelectedCustomerId(id)}
+          />
+        ) : screen === 'tasks' ? (
+          <TasksPage
+            onOpenAccount={(accountId) => {
+              setSelectedCustomerId(accountId);
+              setScreen('accounts');
             }}
           />
         ) : (
-          <ProfilePage
-            initialCustomerId={selectedCustomerId}
-            onSelectCustomerId={(id) => setSelectedCustomerId(id)}
-          />
+          <RulesPage />
         )}
       </main>
     </div>

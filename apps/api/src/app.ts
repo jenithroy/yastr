@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import type { AppContextEnv } from './env.js';
 import { actionRoutes } from './routes/actions.js';
 import { authRoutes } from './routes/auth.js';
+import { crmRoutes } from './routes/crm.js';
 import { objectRoutes } from './routes/objects.js';
 import { ontologyRoutes } from './routes/ontology.js';
 import { opsRoutes } from './routes/ops.js';
@@ -12,6 +13,7 @@ export function createApp() {
 
   const v1 = new Hono<AppContextEnv>();
   v1.route('/', authRoutes);
+  v1.route('/', crmRoutes);
   v1.route('/', ontologyRoutes);
   v1.route('/', objectRoutes);
   v1.route('/', actionRoutes);
