@@ -8,6 +8,8 @@ import {
 } from './lib/api';
 import { formatDateTime } from './lib/utils';
 import { Badge, Button, Card } from './components/ui';
+import { BlogPage } from './pages/BlogPage';
+import { BlogPostPage } from './pages/BlogPostPage';
 import { InboxPage } from './pages/InboxPage';
 import { LandingPage } from './pages/LandingPage';
 import { LoginPage } from './pages/LoginPage';
@@ -214,6 +216,18 @@ export function App() {
 
   if (isAppRoute(pathname)) {
     return <MvpWorkspaceApp />;
+  }
+
+  const normalizedPath = pathname.replace(/\/+$/, '') || '/';
+  if (normalizedPath === '/blog') {
+    return <BlogPage initialCategory="All" />;
+  }
+  if (normalizedPath === '/research') {
+    return <BlogPage initialCategory="Research" />;
+  }
+  if (normalizedPath.startsWith('/blog/')) {
+    const slug = decodeURIComponent(normalizedPath.slice('/blog/'.length));
+    return <BlogPostPage slug={slug} />;
   }
 
   return <LandingPage />;

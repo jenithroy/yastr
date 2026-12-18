@@ -1,31 +1,8 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { api, ApiError } from '../lib/api';
+import { useEffect, useRef } from 'react';
+import { PublicHeader } from '../components/PublicHeader';
+import { WaitlistBox } from '../components/WaitlistBox';
 
-const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const FONT_STACK = '"Helvetica Neue", Helvetica, "Inter", Arial, sans-serif';
-const TURNSTILE_SITE_KEY = import.meta.env.VITE_TURNSTILE_SITE_KEY?.trim() || '';
-
-interface TurnstileApi {
-  render(
-    container: HTMLElement,
-    options: {
-      sitekey: string;
-      theme?: 'light' | 'dark' | 'auto';
-      appearance?: 'always' | 'execute' | 'interaction-only';
-      callback?: (token: string) => void;
-      'expired-callback'?: () => void;
-      'error-callback'?: () => void;
-    },
-  ): string;
-  reset(widgetId?: string): void;
-  remove(widgetId?: string): void;
-}
-
-declare global {
-  interface Window {
-    turnstile?: TurnstileApi;
-  }
-}
 
 type NodeId = 'CLIENT' | 'TEAM' | 'RULES' | 'WORKFLOW' | 'INVOICE' | 'JOB';
 
@@ -192,16 +169,6 @@ const EDGE_DEFS: ReadonlyArray<{ from: NodeId; to: NodeId; label: string }> = [
 ];
 
 export function LandingPage() {
-  const [modalSection, setModalSection] = useState<string | null>(null);
-  const [email, setEmail] = useState('');
-  const [submitting, setSubmitting] = useState(false);
-  const [confirmed, setConfirmed] = useState(false);
-  const [formError, setFormError] = useState<string | null>(null);
-  const [turnstileToken, setTurnstileToken] = useState<string | undefined>(undefined);
-
-  const emailInputRef = useRef<HTMLInputElement | null>(null);
-  const turnstileContainerRef = useRef<HTMLDivElement | null>(null);
-  const turnstileWidgetIdRef = useRef<string | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const triggerCompilerWaveRef = useRef<(() => void) | null>(null);
 
@@ -209,63 +176,6 @@ export function LandingPage() {
   useEffect(() => {
     document.title = 'yastr — Turning Businesses into code';
   }, []);
-
-  // Optional Cloudflare Turnstile widget (active when VITE_TURNSTILE_SITE_KEY is set)
-  useEffect(() => {
-    if (!TURNSTILE_SITE_KEY || !turnstileContainerRef.current || confirmed) return;
-
-    let cancelled = false;
-    const mountWidget = () => {
-      if (cancelled || !window.turnstile || !turnstileContainerRef.current) return;
-      if (turnstileWidgetIdRef.current !== null) return;
-      turnstileWidgetIdRef.current = window.turnstile.render(turnstileContainerRef.current, {
-        sitekey: TURNSTILE_SITE_KEY,
-        theme: 'dark',
-        appearance: 'interaction-only',
-        callback: (token) => setTurnstileToken(token),
-        'expired-callback': () => setTurnstileToken(undefined),
-        'error-callback': () => setTurnstileToken(undefined),
-      });
-    };
-
-    if (window.turnstile) {
-      mountWidget();
-    } else {
-      const existingScript = document.querySelector<HTMLScriptElement>(
-        'script[src^="https://challenges.cloudflare.com/turnstile/v0/api.js"]',
-      );
-      if (existingScript) {
-        existingScript.addEventListener('load', mountWidget);
-      } else {
-        const script = document.createElement('script');
-        script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
-        script.async = true;
-        script.defer = true;
-        script.addEventListener('load', mountWidget);
-        document.head.appendChild(script);
-      }
-    }
-
-    return () => {
-      cancelled = true;
-      if (window.turnstile && turnstileWidgetIdRef.current !== null) {
-        window.turnstile.remove(turnstileWidgetIdRef.current);
-        turnstileWidgetIdRef.current = null;
-      }
-    };
-  }, [confirmed]);
-
-  // Close modal on Escape
-  useEffect(() => {
-    if (!modalSection) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setModalSection(null);
-      }
-    };
-    document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
-  }, [modalSection]);
 
   // Full-width 60fps monochrome business ontology canvas
   useEffect(() => {
@@ -1094,104 +1004,9 @@ export function LandingPage() {
     };
   }, []);
 
-  async function handleWaitlistSubmit(e: FormEvent) {
-    e.preventDefault();
-    const trimmed = email.trim();
-
-    if (!EMAIL_REGEX.test(trimmed)) {
-      setFormError('PLEASE ENTER A VALID WORK EMAIL ADDRESS');
-      emailInputRef.current?.focus();
-      return;
-    }
-
-    if (TURNSTILE_SITE_KEY && !turnstileToken) {
-      setFormError('PLEASE COMPLETE THE HUMAN VERIFICATION CHECK');
-      return;
-    }
-
-    setFormError(null);
-    setSubmitting(true);
-    triggerCompilerWaveRef.current?.();
-
-    const startedAt = Date.now();
-    try {
-      await api.joinWaitlist(trimmed, 'landing', turnstileToken);
-      // Keep the brief compiling animation feel (min 450ms)
-      const elapsed = Date.now() - startedAt;
-      if (elapsed < 450) {
-        await new Promise((r) => setTimeout(r, 450 - elapsed));
-      }
-      setConfirmed(true);
-    } catch (err) {
-      const msg =
-        err instanceof ApiError
-          ? err.message.toUpperCase()
-          : 'UNABLE TO REGISTER RIGHT NOW — PLEASE TRY AGAIN';
-      setFormError(msg);
-      if (TURNSTILE_SITE_KEY && window.turnstile && turnstileWidgetIdRef.current !== null) {
-        window.turnstile.reset(turnstileWidgetIdRef.current);
-        setTurnstileToken(undefined);
-      }
-      emailInputRef.current?.focus();
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
-  function handleResetWaitlist() {
-    setConfirmed(false);
-    setEmail('');
-    setFormError(null);
-    setTimeout(() => emailInputRef.current?.focus(), 0);
-  }
-
-  function handleModalCta() {
-    setModalSection(null);
-    if (!confirmed) {
-      emailInputRef.current?.focus();
-    }
-  }
-
   return (
     <div className="yastr-landing mono-grid-bg min-h-[100dvh] xl:h-[100dvh] xl:overflow-hidden flex flex-col justify-between text-white selection:bg-white selection:text-black">
-      {/* ==================== TOP NAVIGATION BAR ==================== */}
-      <header className="w-full max-w-[1440px] mx-auto px-4 sm:px-8 lg:px-12 pt-4 sm:pt-7 pb-2 flex items-center justify-between gap-2 z-20 shrink-0">
-        {/* Left: Monochrome Swiss Wordmark + Nav Links */}
-        <div className="flex items-center gap-4 sm:gap-10 min-w-0">
-          <a href="/" className="flex items-center focus:outline-none shrink-0" aria-label="yastr home">
-            <span className="font-sans font-medium text-[20px] sm:text-[21px] tracking-[-0.045em] text-white lowercase leading-none hover:opacity-80 transition-opacity">
-              yastr
-            </span>
-          </a>
-
-          <nav className="flex items-center gap-3.5 sm:gap-7" aria-label="Primary">
-            <button
-              type="button"
-              onClick={() => setModalSection('Research')}
-              className="text-xs sm:text-sm font-normal tracking-[-0.015em] text-subtext hover:text-white transition-colors py-1.5 px-1 cursor-pointer"
-            >
-              Research
-            </button>
-            <button
-              type="button"
-              onClick={() => setModalSection('Blog')}
-              className="text-xs sm:text-sm font-normal tracking-[-0.015em] text-subtext hover:text-white transition-colors py-1.5 px-1 cursor-pointer"
-            >
-              Blog
-            </button>
-          </nav>
-        </div>
-
-        {/* Right: Minimalist Monochrome Status Badge with 1px Corner Brackets */}
-        <div className="corner-brackets border border-hairline bg-surface/90 shrink-0">
-          <div className="corner-brackets-inner px-2.5 sm:px-3.5 py-1.5 sm:py-2 flex items-center gap-2 sm:gap-2.5">
-            <span className="status-dot-pulse shrink-0" aria-hidden="true" />
-            <span className="font-mono text-[9.5px] sm:text-[11px] font-medium tracking-[0.14em] text-white uppercase whitespace-nowrap">
-              COMING SOON
-            </span>
-          </div>
-        </div>
-      </header>
+      <PublicHeader activeSection="home" />
 
       {/* ==================== CENTERED HERO SECTION ==================== */}
       <main className="w-full max-w-6xl mx-auto px-4 sm:px-8 flex flex-col items-center justify-center text-center z-20 py-6 sm:py-10 lg:py-6 flex-1">
@@ -1209,83 +1024,11 @@ export function LandingPage() {
 
         {/* Clean Monochrome Waitlist Sign-Up Box */}
         <div className="mt-6 sm:mt-8 w-full max-w-[520px]">
-          <div className="corner-brackets p-[4px] border border-hairline bg-surface/85">
-            <div className="corner-brackets-inner">
-              {!confirmed ? (
-                <form
-                  id="waitlist-form"
-                  onSubmit={(e) => void handleWaitlistSubmit(e)}
-                  noValidate
-                  className="flex flex-col sm:flex-row items-stretch gap-2"
-                >
-                  <label htmlFor="email-input" className="sr-only">
-                    Work Email
-                  </label>
-                  <input
-                    ref={emailInputRef}
-                    id="email-input"
-                    type="email"
-                    autoComplete="email"
-                    value={email}
-                    disabled={submitting}
-                    onChange={(e) => {
-                      setEmail(e.target.value);
-                      if (formError) setFormError(null);
-                    }}
-                    placeholder="ENTER YOUR WORK EMAIL"
-                    className="yastr-input flex-1 min-h-[44px] bg-obsidian border border-white/25 px-4 py-3 sm:py-3.5 font-mono text-base sm:text-[13px] tracking-wider text-white placeholder:text-xs sm:placeholder:text-[13px] placeholder:text-muted transition-colors rounded-none"
-                    required
-                  />
-                  <button
-                    id="submit-btn"
-                    type="submit"
-                    disabled={submitting}
-                    className="min-h-[44px] bg-white hover:bg-silver active:scale-[0.99] text-black font-mono font-semibold text-xs sm:text-[13px] tracking-[0.1em] px-5 py-3 sm:py-3.5 uppercase transition-all flex items-center justify-center gap-2 shrink-0 cursor-pointer rounded-none disabled:opacity-80"
-                  >
-                    <span id="submit-btn-label">
-                      {submitting ? 'COMPILING...' : 'REQUEST ACCESS'}
-                    </span>
-                    <span id="submit-btn-arrow" aria-hidden="true">
-                      {submitting ? '◌' : '↗'}
-                    </span>
-                  </button>
-                </form>
-              ) : (
-                <div
-                  id="waitlist-confirmed"
-                  className="bg-obsidian border border-white/40 px-4 py-3.5 flex flex-col sm:flex-row items-center justify-between gap-2"
-                >
-                  <div className="flex items-center gap-2.5 font-mono text-xs sm:text-[13px] tracking-wider text-white">
-                    <span className="font-bold">✓</span>
-                    <span>REGISTERED — YOU&apos;RE IN THE QUEUE</span>
-                  </div>
-                  <button
-                    id="reset-waitlist-btn"
-                    type="button"
-                    onClick={handleResetWaitlist}
-                    className="font-mono text-[10px] tracking-[0.12em] uppercase text-subtext hover:text-white underline underline-offset-4 transition-colors cursor-pointer"
-                  >
-                    USE ANOTHER EMAIL
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Inline Validation Error Message */}
-          {formError && (
-            <p
-              id="form-error"
-              role="alert"
-              className="mt-2 font-mono text-[11px] tracking-wider text-silver text-left pl-1"
-            >
-              ! {formError}
-            </p>
-          )}
-
-          {TURNSTILE_SITE_KEY && !confirmed && (
-            <div ref={turnstileContainerRef} className="mt-2 flex justify-center" />
-          )}
+          <WaitlistBox
+            source="landing"
+            variant="hero"
+            onSubmittingPulse={() => triggerCompilerWaveRef.current?.()}
+          />
 
           {/* Minimal Monochrome Status Bar */}
           <div className="mt-3.5 border border-dashed border-hairline bg-surface/70 px-4 py-2 flex items-center justify-between gap-3">
@@ -1307,72 +1050,6 @@ export function LandingPage() {
       >
         <canvas ref={canvasRef} id="architecture-canvas" className="block w-full h-full" />
       </section>
-
-      {/* ==================== MONOCHROME MODAL (RESEARCH / BLOG) ==================== */}
-      <div
-        id="dispatch-modal"
-        className={`modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm ${
-          modalSection ? 'open' : ''
-        }`}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="modal-title"
-        onClick={(e) => {
-          if (e.target === e.currentTarget) setModalSection(null);
-        }}
-      >
-        <div className="modal-panel w-full max-w-md bg-obsidian border border-white/30 shadow-2xl corner-brackets">
-          <div className="corner-brackets-inner p-6 sm:p-7">
-            <div className="flex items-center justify-between border-b border-hairline pb-3.5">
-              <div className="flex items-center gap-2.5">
-                <span className="status-dot-pulse" aria-hidden="true" />
-                <h2
-                  id="modal-title"
-                  className="font-mono text-xs font-semibold tracking-[0.15em] uppercase text-white"
-                >
-                  YASTR // {(modalSection ?? 'DISPATCHES').toUpperCase()}
-                </h2>
-              </div>
-              <button
-                id="close-modal-btn"
-                type="button"
-                aria-label="Close modal"
-                onClick={() => setModalSection(null)}
-                className="font-mono text-xs text-subtext hover:text-white border border-hairline hover:border-white/60 px-2 py-0.5 transition-colors cursor-pointer"
-              >
-                ESC
-              </button>
-            </div>
-
-            <div id="modal-body" className="mt-5 space-y-3">
-              <p className="font-sans text-sm sm:text-[15px] text-silver leading-relaxed">
-                Technical papers and engineering dispatches on deterministic business compilation and autonomous ontology loops are publishing soon.
-              </p>
-              <div className="border border-hairline bg-surface p-3 font-mono text-[11px] text-muted space-y-1.5">
-                <div className="flex justify-between">
-                  <span className="text-white/80">01 // BUSINESS-AS-CODE COMPILERS</span>
-                  <span>UPCOMING</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-white/80">02 // SELF-IMPROVING OPS GRAPHS</span>
-                  <span>UPCOMING</span>
-                </div>
-              </div>
-            </div>
-
-            <div className="mt-6 flex items-center justify-end gap-3">
-              <button
-                id="modal-cta-btn"
-                type="button"
-                onClick={handleModalCta}
-                className="bg-white hover:bg-silver text-black font-mono font-semibold text-xs tracking-[0.1em] uppercase px-4 py-2.5 transition-colors cursor-pointer"
-              >
-                REQUEST ACCESS ↗
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
     </div>
   );
 }
