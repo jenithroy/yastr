@@ -60,7 +60,6 @@ export function WaitlistBox({
       turnstileWidgetIdRef.current = window.turnstile.render(turnstileContainerRef.current, {
         sitekey: TURNSTILE_SITE_KEY,
         theme: 'dark',
-        appearance: 'interaction-only',
         callback: (token) => setTurnstileToken(token),
         'expired-callback': () => setTurnstileToken(undefined),
         'error-callback': () => setTurnstileToken(undefined),
