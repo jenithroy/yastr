@@ -9,20 +9,11 @@ interface GraphNode {
   label: string;
 }
 
-const GRAPH_LABELS = [
-  'CLIENT',
-  'INVOICE',
-  'RULES',
-  'ORDER',
-  'WORKFLOW',
-  'TEAM',
-  'JOB',
-  'LEDGER',
-] as const;
+const GRAPH_LABELS = ['CLIENT', 'INVOICE', 'RULES', 'ORDER', 'WORKFLOW', 'ACTION'] as const;
 
 /**
- * Quiet atmospheric wireframe ontology canvas for the Blog hero header.
- * Keeps contrast low (~15% white) with a radial fade mask so editorial typography remains crisp.
+ * Quiet wireframe ontology graph placed strictly in the outer left/right wings
+ * so the centered title, subtitle, and filter tabs sit on clean obsidian space.
  */
 export function BlogHeroGraph() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -55,15 +46,14 @@ export function BlogHeroGraph() {
       canvas.height = Math.floor(height * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
+      // Left wing (0.06–0.21) and Right wing (0.79–0.94); center 0.25–0.75 stays clear
       const coords: Array<[number, number]> = [
-        [0.12, 0.28],
-        [0.24, 0.72],
-        [0.36, 0.22],
-        [0.48, 0.78],
-        [0.64, 0.24],
-        [0.76, 0.74],
-        [0.88, 0.3],
-        [0.52, 0.44],
+        [0.08, 0.3],
+        [0.19, 0.22],
+        [0.14, 0.72],
+        [0.81, 0.24],
+        [0.92, 0.34],
+        [0.86, 0.74],
       ];
 
       nodes = coords.map(([rx, ry], idx) => {
@@ -74,7 +64,7 @@ export function BlogHeroGraph() {
           y,
           baseX: x,
           baseY: y,
-          phase: idx * 0.9,
+          phase: idx * 1.1,
           label: GRAPH_LABELS[idx] ?? 'NODE',
         };
       });
@@ -82,20 +72,15 @@ export function BlogHeroGraph() {
       edges = [
         [0, 1],
         [0, 2],
-        [1, 3],
-        [2, 7],
-        [3, 7],
-        [7, 4],
-        [7, 5],
-        [4, 6],
-        [5, 6],
-        [2, 4],
+        [1, 2],
+        [3, 4],
+        [3, 5],
+        [4, 5],
       ];
 
       pulses = [
-        { edgeIdx: 1, t: 0.2, speed: 0.005 },
-        { edgeIdx: 5, t: 0.65, speed: 0.0045 },
-        { edgeIdx: 7, t: 0.4, speed: 0.0055 },
+        { edgeIdx: 0, t: 0.2, speed: 0.005 },
+        { edgeIdx: 4, t: 0.6, speed: 0.0045 },
       ];
     }
 
@@ -103,12 +88,17 @@ export function BlogHeroGraph() {
       time += 0.012;
       ctx.clearRect(0, 0, width, height);
 
-      for (const n of nodes) {
-        n.x = n.baseX + Math.sin(time + n.phase) * 6;
-        n.y = n.baseY + Math.cos(time * 0.8 + n.phase) * 5;
+      // Hide wing graph on narrow mobile screens so text stays pure
+      if (width < 768) {
+        rafId = requestAnimationFrame(render);
+        return;
       }
 
-      // Wireframe edges
+      for (const n of nodes) {
+        n.x = n.baseX + Math.sin(time + n.phase) * 5;
+        n.y = n.baseY + Math.cos(time * 0.8 + n.phase) * 4;
+      }
+
       ctx.lineWidth = 1;
       for (const [ia, ib] of edges) {
         const a = nodes[ia];
@@ -121,12 +111,11 @@ export function BlogHeroGraph() {
         ctx.stroke();
       }
 
-      // Quiet signal pulses
       for (const p of pulses) {
         p.t += p.speed;
         if (p.t >= 1) {
           p.t = 0;
-          p.edgeIdx = (p.edgeIdx + 3) % edges.length;
+          p.edgeIdx = (p.edgeIdx + 1) % edges.length;
         }
         const edge = edges[p.edgeIdx];
         if (!edge) continue;
@@ -136,26 +125,25 @@ export function BlogHeroGraph() {
         const px = a.x + (b.x - a.x) * p.t;
         const py = a.y + (b.y - a.y) * p.t;
 
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.42)';
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
         ctx.beginPath();
         ctx.arc(px, py, 2, 0, Math.PI * 2);
         ctx.fill();
       }
 
-      // Minimal wireframe node tags
       ctx.font = '500 8.5px "Helvetica Neue", Helvetica, Inter, sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
 
       for (const n of nodes) {
-        const w = 58;
-        const h = 20;
-        ctx.fillStyle = 'rgba(10, 10, 10, 0.72)';
+        const w = 62;
+        const h = 22;
+        ctx.fillStyle = 'rgba(10, 10, 10, 0.75)';
         ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
         ctx.fillRect(n.x - w * 0.5, n.y - h * 0.5, w, h);
         ctx.strokeRect(n.x - w * 0.5, n.y - h * 0.5, w, h);
 
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.28)';
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.30)';
         ctx.fillText(n.label, n.x, n.y + 0.5);
       }
 
@@ -176,9 +164,10 @@ export function BlogHeroGraph() {
     <div
       className="pointer-events-none absolute inset-0 overflow-hidden"
       style={{
-        maskImage: 'radial-gradient(ellipse 80% 78% at 50% 45%, rgba(0,0,0,0.85) 20%, transparent 92%)',
+        maskImage:
+          'linear-gradient(to right, transparent 0%, rgba(0,0,0,0.9) 12%, rgba(0,0,0,0.9) 24%, transparent 32%, transparent 68%, rgba(0,0,0,0.9) 76%, rgba(0,0,0,0.9) 88%, transparent 100%)',
         WebkitMaskImage:
-          'radial-gradient(ellipse 80% 78% at 50% 45%, rgba(0,0,0,0.85) 20%, transparent 92%)',
+          'linear-gradient(to right, transparent 0%, rgba(0,0,0,0.9) 12%, rgba(0,0,0,0.9) 24%, transparent 32%, transparent 68%, rgba(0,0,0,0.9) 76%, rgba(0,0,0,0.9) 88%, transparent 100%)',
       }}
       aria-hidden="true"
     >
