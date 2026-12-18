@@ -27,6 +27,43 @@ import { writeAuditEvent } from '../middleware/audit.js';
 import { requireAuth } from '../middleware/auth.js';
 import { getPrincipal, sendGovernedJson } from '../middleware/policy.js';
 import { engineGetObjectProfile, engineListObjects } from '../services/engine-client.js';
+import { compileNativePlaybooks } from '../services/native-compiler.js';
+
+const ImportCustomerRowSchema = z.object({
+  name: z.string().trim().min(1).max(160),
+  postcode: z.string().trim().max(24).optional().default(''),
+  terms_days: z.number().int().min(0).max(365).optional().default(30),
+  credit_limit_gbp: z.number().min(0).max(10_000_000).optional().default(0),
+  rep_code: z.string().trim().min(1).max(32).optional(),
+  contact_person: z.string().trim().max(120).optional(),
+  contact_email: z.string().trim().email().max(254).optional(),
+  contact_phone: z.string().trim().max(40).optional(),
+});
+
+const ImportCustomersBatchSchema = z.object({
+  rows: z.array(ImportCustomerRowSchema).min(1).max(500),
+});
+
+const ImportInvoiceRowSchema = z.object({
+  customer_name: z.string().trim().min(1).max(160),
+  invoice_number: z.string().trim().min(1).max(64),
+  invoice_date: IsoDateSchema,
+  due_date: IsoDateSchema,
+  amount_gbp: z.number().positive().max(10_000_000),
+  open_balance_gbp: z.number().min(0).max(10_000_000).optional(),
+  contact_email: z.string().trim().email().max(254).optional(),
+  rep_code: z.string().trim().min(1).max(32).optional(),
+});
+
+const ImportInvoicesBatchSchema = z.object({
+  rows: z.array(ImportInvoiceRowSchema).min(1).max(500),
+  auto_create_customers: z.boolean().optional().default(true),
+  as_of_date: IsoDateSchema.optional(),
+});
+
+const CompileNativeSchema = z.object({
+  as_of_date: IsoDateSchema.optional(),
+});
 
 const CreateAccountSchema = z.object({
   name: z.string().trim().min(1).max(160),
@@ -1156,4 +1193,366 @@ crmRoutes.get('/crm/rules', requireAuth, async (c) => {
       },
     ],
   });
+});
+
+/**
+ * POST /api/v1/crm/imports/customers
+ * Self-serve CSV customer importer (idempotent upsert by normalized company_id + name).
+ */
+crmRoutes.post('/crm/imports/customers', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  if (!canReadObjectType(principal.role, 'customer')) {
+    return c.json({ error: 'Forbidden' }, 403);
+  }
+
+  const body = await c.req.json().catch(() => null);
+  const parsed = ImportCustomersBatchSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid customer import payload', details: parsed.error.flatten() }, 400);
+  }
+
+  const rowFilter = getRowFilter(principal);
+  const db = drizzle(c.env.DB);
+  const now = new Date().toISOString();
+
+  const existingCustomers = await db
+    .select()
+    .from(crmCustomers)
+    .where(eq(crmCustomers.companyId, principal.company_id));
+  const byName = new Map(existingCustomers.map((cu) => [cu.name.trim().toLowerCase(), cu]));
+
+  const existingContacts = await db
+    .select()
+    .from(crmContacts)
+    .where(eq(crmContacts.companyId, principal.company_id));
+  const contactKeySet = new Set(
+    existingContacts.map((ct) => `${ct.customerId}:${ct.email.toLowerCase()}`),
+  );
+
+  let created = 0;
+  let updated = 0;
+  let contactsAdded = 0;
+
+  for (const row of parsed.data.rows) {
+    const key = row.name.trim().toLowerCase();
+    const repCode = rowFilter.rep_code ?? row.rep_code ?? 'HOUSE';
+    const existing = byName.get(key);
+    let customerId: string;
+
+    if (existing) {
+      if (rowFilter.rep_code && existing.repCode !== rowFilter.rep_code) {
+        continue;
+      }
+      customerId = existing.id;
+      await db
+        .update(crmCustomers)
+        .set({
+          postcode: row.postcode || existing.postcode,
+          termsDays: row.terms_days,
+          creditLimitPence:
+            row.credit_limit_gbp > 0 ? gbpToPence(row.credit_limit_gbp) : existing.creditLimitPence,
+          repCode: rowFilter.rep_code ?? row.rep_code ?? existing.repCode,
+          updatedAt: now,
+        })
+        .where(and(eq(crmCustomers.companyId, principal.company_id), eq(crmCustomers.id, existing.id)));
+      updated++;
+    } else {
+      customerId = randomId('cust');
+      const inserted = {
+        id: customerId,
+        companyId: principal.company_id,
+        name: row.name,
+        postcode: row.postcode,
+        termsDays: row.terms_days,
+        creditLimitPence: gbpToPence(row.credit_limit_gbp),
+        maxDiscount: 0,
+        repCode,
+        sourceSystem: 'csv_import',
+        disputePaused: false,
+        disputeReason: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      await db.insert(crmCustomers).values(inserted);
+      byName.set(key, inserted);
+      created++;
+    }
+
+    if (row.contact_email) {
+      const emailLower = row.contact_email.toLowerCase();
+      const cKey = `${customerId}:${emailLower}`;
+      if (!contactKeySet.has(cKey)) {
+        await db.insert(crmContacts).values({
+          id: randomId('cnt'),
+          companyId: principal.company_id,
+          customerId,
+          person: row.contact_person?.trim() || 'Accounts Contact',
+          email: emailLower,
+          phone: row.contact_phone ?? null,
+          notes: 'Imported via CSV',
+          isPrimary: true,
+          createdAt: now,
+        });
+        contactKeySet.add(cKey);
+        contactsAdded++;
+      }
+    }
+  }
+
+  await writeAuditEvent(c.env.DB, {
+    companyId: principal.company_id,
+    userId: principal.user_id,
+    role: principal.role,
+    eventType: 'crm_csv_import_customers',
+    resourceType: 'customer',
+    metadata: { rows: parsed.data.rows.length, created, updated, contacts_added: contactsAdded },
+  });
+
+  return sendGovernedJson(
+    c,
+    {
+      rows_processed: parsed.data.rows.length,
+      created,
+      updated,
+      contacts_added: contactsAdded,
+    },
+    201,
+  );
+});
+
+/**
+ * POST /api/v1/crm/imports/invoices
+ * Self-serve CSV invoice importer: idempotently upserts invoices, optionally creates missing accounts,
+ * logs verified £ recovered if an open balance drops on re-upload, and compiles native playbooks.
+ */
+crmRoutes.post('/crm/imports/invoices', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  if (!canReadObjectType(principal.role, 'invoice')) {
+    return c.json({ error: 'Forbidden' }, 403);
+  }
+
+  const body = await c.req.json().catch(() => null);
+  const parsed = ImportInvoicesBatchSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid invoice import payload', details: parsed.error.flatten() }, 400);
+  }
+
+  const rowFilter = getRowFilter(principal);
+  const db = drizzle(c.env.DB);
+  const now = new Date().toISOString();
+
+  const [existingCustomers, existingInvoices, existingContacts] = await Promise.all([
+    db.select().from(crmCustomers).where(eq(crmCustomers.companyId, principal.company_id)),
+    db.select().from(crmInvoices).where(eq(crmInvoices.companyId, principal.company_id)),
+    db.select().from(crmContacts).where(eq(crmContacts.companyId, principal.company_id)),
+  ]);
+
+  const custByName = new Map(existingCustomers.map((cu) => [cu.name.trim().toLowerCase(), cu]));
+  const invByKey = new Map(
+    existingInvoices.map((inv) => [`${inv.customerId}:${inv.invoiceNumber.toLowerCase()}`, inv]),
+  );
+  const contactKeys = new Set(
+    existingContacts.map((ct) => `${ct.customerId}:${ct.email.toLowerCase()}`),
+  );
+
+  let customersCreated = 0;
+  let invoicesCreated = 0;
+  let invoicesUpdated = 0;
+  let outcomesRecovered = 0;
+  let skippedMissingCustomer = 0;
+
+  for (const row of parsed.data.rows) {
+    const custKey = row.customer_name.trim().toLowerCase();
+    let cust = custByName.get(custKey);
+
+    if (!cust) {
+      if (!parsed.data.auto_create_customers) {
+        skippedMissingCustomer++;
+        continue;
+      }
+      const newCust = {
+        id: randomId('cust'),
+        companyId: principal.company_id,
+        name: row.customer_name,
+        postcode: '',
+        termsDays: 30,
+        creditLimitPence: 0,
+        maxDiscount: 0,
+        repCode: rowFilter.rep_code ?? row.rep_code ?? 'HOUSE',
+        sourceSystem: 'csv_import',
+        disputePaused: false,
+        disputeReason: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      await db.insert(crmCustomers).values(newCust);
+      custByName.set(custKey, newCust);
+      cust = newCust;
+      customersCreated++;
+    } else if (rowFilter.rep_code && cust.repCode !== rowFilter.rep_code) {
+      continue;
+    }
+
+    if (row.contact_email) {
+      const emailLower = row.contact_email.toLowerCase();
+      const ck = `${cust.id}:${emailLower}`;
+      if (!contactKeys.has(ck)) {
+        await db.insert(crmContacts).values({
+          id: randomId('cnt'),
+          companyId: principal.company_id,
+          customerId: cust.id,
+          person: 'Accounts Payable',
+          email: emailLower,
+          phone: null,
+          notes: 'Imported via invoice CSV',
+          isPrimary: true,
+          createdAt: now,
+        });
+        contactKeys.add(ck);
+      }
+    }
+
+    const amountPence = gbpToPence(row.amount_gbp);
+    const openBalancePence =
+      row.open_balance_gbp !== undefined ? gbpToPence(row.open_balance_gbp) : amountPence;
+    const status: 'open' | 'partial' | 'paid' =
+      openBalancePence <= 0 ? 'paid' : openBalancePence < amountPence ? 'partial' : 'open';
+
+    const invKey = `${cust.id}:${row.invoice_number.toLowerCase()}`;
+    const existingInv = invByKey.get(invKey);
+
+    if (existingInv) {
+      const balanceDropPence = Math.max(0, existingInv.openBalancePence - openBalancePence);
+      await db
+        .update(crmInvoices)
+        .set({
+          dueDate: row.due_date,
+          amountPence,
+          openBalancePence,
+          status,
+          updatedAt: now,
+        })
+        .where(and(eq(crmInvoices.companyId, principal.company_id), eq(crmInvoices.id, existingInv.id)));
+      invoicesUpdated++;
+
+      // Closed-loop outcome verification on Day-2 CSV re-upload
+      if (balanceDropPence > 0) {
+        const [relatedAction] = await db
+          .select()
+          .from(actions)
+          .where(
+            and(
+              eq(actions.companyId, principal.company_id),
+              eq(actions.subjectId, cust.id),
+              eq(actions.playbook, 'overdue_invoices'),
+              inArray(actions.status, ['approved', 'done']),
+            ),
+          )
+          .orderBy(desc(actions.updatedAt))
+          .limit(1);
+
+        if (relatedAction) {
+          await db.insert(actionOutcomes).values({
+            id: randomId('out'),
+            companyId: principal.company_id,
+            actionId: relatedAction.id,
+            outcomeType: 'invoice_paid',
+            recoveredPence: balanceDropPence,
+            evidenceJson: JSON.stringify({
+              invoice_number: row.invoice_number,
+              source: 'csv_reupload_delta',
+            }),
+            detectedRunId: 'csv_import',
+            detectedAt: now,
+          });
+          if (status === 'paid') {
+            await db
+              .update(actions)
+              .set({ status: 'resolved', updatedAt: now })
+              .where(and(eq(actions.companyId, principal.company_id), eq(actions.id, relatedAction.id)));
+          }
+          outcomesRecovered++;
+        }
+      }
+    } else {
+      const newInv = {
+        id: randomId('inv'),
+        companyId: principal.company_id,
+        customerId: cust.id,
+        orderId: null,
+        invoiceNumber: row.invoice_number,
+        invoiceDate: row.invoice_date,
+        dueDate: row.due_date,
+        amountPence,
+        openBalancePence,
+        status,
+        createdAt: now,
+        updatedAt: now,
+      };
+      await db.insert(crmInvoices).values(newInv);
+      invByKey.set(invKey, newInv);
+      invoicesCreated++;
+    }
+  }
+
+  const compileSummary = await compileNativePlaybooks(
+    c.env.DB,
+    principal.company_id,
+    parsed.data.as_of_date ?? todayIso(),
+  );
+
+  await writeAuditEvent(c.env.DB, {
+    companyId: principal.company_id,
+    userId: principal.user_id,
+    role: principal.role,
+    eventType: 'crm_csv_import_invoices',
+    resourceType: 'invoice',
+    metadata: {
+      rows: parsed.data.rows.length,
+      customers_created: customersCreated,
+      invoices_created: invoicesCreated,
+      invoices_updated: invoicesUpdated,
+      outcomes_recovered: outcomesRecovered,
+      actions_compiled: compileSummary.overdue_actions_upserted,
+    },
+  });
+
+  return sendGovernedJson(
+    c,
+    {
+      rows_processed: parsed.data.rows.length,
+      customers_created: customersCreated,
+      invoices_created: invoicesCreated,
+      invoices_updated: invoicesUpdated,
+      skipped_missing_customer: skippedMissingCustomer,
+      outcomes_recovered: outcomesRecovered,
+      compile: compileSummary,
+    },
+    201,
+  );
+});
+
+/**
+ * POST /api/v1/crm/compile
+ * Re-compiles native D1 CRM/ledger state into Action Inbox playbooks on demand.
+ */
+crmRoutes.post('/crm/compile', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  if (!canReadObjectType(principal.role, 'customer')) {
+    return c.json({ error: 'Forbidden' }, 403);
+  }
+
+  const body = await c.req.json().catch(() => ({}));
+  const parsed = CompileNativeSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid compile payload' }, 400);
+  }
+
+  const summary = await compileNativePlaybooks(
+    c.env.DB,
+    principal.company_id,
+    parsed.data.as_of_date ?? todayIso(),
+  );
+
+  return sendGovernedJson(c, summary);
 });

@@ -195,7 +195,7 @@ function MvpWorkspaceApp() {
                   }`}
                 >
                   <Code2 className="h-3.5 w-3.5" />
-                  Rules
+                  Rules &amp; Imports
                 </button>
               </nav>
             )}

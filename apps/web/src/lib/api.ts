@@ -529,4 +529,64 @@ export const api = {
   getCrmRules() {
     return apiFetch<CrmRulesPayload>('/crm/rules');
   },
+  importCrmCustomers(rows: Array<{
+    name: string;
+    postcode?: string;
+    terms_days?: number;
+    credit_limit_gbp?: number;
+    rep_code?: string;
+    contact_person?: string;
+    contact_email?: string;
+    contact_phone?: string;
+  }>) {
+    return apiFetch<{
+      rows_processed: number;
+      created: number;
+      updated: number;
+      contacts_added: number;
+    }>('/crm/imports/customers', {
+      method: 'POST',
+      body: JSON.stringify({ rows }),
+    });
+  },
+  importCrmInvoices(
+    rows: Array<{
+      customer_name: string;
+      invoice_number: string;
+      invoice_date: string;
+      due_date: string;
+      amount_gbp: number;
+      open_balance_gbp?: number;
+      contact_email?: string;
+      rep_code?: string;
+    }>,
+    autoCreateCustomers = true,
+  ) {
+    return apiFetch<{
+      rows_processed: number;
+      customers_created: number;
+      invoices_created: number;
+      invoices_updated: number;
+      skipped_missing_customer: number;
+      outcomes_recovered: number;
+      compile: {
+        overdue_actions_upserted: number;
+        dormant_actions_upserted: number;
+        skipped_disputed: number;
+      };
+    }>('/crm/imports/invoices', {
+      method: 'POST',
+      body: JSON.stringify({ rows, auto_create_customers: autoCreateCustomers }),
+    });
+  },
+  compileNativePlaybooks() {
+    return apiFetch<{
+      overdue_actions_upserted: number;
+      dormant_actions_upserted: number;
+      skipped_disputed: number;
+    }>('/crm/compile', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
 };
