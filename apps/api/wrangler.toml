@@ -46,6 +46,14 @@ APP_VERSION = "0.1.0"
 EMAIL_MODE = "dry_run"
 DAILY_EMAIL_LIMIT = "50"
 SESSION_COOKIE_SECURE = "true"
+# No DuckDB engine on the free tier: empty means "not configured", so engine calls fall back to the
+# D1 read-cache. (The top-level value is a local-dev address and must never reach a deployed worker.)
+ENGINE_URL = ""
+
+# R2 (DATA_LAKE) is deliberately not bound on the free tier: R2 is not enabled on the account, and a
+# binding to a missing bucket fails the deploy. Without it only the sync-agent upload endpoint
+# returns 503. Wrangler warns that the top-level r2_buckets is not inherited here; that is expected.
+# To enable: turn on R2 in the dashboard, create the bucket, then add [[env.free.r2_buckets]].
 
 [[env.free.d1_databases]]
 binding = "DB"
