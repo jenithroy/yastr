@@ -72,6 +72,10 @@ export function createSqliteD1Shim(sqlMigration?: string): { db: D1Database; raw
       return dataRows;
     }
 
+    async runInBatch(): Promise<D1Result> {
+      return /^\s*(select|with)\b/i.test(this.query) ? this.all() : this.run();
+    }
+
     async run(): Promise<D1Result> {
       const stmt = raw.prepare(this.query);
       const info = stmt.run(...this.boundParams);
@@ -95,10 +99,18 @@ export function createSqliteD1Shim(sqlMigration?: string): { db: D1Database; raw
     prepare(query: string) {
       return new ShimPreparedStatement(query);
     },
+    // Mirrors D1: a batch is one implicit transaction — all statements commit or none do.
     async batch(statements: ShimPreparedStatement[]) {
       const results: D1Result[] = [];
-      for (const s of statements) {
-        results.push(await s.all());
+      raw.exec('BEGIN');
+      try {
+        for (const s of statements) {
+          results.push(await s.runInBatch());
+        }
+        raw.exec('COMMIT');
+      } catch (err) {
+        raw.exec('ROLLBACK');
+        throw err;
       }
       return results;
     },

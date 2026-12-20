@@ -1,6 +1,6 @@
 import { useState, type ChangeEvent } from 'react';
 import { CheckCircle2, Download, FileSpreadsheet, Upload } from 'lucide-react';
-import { api, ApiError } from '../lib/api';
+import { api, ApiError, describeFrozenCompile } from '../lib/api';
 import {
   guessColumnIndex,
   normalizeIsoDate,
@@ -183,6 +183,12 @@ export function CsvImporter({ onImported }: CsvImporterProps) {
         }
 
         const res = await api.importCrmInvoices(rows, true);
+        const frozenMsg = describeFrozenCompile(res.data.compile);
+        if (frozenMsg) {
+          setError(`Imported ${res.data.rows_processed} invoices, but no chases were compiled. ${frozenMsg}`);
+          onImported?.();
+          return;
+        }
         setResultMsg(
           `Imported ${res.data.rows_processed} invoices (${res.data.invoices_created} new, ${res.data.invoices_updated} updated, ${res.data.customers_created} accounts auto-created) — ${res.data.compile.overdue_actions_upserted} new chases compiled to Inbox${res.data.outcomes_recovered > 0 ? `, ${res.data.outcomes_recovered} £ recoveries logged` : ''}.`,
         );

@@ -203,20 +203,24 @@ export function CrosswalkPanel({ canManage }: { canManage: boolean }) {
                 <div className="text-[11px] font-medium uppercase tracking-wider text-amber-700">
                   Duplicate Candidates ({data.duplicate_candidates.length})
                 </div>
-                {data.duplicate_candidates.slice(0, 4).map((grp) => (
+                {data.duplicate_candidates.slice(0, 6).map((grp) => (
                   <div
-                    key={grp.match_key}
+                    key={grp.customers.map((c) => c.id).join('|')}
                     className="flex flex-wrap items-center justify-between gap-2 rounded border border-amber-200 bg-amber-50/50 px-2.5 py-1.5 text-[11px]"
                   >
-                    <span className="font-mono text-amber-900 truncate">
+                    <span className="min-w-0 flex-1 truncate font-mono text-amber-900" title={grp.reasons.join(' · ')}>
+                      <span className="mr-1.5 rounded bg-amber-100 px-1 py-px text-[10px] font-semibold">
+                        {Math.round(grp.score * 100)}%
+                      </span>
                       {grp.customers.map((c) => `${c.name} (${c.id.slice(0, 10)})`).join(' ↔ ')}
+                      <span className="ml-1.5 text-amber-700/80">· {grp.reasons.join(' · ')}</span>
                     </span>
                     <button
                       type="button"
                       onClick={() => {
                         setFromId(grp.customers[1]!.id);
                         setToId(grp.customers[0]!.id);
-                        setReason(`Duplicate match: ${grp.match_key}`);
+                        setReason(`Duplicate match (${Math.round(grp.score * 100)}%): ${grp.reasons.join(', ')}`);
                       }}
                       className="font-medium text-amber-900 underline cursor-pointer"
                     >

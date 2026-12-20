@@ -114,9 +114,7 @@ SELECT
   ROUND(CAST(credit_limit AS DOUBLE), 2) AS credit_limit,
   ROUND(CAST(max_discount AS DOUBLE), 2) AS max_discount,
   UPPER(TRIM(rep_code)) AS rep_code,
-  LOWER(REGEXP_REPLACE(COALESCE(customer_name, ''), '[^a-zA-Z0-9]', '', 'g'))
-    || '|' ||
-    UPPER(REGEXP_REPLACE(COALESCE(postcode, ''), '\s+', '', 'g')) AS match_key,
+  -- match_key is computed in TypeScript via @yastr/ontology buildCustomerMatchKey (shared with the API)
   TRIM(synced_at) AS synced_at
 FROM dedup
 WHERE rn = 1;

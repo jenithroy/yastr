@@ -8,7 +8,13 @@ import {
   identityRedirects,
   pipelineRuns,
 } from '../db/schema.js';
-import { randomId, sha256Hex } from '../lib/crypto.js';
+import {
+  buildCustomerMatchKey,
+  mintGoldenCustomerId,
+  normalizeEntityName,
+  normalizePostcode,
+} from '@yastr/ontology';
+import { randomId } from '../lib/crypto.js';
 
 export interface DqCheckOutcome {
   check_name: string;
@@ -26,24 +32,70 @@ export interface DqGateResult {
   checks: DqCheckOutcome[];
 }
 
-export function normalizeEntityName(name: string): string {
-  return name
-    .toLowerCase()
-    .replace(/\b(limited|ltd|plc|inc|llp|co\.?|company)\b/g, '')
-    .replace(/[^a-z0-9]+/g, ' ')
-    .trim()
-    .replace(/\s+/g, ' ');
+// Identity rules live in @yastr/ontology so the engine and the API mint identical golden_ids.
+export { buildCustomerMatchKey, normalizeEntityName, normalizePostcode };
+
+/** transform_version tag on pipeline_runs rows written by the native D1 circuit breakers. */
+export const NATIVE_DQ_TRANSFORM_VERSION = 'dq-v1';
+
+export interface DqFreezeState {
+  frozen: boolean;
+  run_id: string | null;
+  failed_gates: string[];
+  reason: string | null;
+  checked_at: string | null;
 }
 
-export function normalizePostcode(postcode: string): string {
-  return postcode.toLowerCase().replace(/[^a-z0-9]+/g, '').trim();
+/**
+ * Returns whether native action generation is frozen: the most recent native DQ run tripped a
+ * circuit breaker. Re-running the gates on a clean ledger (POST /ontology/dq-check, a CSV import,
+ * an accounting sync, or POST /crm/compile) lifts the freeze.
+ */
+export async function getNativeDqFreezeState(d1: D1Database, companyId: string): Promise<DqFreezeState> {
+  const db = drizzle(d1);
+  const [latest] = await db
+    .select()
+    .from(pipelineRuns)
+    .where(
+      and(
+        eq(pipelineRuns.companyId, companyId),
+        eq(pipelineRuns.transformVersion, NATIVE_DQ_TRANSFORM_VERSION),
+      ),
+    )
+    .orderBy(desc(pipelineRuns.startedAt))
+    .limit(1);
+
+  if (!latest || latest.status !== 'failed_checks') {
+    return {
+      frozen: false,
+      run_id: latest?.id ?? null,
+      failed_gates: [],
+      reason: null,
+      checked_at: latest?.finishedAt ?? latest?.startedAt ?? null,
+    };
+  }
+
+  const failed = await db
+    .select({ checkName: dataChecks.checkName })
+    .from(dataChecks)
+    .where(
+      and(
+        eq(dataChecks.companyId, companyId),
+        eq(dataChecks.runId, latest.id),
+        eq(dataChecks.passed, false),
+      ),
+    );
+
+  return {
+    frozen: true,
+    run_id: latest.id,
+    failed_gates: failed.map((f) => f.checkName),
+    reason: latest.errorMessage ?? 'DQ circuit breaker tripped',
+    checked_at: latest.finishedAt ?? latest.startedAt,
+  };
 }
 
-export function buildCustomerMatchKey(name: string, postcode: string): string {
-  const n = normalizeEntityName(name);
-  const p = normalizePostcode(postcode);
-  return p ? `${n}|${p}` : n;
-}
+const MAX_REDIRECT_HOPS = 20;
 
 /**
  * Follows identity_redirects chain to resolve any merged golden_id to its canonical target.
@@ -55,14 +107,16 @@ export async function followIdentityRedirects(
 ): Promise<string> {
   const db = drizzle(d1);
   let current = goldenId;
-  for (let hop = 0; hop < 5; hop++) {
+  const visited = new Set<string>([goldenId]);
+  for (let hop = 0; hop < MAX_REDIRECT_HOPS; hop++) {
     const [redirect] = await db
       .select({ toGoldenId: identityRedirects.toGoldenId })
       .from(identityRedirects)
       .where(and(eq(identityRedirects.companyId, companyId), eq(identityRedirects.fromGoldenId, current)))
       .orderBy(desc(identityRedirects.createdAt))
       .limit(1);
-    if (!redirect || redirect.toGoldenId === current) break;
+    if (!redirect || visited.has(redirect.toGoldenId)) break;
+    visited.add(redirect.toGoldenId);
     current = redirect.toGoldenId;
   }
   return current;
@@ -72,8 +126,7 @@ export async function followIdentityRedirects(
  * Resolves a source customer record to an immutable golden_id in identity_crosswalk:
  * 1. Exact (company_id, source_system, 'customer', source_id) lookup
  * 2. Cross-system match_key lookup in identity_crosswalk
- * 3. Fallback match against existing crm_customers normalized name
- * 4. Mints a new deterministic golden_id if unseen
+ * 3. Mints a new deterministic golden_id (shared @yastr/ontology rule) if unseen
  * Always follows identity_redirects so merged IDs stay canonical.
  */
 export async function resolveGoldenCustomerId(
@@ -134,7 +187,10 @@ export async function resolveGoldenCustomerId(
 
   // 3. Mint new immutable golden_id if unseen
   if (!goldenId) {
-    goldenId = `ext_${(await sha256Hex(`${params.companyId}:${params.sourceSystem}:cust:${params.sourceId}`)).slice(0, 24)}`;
+    goldenId = await mintGoldenCustomerId(params.companyId, matchKey, {
+      sourceSystem: params.sourceSystem,
+      sourceId: params.sourceId,
+    });
     goldenId = await followIdentityRedirects(d1, params.companyId, goldenId);
   }
 
@@ -204,7 +260,14 @@ export async function runNativeDqGates(
         rowCountsJson: pipelineRuns.rowCountsJson,
       })
       .from(pipelineRuns)
-      .where(and(eq(pipelineRuns.companyId, params.companyId), eq(pipelineRuns.status, 'succeeded')))
+      .where(
+        and(
+          eq(pipelineRuns.companyId, params.companyId),
+          eq(pipelineRuns.status, 'succeeded'),
+          // Compare like with like: engine runs count staged snapshot rows, not the native ledger
+          eq(pipelineRuns.transformVersion, NATIVE_DQ_TRANSFORM_VERSION),
+        ),
+      )
       .orderBy(desc(pipelineRuns.startedAt))
       .limit(1),
   ]);
@@ -286,7 +349,7 @@ export async function runNativeDqGates(
     id: runId,
     companyId: params.companyId,
     status,
-    transformVersion: 'dq-v1',
+    transformVersion: NATIVE_DQ_TRANSFORM_VERSION,
     rawPrefix: sourceLabel,
     ontPrefix: passed ? `${sourceLabel}:compiled` : null,
     rowCountsJson: JSON.stringify({

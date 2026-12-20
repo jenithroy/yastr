@@ -1,32 +1,82 @@
-import { and, count, desc, eq, inArray } from 'drizzle-orm';
+import { and, count, desc, eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/d1';
 import { Hono } from 'hono';
 import {
   canApprovePlaybook,
+  findDuplicateCandidates,
   getRowFilter,
   penceToGbp,
   ROLE_POLICIES,
+  type PlaybookName,
 } from '@yastr/ontology';
 import {
   accountingConnections,
   accountingSyncRuns,
-  actionDecisions,
-  actionOutcomes,
-  actions,
   crmCustomers,
   crmTasks,
   dataChecks,
   emailDeliveries,
   identityCrosswalk,
+  identityRedirects,
   pipelineRuns,
 } from '../db/schema.js';
 import type { AppContextEnv } from '../env.js';
 import { requireAuth } from '../middleware/auth.js';
 import { getPrincipal, sendGovernedJson } from '../middleware/policy.js';
 import { MAX_SCHEDULED_RETRIES } from '../services/action-dispatcher.js';
-import { formatGbp, getEffectivePlaybookRules } from '../services/native-compiler.js';
+import { getNativeDqFreezeState } from '../services/dq-gates.js';
+import {
+  formatGbp,
+  formatRuleVersion,
+  getEffectivePlaybookRules,
+} from '../services/native-compiler.js';
 
 export const brainRoutes = new Hono<AppContextEnv>();
+
+interface StatusAggRow {
+  playbook: PlaybookName;
+  status: string;
+  n: number;
+  impact: number;
+  failed: number;
+}
+
+interface OutcomeAggRow {
+  playbook: PlaybookName;
+  n: number;
+  total: number;
+  recent: number;
+}
+
+interface DecisionAggRow {
+  playbook: PlaybookName;
+  decision: string;
+  n: number;
+}
+
+interface PriorityRow {
+  id: string;
+  playbook: PlaybookName;
+  subject_id: string;
+  subject_name: string;
+  rep_code: string;
+  title: string;
+  impact_pence: number;
+  urgency: 'high' | 'medium' | 'low';
+  status: 'open' | 'approved' | 'scheduled' | 'done' | 'dismissed' | 'resolved';
+  evidence_json: string;
+  run_id: string;
+  updated_at: string;
+}
+
+interface RecentOutcomeRow {
+  id: string;
+  action_id: string;
+  outcome_type: string;
+  recovered_pence: number;
+  detected_at: string;
+  subject_name: string | null;
+}
 
 interface FeedItem {
   id: string;
@@ -50,23 +100,37 @@ brainRoutes.get('/brain/pulse', requireAuth, async (c) => {
   const principal = getPrincipal(c);
   const allowedPlaybooks = [...ROLE_POLICIES[principal.role].allowedPlaybooksRead];
   const rowFilter = getRowFilter(principal);
+  const companyId = rowFilter.company_id;
   const db = drizzle(c.env.DB);
+  const d1 = c.env.DB;
 
-  const actionConditions = [eq(actions.companyId, rowFilter.company_id)];
+  // Role/rep/playbook scope applied to every action-derived aggregate (alias `a` = actions)
+  const scopeClauses = ['a.company_id = ?'];
+  const scopeParams: Array<string | number> = [companyId];
   if (rowFilter.rep_code) {
-    actionConditions.push(eq(actions.repCode, rowFilter.rep_code));
+    scopeClauses.push('a.rep_code = ?');
+    scopeParams.push(rowFilter.rep_code);
   }
-  if (allowedPlaybooks.length > 0) {
-    actionConditions.push(inArray(actions.playbook, allowedPlaybooks));
-  }
+  scopeClauses.push(`a.playbook IN (${allowedPlaybooks.map(() => '?').join(', ') || "''"})`);
+  scopeParams.push(...allowedPlaybooks);
+  const scope = scopeClauses.join(' AND ');
+  const hasScope = allowedPlaybooks.length > 0;
+  const thirtyDaysAgoIso = new Date(Date.now() - 30 * 86_400_000).toISOString();
 
-  const taskConditions = [eq(crmTasks.companyId, rowFilter.company_id), eq(crmTasks.status, 'open')];
+  const all = async <T>(sql: string, params: Array<string | number>): Promise<T[]> =>
+    hasScope ? ((await d1.prepare(sql).bind(...params).all<T>()).results ?? []) : [];
+
+  const taskConditions = [eq(crmTasks.companyId, companyId), eq(crmTasks.status, 'open')];
   if (rowFilter.rep_code) {
     taskConditions.push(eq(crmTasks.assignedRepCode, rowFilter.rep_code));
   }
 
   const [
-    scopedActions,
+    statusAgg,
+    outcomeAgg,
+    decisionAgg,
+    priorityRows,
+    recentOutcomes,
     openTasksCountRow,
     effectiveRules,
     latestPipelineRuns,
@@ -74,21 +138,56 @@ brainRoutes.get('/brain/pulse', requireAuth, async (c) => {
     recentSyncRuns,
     recentDeliveries,
     crosswalkCountRow,
-    crmCustomerCountRow,
+    redirectCountRow,
+    customersForIdentity,
+    freeze,
   ] = await Promise.all([
-    allowedPlaybooks.length > 0
-      ? db
-          .select()
-          .from(actions)
-          .where(and(...actionConditions))
-          .orderBy(desc(actions.impactPence), desc(actions.updatedAt))
-      : Promise.resolve([]),
+    all<StatusAggRow>(
+      `SELECT a.playbook AS playbook, a.status AS status, COUNT(*) AS n,
+              COALESCE(SUM(a.impact_pence), 0) AS impact,
+              COALESCE(SUM(CASE WHEN a.status = 'scheduled' AND a.retry_count >= ? THEN 1 ELSE 0 END), 0) AS failed
+       FROM actions a WHERE ${scope}
+       GROUP BY a.playbook, a.status`,
+      [MAX_SCHEDULED_RETRIES, ...scopeParams],
+    ),
+    all<OutcomeAggRow>(
+      `SELECT a.playbook AS playbook, COUNT(*) AS n,
+              COALESCE(SUM(o.recovered_pence), 0) AS total,
+              COALESCE(SUM(CASE WHEN o.detected_at >= ? THEN o.recovered_pence ELSE 0 END), 0) AS recent
+       FROM action_outcomes o JOIN actions a ON a.id = o.action_id
+       WHERE o.company_id = ? AND ${scope}
+       GROUP BY a.playbook`,
+      [thirtyDaysAgoIso, companyId, ...scopeParams],
+    ),
+    all<DecisionAggRow>(
+      `SELECT a.playbook AS playbook, d.decision AS decision, COUNT(*) AS n
+       FROM action_decisions d JOIN actions a ON a.id = d.action_id
+       WHERE d.company_id = ? AND ${scope}
+       GROUP BY a.playbook, d.decision`,
+      [companyId, ...scopeParams],
+    ),
+    all<PriorityRow>(
+      `SELECT a.id, a.playbook, a.subject_id, a.subject_name, a.rep_code, a.title, a.impact_pence,
+              a.urgency, a.status, a.evidence_json, a.run_id, a.updated_at
+       FROM actions a WHERE ${scope} AND a.status IN ('open', 'scheduled')
+       ORDER BY a.impact_pence DESC, a.updated_at DESC
+       LIMIT 8`,
+      scopeParams,
+    ),
+    all<RecentOutcomeRow>(
+      `SELECT o.id, o.action_id, o.outcome_type, o.recovered_pence, o.detected_at, a.subject_name
+       FROM action_outcomes o JOIN actions a ON a.id = o.action_id
+       WHERE o.company_id = ? AND ${scope}
+       ORDER BY o.detected_at DESC
+       LIMIT 6`,
+      [companyId, ...scopeParams],
+    ),
     db.select({ value: count() }).from(crmTasks).where(and(...taskConditions)),
-    getEffectivePlaybookRules(c.env.DB, principal.company_id),
+    getEffectivePlaybookRules(d1, companyId),
     db
       .select()
       .from(pipelineRuns)
-      .where(eq(pipelineRuns.companyId, principal.company_id))
+      .where(eq(pipelineRuns.companyId, companyId))
       .orderBy(desc(pipelineRuns.startedAt))
       .limit(1),
     db
@@ -98,54 +197,39 @@ brainRoutes.get('/brain/pulse', requireAuth, async (c) => {
         lastSyncAt: accountingConnections.lastSyncAt,
       })
       .from(accountingConnections)
-      .where(eq(accountingConnections.companyId, principal.company_id)),
+      .where(eq(accountingConnections.companyId, companyId)),
     db
       .select()
       .from(accountingSyncRuns)
-      .where(eq(accountingSyncRuns.companyId, principal.company_id))
+      .where(eq(accountingSyncRuns.companyId, companyId))
       .orderBy(desc(accountingSyncRuns.startedAt))
       .limit(6),
     db
       .select()
       .from(emailDeliveries)
-      .where(eq(emailDeliveries.companyId, principal.company_id))
+      .where(eq(emailDeliveries.companyId, companyId))
       .orderBy(desc(emailDeliveries.createdAt))
       .limit(6),
     db
       .select({ value: count() })
       .from(identityCrosswalk)
-      .where(eq(identityCrosswalk.companyId, principal.company_id)),
+      .where(eq(identityCrosswalk.companyId, companyId)),
     db
       .select({ value: count() })
+      .from(identityRedirects)
+      .where(eq(identityRedirects.companyId, companyId)),
+    db
+      .select({
+        id: crmCustomers.id,
+        name: crmCustomers.name,
+        postcode: crmCustomers.postcode,
+        sourceSystem: crmCustomers.sourceSystem,
+        createdAt: crmCustomers.createdAt,
+      })
       .from(crmCustomers)
-      .where(eq(crmCustomers.companyId, principal.company_id)),
+      .where(eq(crmCustomers.companyId, companyId)),
+    getNativeDqFreezeState(d1, companyId),
   ]);
-
-  const actionIds = scopedActions.map((a) => a.id);
-  const [outcomes, decisions] =
-    actionIds.length > 0
-      ? await Promise.all([
-          db
-            .select()
-            .from(actionOutcomes)
-            .where(
-              and(
-                eq(actionOutcomes.companyId, principal.company_id),
-                inArray(actionOutcomes.actionId, actionIds),
-              ),
-            )
-            .orderBy(desc(actionOutcomes.detectedAt)),
-          db
-            .select()
-            .from(actionDecisions)
-            .where(
-              and(
-                eq(actionDecisions.companyId, principal.company_id),
-                inArray(actionDecisions.actionId, actionIds),
-              ),
-            ),
-        ])
-      : [[], []];
 
   // Latest DQ check status
   const latestRun = latestPipelineRuns[0] ?? null;
@@ -155,73 +239,45 @@ brainRoutes.get('/brain/pulse', requireAuth, async (c) => {
     const checks = await db
       .select({ passed: dataChecks.passed })
       .from(dataChecks)
-      .where(and(eq(dataChecks.companyId, principal.company_id), eq(dataChecks.runId, latestRun.id)));
+      .where(and(eq(dataChecks.companyId, companyId), eq(dataChecks.runId, latestRun.id)));
     dqTotal = checks.length;
     dqFailed = checks.filter((ch) => !ch.passed).length;
   }
 
-  // Compute £ pulse metrics
-  const thirtyDaysAgoIso = new Date(Date.now() - 30 * 86_400_000).toISOString();
-  const recoveredByAction = new Map<string, number>();
-  let verifiedRecoveredTotalPence = 0;
-  let verifiedRecovered30dPence = 0;
-
-  for (const out of outcomes) {
-    recoveredByAction.set(out.actionId, (recoveredByAction.get(out.actionId) ?? 0) + out.recoveredPence);
-    verifiedRecoveredTotalPence += out.recoveredPence;
-    if (out.detectedAt >= thirtyDaysAgoIso) {
-      verifiedRecovered30dPence += out.recoveredPence;
-    }
-  }
-
+  // £ pulse metrics from aggregates
+  const isLive = (status: string) => status === 'open' || status === 'scheduled';
   let cashAtRiskPence = 0;
   let dormantAtRiskPence = 0;
   let openActionsCount = 0;
   let failedScheduledActions = 0;
+  for (const row of statusAgg) {
+    failedScheduledActions += Number(row.failed);
+    if (!isLive(row.status)) continue;
+    openActionsCount += Number(row.n);
+    if (row.playbook === 'overdue_invoices') cashAtRiskPence += Number(row.impact);
+    if (row.playbook === 'dormant_accounts') dormantAtRiskPence += Number(row.impact);
+  }
 
-  for (const act of scopedActions) {
-    if (act.status === 'open' || act.status === 'scheduled') {
-      openActionsCount++;
-      if (act.playbook === 'overdue_invoices') {
-        cashAtRiskPence += act.impactPence;
-      } else if (act.playbook === 'dormant_accounts') {
-        dormantAtRiskPence += act.impactPence;
-      }
-    }
-    if (act.status === 'scheduled' && Number(act.retryCount ?? 0) >= MAX_SCHEDULED_RETRIES) {
-      failedScheduledActions++;
-    }
+  let verifiedRecoveredTotalPence = 0;
+  let verifiedRecovered30dPence = 0;
+  let outcomesCount = 0;
+  for (const row of outcomeAgg) {
+    verifiedRecoveredTotalPence += Number(row.total);
+    verifiedRecovered30dPence += Number(row.recent);
+    outcomesCount += Number(row.n);
   }
 
   // Per-playbook feedback loop telemetry
-  const decisionsByAction = new Map<string, typeof decisions>();
-  for (const d of decisions) {
-    const list = decisionsByAction.get(d.actionId) ?? [];
-    list.push(d);
-    decisionsByAction.set(d.actionId, list);
-  }
+  const buildLoop = (pb: PlaybookName) => {
+    const rows = statusAgg.filter((r) => r.playbook === pb);
+    const sumWhere = (pred: (status: string) => boolean, field: 'n' | 'impact') =>
+      rows.filter((r) => pred(r.status)).reduce((sum, r) => sum + Number(r[field]), 0);
 
-  const buildLoop = (pb: 'overdue_invoices' | 'dormant_accounts') => {
-    const items = scopedActions.filter((a) => a.playbook === pb);
-    const openCount = items.filter((a) => a.status === 'open' || a.status === 'scheduled').length;
-    const executedCount = items.filter((a) => a.status === 'done' || a.status === 'resolved').length;
-    const resolvedCount = items.filter((a) => a.status === 'resolved').length;
-    const openImpactPence = items
-      .filter((a) => a.status === 'open' || a.status === 'scheduled')
-      .reduce((sum, a) => sum + a.impactPence, 0);
-    const verifiedPence = items.reduce((sum, a) => sum + (recoveredByAction.get(a.id) ?? 0), 0);
-
-    let approved = 0;
-    let dismissed = 0;
-    for (const a of items) {
-      for (const d of decisionsByAction.get(a.id) ?? []) {
-        if (d.decision === 'approve') approved++;
-        if (d.decision === 'dismiss') dismissed++;
-      }
-    }
+    const decisions = decisionAgg.filter((d) => d.playbook === pb);
+    const approved = decisions.filter((d) => d.decision === 'approve').reduce((s2, d) => s2 + Number(d.n), 0);
+    const dismissed = decisions.filter((d) => d.decision === 'dismiss').reduce((s2, d) => s2 + Number(d.n), 0);
     const decided = approved + dismissed;
-    const approvalRate = decided > 0 ? Math.round((approved / decided) * 1000) / 1000 : 0;
-    const dismissRate = decided > 0 ? Math.round((dismissed / decided) * 1000) / 1000 : 0;
+    const verifiedPence = Number(outcomeAgg.find((o) => o.playbook === pb)?.total ?? 0);
 
     const ruleCfg = pb === 'overdue_invoices' ? effectiveRules.overdue_invoices : effectiveRules.dormant_accounts;
     const triggerText =
@@ -232,15 +288,15 @@ brainRoutes.get('/brain/pulse', requireAuth, async (c) => {
     return {
       id: pb,
       name: pb === 'overdue_invoices' ? 'Overdue Invoice Recovery' : 'Dormant Account Reactivation',
-      version: 'v1.5',
+      version: formatRuleVersion(ruleCfg),
       enabled: ruleCfg.enabled,
       trigger: triggerText,
-      open_count: openCount,
-      executed_count: executedCount,
-      resolved_count: resolvedCount,
-      approval_rate: approvalRate,
-      dismiss_rate: dismissRate,
-      open_impact: penceToGbp(openImpactPence),
+      open_count: sumWhere(isLive, 'n'),
+      executed_count: sumWhere((st) => st === 'done' || st === 'resolved', 'n'),
+      resolved_count: sumWhere((st) => st === 'resolved', 'n'),
+      approval_rate: decided > 0 ? Math.round((approved / decided) * 1000) / 1000 : 0,
+      dismiss_rate: decided > 0 ? Math.round((dismissed / decided) * 1000) / 1000 : 0,
+      open_impact: penceToGbp(sumWhere(isLive, 'impact')),
       verified_recovered: penceToGbp(verifiedPence),
     };
   };
@@ -248,36 +304,32 @@ brainRoutes.get('/brain/pulse', requireAuth, async (c) => {
   const loops = allowedPlaybooks.map((pb) => buildLoop(pb));
 
   // Top 8 £-ranked open/scheduled priority decisions
-  const priorityDecisions = scopedActions
-    .filter((a) => a.status === 'open' || a.status === 'scheduled')
-    .slice(0, 8)
-    .map((a) => ({
-      id: a.id,
-      playbook: a.playbook,
-      subject_id: a.subjectId,
-      subject_name: a.subjectName,
-      rep_code: a.repCode,
-      title: a.title,
-      impact: penceToGbp(a.impactPence),
-      urgency: a.urgency,
-      status: a.status,
-      can_approve: canApprovePlaybook(principal.role, a.playbook),
-      evidence: JSON.parse(a.evidenceJson) as Array<{ label: string; value: string | number }>,
-      run_id: a.runId,
-      updated_at: a.updatedAt,
-    }));
+  const priorityDecisions = priorityRows.map((a) => ({
+    id: a.id,
+    playbook: a.playbook,
+    subject_id: a.subject_id,
+    subject_name: a.subject_name,
+    rep_code: a.rep_code,
+    title: a.title,
+    impact: penceToGbp(Number(a.impact_pence)),
+    urgency: a.urgency,
+    status: a.status,
+    can_approve: canApprovePlaybook(principal.role, a.playbook),
+    evidence: JSON.parse(a.evidence_json) as Array<{ label: string; value: string | number }>,
+    run_id: a.run_id,
+    updated_at: a.updated_at,
+  }));
 
   // Build unified operational lineage feed
   const feed: FeedItem[] = [];
-  for (const out of outcomes.slice(0, 6)) {
-    const act = scopedActions.find((a) => a.id === out.actionId);
+  for (const out of recentOutcomes) {
     feed.push({
       id: out.id,
       kind: 'outcome',
-      title: `Verified ${formatGbp(out.recoveredPence)} recovered`,
-      detail: `${act?.subjectName ?? out.actionId} · ${out.outcomeType}`,
+      title: `Verified ${formatGbp(Number(out.recovered_pence))} recovered`,
+      detail: `${out.subject_name ?? out.action_id} · ${out.outcome_type}`,
       status: 'success',
-      timestamp: out.detectedAt,
+      timestamp: out.detected_at,
     });
   }
   if (!rowFilter.rep_code) {
@@ -307,13 +359,29 @@ brainRoutes.get('/brain/pulse', requireAuth, async (c) => {
   }
   feed.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
 
+  // Identity resolution health: canonical golden records, merges, and open duplicate reviews
+  const goldenCount = customersForIdentity.length;
+  const sourceMappings = crosswalkCountRow[0]?.value ?? 0;
+  const mergesCount = redirectCountRow[0]?.value ?? 0;
+  const duplicateReviews = findDuplicateCandidates(
+    customersForIdentity.map((cust) => ({
+      id: cust.id,
+      name: cust.name,
+      postcode: cust.postcode,
+      source_system: cust.sourceSystem,
+      created_at: cust.createdAt,
+    })),
+    { limit: 1000 },
+  ).length;
+
   // Compiler pipeline 5-stage status
-  const connectedAccounting = accountingConns.filter((c) => c.status === 'connected');
+  const connectedAccounting = accountingConns.filter((conn) => conn.status === 'connected');
   const latestSyncFailed = recentSyncRuns[0]?.status === 'failed';
   const pipelineDegraded =
     latestRun?.status === 'failed' ||
     latestRun?.status === 'failed_checks' ||
     dqFailed > 0 ||
+    freeze.frozen ||
     failedScheduledActions > 0 ||
     latestSyncFailed;
 
@@ -321,12 +389,11 @@ brainRoutes.get('/brain/pulse', requireAuth, async (c) => {
     (effectiveRules.overdue_invoices.enabled ? 1 : 0) +
     (effectiveRules.dormant_accounts.enabled ? 1 : 0);
 
-  const crosswalkEntities =
-    (crosswalkCountRow[0]?.value ?? 0) + (crmCustomerCountRow[0]?.value ?? 0);
-
   return sendGovernedJson(c, {
     compiler_pipeline: {
       status: pipelineDegraded ? 'degraded' : 'healthy',
+      frozen: freeze.frozen,
+      frozen_reason: freeze.reason,
       stages: [
         {
           id: 'ingest',
@@ -344,28 +411,37 @@ brainRoutes.get('/brain/pulse', requireAuth, async (c) => {
           id: 'dq_gates',
           code: '02',
           label: 'DQ Gates',
-          status: dqFailed > 0 ? 'error' : dqTotal > 0 ? 'ok' : 'idle',
-          metric: dqTotal > 0 ? `${dqTotal - dqFailed}/${dqTotal} passed` : 'Ready',
+          status: dqFailed > 0 || freeze.frozen ? 'error' : dqTotal > 0 ? 'ok' : 'idle',
+          metric: freeze.frozen
+            ? `Tripped: ${freeze.failed_gates.join(', ') || 'see crosswalk'}`
+            : dqTotal > 0
+              ? `${dqTotal - dqFailed}/${dqTotal} passed`
+              : 'Ready',
         },
         {
           id: 'crosswalk',
           code: '03',
           label: 'Crosswalk',
-          status: 'ok',
-          metric: `${crosswalkEntities} entities`,
+          status: goldenCount === 0 ? 'idle' : duplicateReviews > 0 ? 'warn' : 'ok',
+          metric:
+            goldenCount === 0
+              ? 'No entities'
+              : duplicateReviews > 0
+                ? `${goldenCount} golden · ${duplicateReviews} to review`
+                : `${goldenCount} golden · ${sourceMappings} sources · ${mergesCount} merged`,
         },
         {
           id: 'playbooks',
           code: '04',
           label: 'Playbooks',
-          status: failedScheduledActions > 0 ? 'error' : enabledRulesCount > 0 ? 'ok' : 'idle',
-          metric: `${enabledRulesCount}/2 active`,
+          status: freeze.frozen || failedScheduledActions > 0 ? 'error' : enabledRulesCount > 0 ? 'ok' : 'idle',
+          metric: freeze.frozen ? 'Frozen by DQ gates' : `${enabledRulesCount}/2 active`,
         },
         {
           id: 'verify',
           code: '05',
           label: 'Verified £',
-          status: outcomes.length > 0 ? 'ok' : 'idle',
+          status: outcomesCount > 0 ? 'ok' : 'idle',
           metric: formatGbp(verifiedRecoveredTotalPence),
         },
       ],

@@ -328,8 +328,21 @@ export interface NativeCompilePayload {
   dormant_actions_upserted: number;
   dormant_actions_updated: number;
   skipped_disputed: number;
+  skipped_duplicate_subject: number;
   resolved_actions: number;
+  /** True when a DQ circuit breaker tripped; no actions were written. */
+  frozen: boolean;
+  frozen_reason: string | null;
+  failed_gates: string[];
+  dq_run_id: string | null;
+  dq_gates?: { run_id: string; passed: boolean; status: 'succeeded' | 'failed_checks'; failed_gates: string[] };
   preview?: CompilePreviewItem[];
+}
+
+export function describeFrozenCompile(payload: Pick<NativeCompilePayload, 'frozen' | 'failed_gates'>): string | null {
+  if (!payload.frozen) return null;
+  const gates = payload.failed_gates.length > 0 ? payload.failed_gates.join(', ') : 'data-quality gates';
+  return `Action generation is frozen: DQ circuit breaker tripped (${gates}). Fix the ledger data and re-run DQ checks in the Crosswalk console to unfreeze.`;
 }
 
 export interface TeamPayload {
@@ -456,7 +469,9 @@ export interface CrosswalkPayload {
   }>;
   duplicate_candidates: Array<{
     match_key: string;
-    customers: Array<{ id: string; name: string; postcode: string; source_system: string }>;
+    score: number;
+    reasons: string[];
+    customers: Array<{ id: string; name: string; postcode: string; source_system: string; created_at?: string }>;
   }>;
   dq_status: {
     latest_run_id: string | null;
@@ -490,11 +505,13 @@ export interface DqCheckResultPayload {
 export interface BrainPulsePayload {
   compiler_pipeline: {
     status: 'healthy' | 'degraded';
+    frozen: boolean;
+    frozen_reason: string | null;
     stages: Array<{
       id: string;
       code: string;
       label: string;
-      status: 'ok' | 'idle' | 'error';
+      status: 'ok' | 'idle' | 'warn' | 'error';
       metric: string;
     }>;
   };
@@ -877,7 +894,10 @@ export const api = {
         overdue_actions_upserted: number;
         dormant_actions_upserted: number;
         skipped_disputed: number;
+        frozen: boolean;
+        failed_gates: string[];
       };
+      dq_gates: { run_id: string; passed: boolean; status: 'succeeded' | 'failed_checks'; failed_gates: string[] };
     }>('/crm/imports/invoices', {
       method: 'POST',
       body: JSON.stringify({ rows, auto_create_customers: autoCreateCustomers }),

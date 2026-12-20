@@ -2,8 +2,10 @@ import { and, desc, eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/d1';
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { canAccessOps, getOntologyMetadataForRole } from '@yastr/ontology';
+import { canAccessOps, findDuplicateCandidates, getOntologyMetadataForRole } from '@yastr/ontology';
 import {
+  actions,
+  crmContacts,
   crmCustomers,
   dataChecks,
   identityCrosswalk,
@@ -15,11 +17,7 @@ import { randomId } from '../lib/crypto.js';
 import { writeAuditEvent } from '../middleware/audit.js';
 import { requireAuth } from '../middleware/auth.js';
 import { getPrincipal, sendGovernedJson } from '../middleware/policy.js';
-import {
-  buildCustomerMatchKey,
-  normalizeEntityName,
-  runNativeDqGates,
-} from '../services/dq-gates.js';
+import { followIdentityRedirects, runNativeDqGates } from '../services/dq-gates.js';
 
 const MergeEntitiesSchema = z
   .object({
@@ -70,6 +68,7 @@ ontologyRoutes.get('/ontology/crosswalk', requireAuth, async (c) => {
         postcode: crmCustomers.postcode,
         sourceSystem: crmCustomers.sourceSystem,
         repCode: crmCustomers.repCode,
+        createdAt: crmCustomers.createdAt,
       })
       .from(crmCustomers)
       .where(eq(crmCustomers.companyId, principal.company_id)),
@@ -104,33 +103,17 @@ ontologyRoutes.get('/ontology/crosswalk', requireAuth, async (c) => {
     }));
   }
 
-  // Detect potential duplicate customer pairs using normalized name (or match key)
-  const buckets = new Map<string, typeof customers>();
-  for (const cust of customers) {
-    const key = normalizeEntityName(cust.name);
-    if (!key) continue;
-    const list = buckets.get(key) ?? [];
-    list.push(cust);
-    buckets.set(key, list);
-  }
-
-  const duplicateCandidates: Array<{
-    match_key: string;
-    customers: Array<{ id: string; name: string; postcode: string; source_system: string }>;
-  }> = [];
-  for (const [, group] of buckets.entries()) {
-    if (group.length > 1) {
-      duplicateCandidates.push({
-        match_key: buildCustomerMatchKey(group[0]!.name, group[0]!.postcode),
-        customers: group.map((g) => ({
-          id: g.id,
-          name: g.name,
-          postcode: g.postcode,
-          source_system: g.sourceSystem,
-        })),
-      });
-    }
-  }
+  // Fuzzy duplicate detection (abbreviations, typos, spacing, postcode agreement). Advisory only:
+  // an owner/admin confirms every merge.
+  const duplicateCandidates = findDuplicateCandidates(
+    customers.map((cust) => ({
+      id: cust.id,
+      name: cust.name,
+      postcode: cust.postcode,
+      source_system: cust.sourceSystem,
+      created_at: cust.createdAt,
+    })),
+  );
 
   return sendGovernedJson(c, {
     mappings: mappings.map((m) => ({
@@ -191,11 +174,16 @@ ontologyRoutes.post('/ontology/dq-check', requireAuth, async (c) => {
 
 /**
  * POST /api/v1/ontology/merge
- * Explicitly merges a duplicate customer golden_id into a canonical target golden_id:
+ * Explicitly merges a duplicate customer golden_id into a canonical target golden_id.
+ *
+ * Runs as ONE atomic D1 batch (all-or-nothing):
  * - Writes an immutable identity_redirects row
- * - Updates identity_crosswalk pointers
- * - Re-links crm_contacts, crm_orders, crm_invoices, crm_payments, crm_tasks, and actions
- *   while preserving all historical action_outcomes untouched
+ * - Repoints identity_crosswalk, crm_contacts/orders/invoices/payments/tasks, notes and actions
+ * - Survivorship: the target keeps its values; empty fields are filled from the duplicate and a
+ *   dispute pause on either record is preserved
+ * - Supersedes the duplicate's open dormant actions (the compiler re-derives them from the merged
+ *   order history) so a customer never carries two live dormant actions
+ * - Never touches action_outcomes, so verified £ history is preserved
  */
 ontologyRoutes.post('/ontology/merge', requireAuth, async (c) => {
   const principal = getPrincipal(c);
@@ -210,100 +198,193 @@ ontologyRoutes.post('/ontology/merge', requireAuth, async (c) => {
   }
 
   const { from_golden_id: fromId, to_golden_id: toId, reason } = parsed.data;
+  const companyId = principal.company_id;
   const db = drizzle(c.env.DB);
   const nowIso = new Date().toISOString();
 
-  const [targetCustomer] = await db
-    .select({ id: crmCustomers.id, name: crmCustomers.name })
-    .from(crmCustomers)
-    .where(and(eq(crmCustomers.companyId, principal.company_id), eq(crmCustomers.id, toId)))
-    .limit(1);
+  // Redirect graph must stay a forest: only canonical (un-redirected) IDs can take part.
+  const [fromCanonical, toCanonical] = await Promise.all([
+    followIdentityRedirects(c.env.DB, companyId, fromId),
+    followIdentityRedirects(c.env.DB, companyId, toId),
+  ]);
+  if (fromCanonical !== fromId) {
+    return c.json(
+      { error: `"${fromId}" was already merged into "${fromCanonical}"`, canonical_id: fromCanonical },
+      409,
+    );
+  }
+  if (toCanonical !== toId) {
+    return c.json(
+      {
+        error: `Target "${toId}" was merged into "${toCanonical}"; merge into that record instead`,
+        canonical_id: toCanonical,
+      },
+      409,
+    );
+  }
+
+  const [[targetCustomer], [fromCustomer], [fromMapping], [targetPrimaryContact], liveFromDormant] =
+    await Promise.all([
+      db
+        .select()
+        .from(crmCustomers)
+        .where(and(eq(crmCustomers.companyId, companyId), eq(crmCustomers.id, toId)))
+        .limit(1),
+      db
+        .select()
+        .from(crmCustomers)
+        .where(and(eq(crmCustomers.companyId, companyId), eq(crmCustomers.id, fromId)))
+        .limit(1),
+      db
+        .select({ goldenId: identityCrosswalk.goldenId })
+        .from(identityCrosswalk)
+        .where(and(eq(identityCrosswalk.companyId, companyId), eq(identityCrosswalk.goldenId, fromId)))
+        .limit(1),
+      db
+        .select({ id: crmContacts.id })
+        .from(crmContacts)
+        .where(
+          and(
+            eq(crmContacts.companyId, companyId),
+            eq(crmContacts.customerId, toId),
+            eq(crmContacts.isPrimary, true),
+          ),
+        )
+        .limit(1),
+      db
+        .select({ id: actions.id })
+        .from(actions)
+        .where(
+          and(
+            eq(actions.companyId, companyId),
+            eq(actions.subjectId, fromId),
+            eq(actions.playbook, 'dormant_accounts'),
+            eq(actions.status, 'open'),
+          ),
+        ),
+    ]);
 
   if (!targetCustomer) {
     return c.json({ error: `Target golden_id "${toId}" not found in this company` }, 404);
   }
+  if (!fromCustomer && !fromMapping) {
+    return c.json({ error: `Duplicate golden_id "${fromId}" not found in this company` }, 404);
+  }
 
-  const redirectId = randomId('red');
-  await db.insert(identityRedirects).values({
-    id: redirectId,
-    companyId: principal.company_id,
-    fromGoldenId: fromId,
-    toGoldenId: toId,
-    reason,
-    mergedBy: principal.user_id,
-    createdAt: nowIso,
-  });
-
-  // Re-link crosswalk, native CRM entities, and actions to canonical target
-  const [
-    crosswalkRes,
-    invRes,
-    ordRes,
-    ctRes,
-    payRes,
-    taskRes,
-    actRes,
-  ] = await Promise.all([
-    c.env.DB.prepare(
-      `UPDATE identity_crosswalk SET golden_id = ?1 WHERE company_id = ?2 AND golden_id = ?3`,
-    )
-      .bind(toId, principal.company_id, fromId)
-      .run(),
-    c.env.DB.prepare(
-      `UPDATE crm_invoices SET customer_id = ?1, updated_at = ?2 WHERE company_id = ?3 AND customer_id = ?4`,
-    )
-      .bind(toId, nowIso, principal.company_id, fromId)
-      .run(),
-    c.env.DB.prepare(
-      `UPDATE crm_orders SET customer_id = ?1 WHERE company_id = ?2 AND customer_id = ?3`,
-    )
-      .bind(toId, principal.company_id, fromId)
-      .run(),
-    c.env.DB.prepare(
-      `UPDATE crm_contacts SET customer_id = ?1 WHERE company_id = ?2 AND customer_id = ?3`,
-    )
-      .bind(toId, principal.company_id, fromId)
-      .run(),
-    c.env.DB.prepare(
-      `UPDATE crm_payments SET customer_id = ?1 WHERE company_id = ?2 AND customer_id = ?3`,
-    )
-      .bind(toId, principal.company_id, fromId)
-      .run(),
-    c.env.DB.prepare(
-      `UPDATE crm_tasks SET customer_id = ?1, customer_name = ?2 WHERE company_id = ?3 AND customer_id = ?4`,
-    )
-      .bind(toId, targetCustomer.name, principal.company_id, fromId)
-      .run(),
-    c.env.DB.prepare(
-      `UPDATE actions SET subject_id = ?1, subject_name = ?2, updated_at = ?3 WHERE company_id = ?4 AND subject_id = ?5`,
-    )
-      .bind(toId, targetCustomer.name, nowIso, principal.company_id, fromId)
-      .run(),
-  ]);
-
-  // Remove merged duplicate row from crm_customers (its redirect keeps full lineage)
-  await c.env.DB.prepare(`DELETE FROM crm_customers WHERE company_id = ?1 AND id = ?2`)
-    .bind(principal.company_id, fromId)
-    .run();
-
-  const relinked = {
-    crosswalk_rows: Number(crosswalkRes.meta?.changes ?? 0),
-    invoices: Number(invRes.meta?.changes ?? 0),
-    orders: Number(ordRes.meta?.changes ?? 0),
-    contacts: Number(ctRes.meta?.changes ?? 0),
-    payments: Number(payRes.meta?.changes ?? 0),
-    tasks: Number(taskRes.meta?.changes ?? 0),
-    actions: Number(actRes.meta?.changes ?? 0),
+  // Survivorship: target wins, gaps are filled from the duplicate, dispute pauses are sticky.
+  const survivor = {
+    postcode: targetCustomer.postcode || fromCustomer?.postcode || '',
+    creditLimitPence: targetCustomer.creditLimitPence || fromCustomer?.creditLimitPence || 0,
+    repCode:
+      targetCustomer.repCode === 'HOUSE' && fromCustomer && fromCustomer.repCode !== 'HOUSE'
+        ? fromCustomer.repCode
+        : targetCustomer.repCode,
+    disputePaused: targetCustomer.disputePaused || Boolean(fromCustomer?.disputePaused),
+    disputeReason: targetCustomer.disputePaused
+      ? targetCustomer.disputeReason
+      : fromCustomer?.disputePaused
+        ? fromCustomer.disputeReason
+        : targetCustomer.disputeReason,
   };
 
-  await writeAuditEvent(c.env.DB, {
-    companyId: principal.company_id,
+  const redirectId = randomId('red');
+  const DB = c.env.DB;
+  const statements: Record<string, D1PreparedStatement> = {
+    redirect: DB.prepare(
+      `INSERT INTO identity_redirects (id, company_id, from_golden_id, to_golden_id, reason, merged_by, created_at)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)`,
+    ).bind(redirectId, companyId, fromId, toId, reason, principal.user_id, nowIso),
+    crosswalk_rows: DB.prepare(
+      `UPDATE identity_crosswalk SET golden_id = ?1 WHERE company_id = ?2 AND golden_id = ?3`,
+    ).bind(toId, companyId, fromId),
+    invoices: DB.prepare(
+      `UPDATE crm_invoices SET customer_id = ?1, updated_at = ?2 WHERE company_id = ?3 AND customer_id = ?4`,
+    ).bind(toId, nowIso, companyId, fromId),
+    orders: DB.prepare(
+      `UPDATE crm_orders SET customer_id = ?1 WHERE company_id = ?2 AND customer_id = ?3`,
+    ).bind(toId, companyId, fromId),
+    // Keep exactly one primary contact: the target's wins if it has one
+    contacts_demoted: DB.prepare(
+      `UPDATE crm_contacts SET is_primary = 0 WHERE company_id = ?1 AND customer_id = ?2 AND ?3 = 1`,
+    ).bind(companyId, fromId, targetPrimaryContact ? 1 : 0),
+    contacts: DB.prepare(
+      `UPDATE crm_contacts SET customer_id = ?1 WHERE company_id = ?2 AND customer_id = ?3`,
+    ).bind(toId, companyId, fromId),
+    payments: DB.prepare(
+      `UPDATE crm_payments SET customer_id = ?1 WHERE company_id = ?2 AND customer_id = ?3`,
+    ).bind(toId, companyId, fromId),
+    tasks: DB.prepare(
+      `UPDATE crm_tasks SET customer_id = ?1, customer_name = ?2 WHERE company_id = ?3 AND customer_id = ?4`,
+    ).bind(toId, targetCustomer.name, companyId, fromId),
+    notes: DB.prepare(
+      `UPDATE notes SET object_id = ?1 WHERE company_id = ?2 AND object_type = 'customer' AND object_id = ?3`,
+    ).bind(toId, companyId, fromId),
+    superseded_dormant_actions: DB.prepare(
+      `UPDATE actions SET status = 'dismissed', updated_at = ?1
+       WHERE company_id = ?2 AND subject_id = ?3 AND playbook = 'dormant_accounts' AND status = 'open'`,
+    ).bind(nowIso, companyId, fromId),
+    actions: DB.prepare(
+      `UPDATE actions SET subject_id = ?1, subject_name = ?2, rep_code = ?3, updated_at = ?4
+       WHERE company_id = ?5 AND subject_id = ?6`,
+    ).bind(toId, targetCustomer.name, survivor.repCode, nowIso, companyId, fromId),
+    survivor: DB.prepare(
+      `UPDATE crm_customers
+       SET postcode = ?1, credit_limit_pence = ?2, rep_code = ?3, dispute_paused = ?4, dispute_reason = ?5, updated_at = ?6
+       WHERE company_id = ?7 AND id = ?8`,
+    ).bind(
+      survivor.postcode,
+      survivor.creditLimitPence,
+      survivor.repCode,
+      survivor.disputePaused ? 1 : 0,
+      survivor.disputeReason ?? null,
+      nowIso,
+      companyId,
+      toId,
+    ),
+    // The redirect row keeps full lineage for the removed duplicate
+    removed_duplicate: DB.prepare(`DELETE FROM crm_customers WHERE company_id = ?1 AND id = ?2`).bind(
+      companyId,
+      fromId,
+    ),
+  };
+
+  const keys = Object.keys(statements);
+  let results: D1Result[];
+  try {
+    results = await DB.batch(keys.map((k) => statements[k]!));
+  } catch (err) {
+    console.error('Identity merge batch failed; no changes applied', err);
+    return c.json({ error: 'Merge failed and was rolled back; no records were changed' }, 500);
+  }
+  const changes = (key: string) => Number(results[keys.indexOf(key)]?.meta?.changes ?? 0);
+
+  const relinked = {
+    crosswalk_rows: changes('crosswalk_rows'),
+    invoices: changes('invoices'),
+    orders: changes('orders'),
+    contacts: changes('contacts'),
+    payments: changes('payments'),
+    tasks: changes('tasks'),
+    notes: changes('notes'),
+    actions: changes('actions'),
+    superseded_dormant_actions: changes('superseded_dormant_actions'),
+  };
+
+  await writeAuditEvent(DB, {
+    companyId,
     userId: principal.user_id,
     role: principal.role,
     eventType: 'ontology_entity_merged',
     resourceType: 'identity_redirect',
     resourceId: redirectId,
-    metadata: { from_golden_id: fromId, to_golden_id: toId, reason, relinked },
+    metadata: {
+      from_golden_id: fromId,
+      to_golden_id: toId,
+      reason,
+      relinked,
+      superseded_action_ids: liveFromDormant.map((a) => a.id),
+      survivor,
+    },
   });
 
   return sendGovernedJson(

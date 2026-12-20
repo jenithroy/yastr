@@ -13,6 +13,7 @@ import {
   playbookRules,
 } from '../db/schema.js';
 import { randomId, sha256Hex } from '../lib/crypto.js';
+import { getNativeDqFreezeState } from './dq-gates.js';
 
 export type PlaybookKey = 'overdue_invoices' | 'dormant_accounts';
 
@@ -39,6 +40,8 @@ export interface EffectiveOverdueRule {
   subject_template: string;
   body_template: string;
   updated_at: string | null;
+  /** Monotonic per-company rule version; 0 means the built-in defaults are in effect. */
+  version: number;
 }
 
 export interface EffectiveDormantRule {
@@ -48,6 +51,8 @@ export interface EffectiveDormantRule {
   subject_template: string;
   body_template: string;
   updated_at: string | null;
+  /** Monotonic per-company rule version; 0 means the built-in defaults are in effect. */
+  version: number;
 }
 
 export interface EffectivePlaybookRules {
@@ -100,7 +105,13 @@ export interface NativeCompileSummary {
   dormant_actions_upserted: number;
   dormant_actions_updated: number;
   skipped_disputed: number;
+  skipped_duplicate_subject: number;
   resolved_actions: number;
+  /** True when the latest native DQ run tripped a circuit breaker; no actions were written. */
+  frozen: boolean;
+  frozen_reason: string | null;
+  failed_gates: string[];
+  dq_run_id: string | null;
   preview?: NativeCompilePreviewItem[];
 }
 
@@ -174,6 +185,7 @@ export async function getEffectivePlaybookRules(
       subject_template: overdueRow?.subjectTemplate ?? DEFAULT_OVERDUE_SUBJECT,
       body_template: overdueRow?.bodyTemplate ?? DEFAULT_OVERDUE_BODY,
       updated_at: overdueRow?.updatedAt ?? null,
+      version: overdueRow?.version ?? 0,
     },
     dormant_accounts: {
       playbook: 'dormant_accounts',
@@ -182,8 +194,13 @@ export async function getEffectivePlaybookRules(
       subject_template: dormantRow?.subjectTemplate ?? DEFAULT_DORMANT_SUBJECT,
       body_template: dormantRow?.bodyTemplate ?? DEFAULT_DORMANT_BODY,
       updated_at: dormantRow?.updatedAt ?? null,
+      version: dormantRow?.version ?? 0,
     },
   };
+}
+
+export function formatRuleVersion(rule: { version: number }): string {
+  return rule.version > 0 ? `v${rule.version}` : 'v0 (defaults)';
 }
 
 function safeJsonParse(raw: string): unknown {
@@ -222,9 +239,10 @@ export async function upsertPlaybookRule(
   await d1
     .prepare(
       `INSERT INTO playbook_rules
-       (company_id, playbook, enabled, config_json, subject_template, body_template, updated_by, updated_at)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+       (company_id, playbook, enabled, config_json, subject_template, body_template, updated_by, updated_at, version)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1)
        ON CONFLICT(company_id, playbook) DO UPDATE SET
+         version = playbook_rules.version + 1,
          enabled = excluded.enabled,
          config_json = excluded.config_json,
          subject_template = excluded.subject_template,
@@ -252,6 +270,7 @@ export async function upsertPlaybookRule(
       subject_template: subjectTemplate,
       body_template: bodyTemplate,
       updated_at: now,
+      version: existing.version + 1,
     };
   }
   return {
@@ -261,6 +280,7 @@ export async function upsertPlaybookRule(
     subject_template: subjectTemplate,
     body_template: bodyTemplate,
     updated_at: now,
+    version: existing.version + 1,
   };
 }
 
@@ -282,6 +302,30 @@ export async function compileNativePlaybooks(
   const dryRun = Boolean(options.dryRun);
   const db = drizzle(d1);
   const now = new Date().toISOString();
+
+  // SPEC 03 circuit breaker: every compile path (CSV import, manual compile, invoice create,
+  // accounting sync, cron) passes through here, so the freeze is enforced in one place.
+  // Dry runs still compute a preview so operators can see what would happen once unfrozen.
+  const freeze = await getNativeDqFreezeState(d1, companyId);
+  const freezeFields = {
+    frozen: freeze.frozen,
+    frozen_reason: freeze.reason,
+    failed_gates: freeze.failed_gates,
+    dq_run_id: freeze.run_id,
+  };
+  if (freeze.frozen && !dryRun) {
+    return {
+      dry_run: false,
+      overdue_actions_upserted: 0,
+      overdue_actions_updated: 0,
+      dormant_actions_upserted: 0,
+      dormant_actions_updated: 0,
+      skipped_disputed: 0,
+      skipped_duplicate_subject: 0,
+      resolved_actions: 0,
+      ...freezeFields,
+    };
+  }
 
   const [rules, customers, contacts, allInvoices, orders, existingActions] = await Promise.all([
     getEffectivePlaybookRules(d1, companyId),
@@ -305,11 +349,26 @@ export async function compileNativePlaybooks(
   }
   const existingActionMap = new Map(existingActions.map((a) => [a.id, a]));
 
+  // Live dormant actions per customer, regardless of action id. After an identity merge a
+  // customer can hold a dormant action minted under the duplicate's id; never add a second one.
+  const liveDormantBySubject = new Map<string, typeof existingActions>();
+  for (const a of existingActions) {
+    if (
+      a.playbook === 'dormant_accounts' &&
+      (a.status === 'open' || a.status === 'scheduled' || a.status === 'approved')
+    ) {
+      const list = liveDormantBySubject.get(a.subjectId) ?? [];
+      list.push(a);
+      liveDormantBySubject.set(a.subjectId, list);
+    }
+  }
+
   let overdueUpserted = 0;
   let overdueUpdated = 0;
   let dormantUpserted = 0;
   let dormantUpdated = 0;
   let skippedDisputed = 0;
+  let skippedDuplicateSubject = 0;
   let resolvedActions = 0;
   const preview: NativeCompilePreviewItem[] = [];
 
@@ -503,7 +562,10 @@ export async function compileNativePlaybooks(
 
     // If customer placed a recent order within threshold, resolve any open/scheduled dormant action
     if (daysSilent < dormantRule.config.min_days_silent) {
-      if (existing && (existing.status === 'open' || existing.status === 'scheduled')) {
+      const toResolve = (liveDormantBySubject.get(customerId) ?? []).filter(
+        (a) => a.status === 'open' || a.status === 'scheduled',
+      );
+      for (const act of toResolve) {
         if (dryRun) {
           resolvedActions++;
         } else {
@@ -512,7 +574,7 @@ export async function compileNativePlaybooks(
               `UPDATE actions SET status = 'resolved', updated_at = ?1
                WHERE company_id = ?2 AND id = ?3 AND status IN ('open', 'scheduled')`,
             )
-            .bind(now, companyId, actionId)
+            .bind(now, companyId, act.id)
             .run();
           if (Number(res.meta?.changes ?? 0) === 1) {
             resolvedActions++;
@@ -564,6 +626,11 @@ export async function compileNativePlaybooks(
       body: renderTemplate(dormantRule.body_template, templateVars),
     };
     const draftJson = JSON.stringify(draftObj);
+
+    if (!existing && (liveDormantBySubject.get(customerId) ?? []).length > 0) {
+      skippedDuplicateSubject++;
+      continue;
+    }
 
     if (!existing) {
       if (dryRun) {
@@ -649,7 +716,9 @@ export async function compileNativePlaybooks(
     dormant_actions_upserted: dormantUpserted,
     dormant_actions_updated: dormantUpdated,
     skipped_disputed: skippedDisputed,
+    skipped_duplicate_subject: skippedDuplicateSubject,
     resolved_actions: resolvedActions,
+    ...freezeFields,
     ...(dryRun ? { preview } : {}),
   };
 }
@@ -854,6 +923,7 @@ export async function compileAllCompaniesNativePlaybooks(
   dormant_actions_upserted: number;
   dormant_actions_updated: number;
   resolved_actions: number;
+  companies_frozen: string[];
 }> {
   const db = drizzle(d1);
   const allCompanies = await db.select({ id: companies.id }).from(companies);
@@ -863,9 +933,11 @@ export async function compileAllCompaniesNativePlaybooks(
   let dormantUpserted = 0;
   let dormantUpdated = 0;
   let resolvedActions = 0;
+  const companiesFrozen: string[] = [];
 
   for (const comp of allCompanies) {
     const res = await compileNativePlaybooks(d1, comp.id, asOfDate);
+    if (res.frozen) companiesFrozen.push(comp.id);
     overdueUpserted += res.overdue_actions_upserted;
     overdueUpdated += res.overdue_actions_updated;
     dormantUpserted += res.dormant_actions_upserted;
@@ -880,5 +952,6 @@ export async function compileAllCompaniesNativePlaybooks(
     dormant_actions_upserted: dormantUpserted,
     dormant_actions_updated: dormantUpdated,
     resolved_actions: resolvedActions,
+    companies_frozen: companiesFrozen,
   };
 }

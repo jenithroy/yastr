@@ -473,6 +473,7 @@ export const playbookRules = sqliteTable(
     bodyTemplate: text('body_template').notNull(),
     updatedBy: text('updated_by').references(() => users.id),
     updatedAt: text('updated_at').notNull(),
+    version: integer('version').notNull().default(1),
   },
   (table) => [
     primaryKey({

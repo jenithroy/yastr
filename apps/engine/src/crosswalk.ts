@@ -1,10 +1,26 @@
-import { createHash } from 'node:crypto';
+import { buildCustomerMatchKey, mintGoldenCustomerId } from '@yastr/ontology';
 import type { CrosswalkEntry, CrosswalkRedirect } from './types.js';
 
 export interface StagedAccountForResolution {
   source_system: string;
   source_id: string;
   match_key: string;
+}
+
+export interface StagedAccountRow {
+  source_system: string;
+  source_id: string;
+  customer_name: string | null;
+  postcode: string | null;
+}
+
+/** Applies the shared @yastr/ontology match-key rule so engine and API keys are identical. */
+export function toResolutionInputs(rows: StagedAccountRow[]): StagedAccountForResolution[] {
+  return rows.map((r) => ({
+    source_system: r.source_system,
+    source_id: r.source_id,
+    match_key: buildCustomerMatchKey(r.customer_name ?? '', r.postcode ?? ''),
+  }));
 }
 
 export interface ResolutionResult {
@@ -29,15 +45,6 @@ function followRedirects(goldenId: string, redirectMap: Map<string, string>): st
   return current;
 }
 
-function mintGoldenId(companyId: string, entityType: string, matchKey: string): string {
-  const hash = createHash('sha256')
-    .update(`${companyId}|${entityType}|${matchKey}`)
-    .digest('hex')
-    .slice(0, 16);
-  const prefix = entityType === 'customer' ? 'cust' : entityType.slice(0, 4);
-  return `${prefix}_${hash}`;
-}
-
 /**
  * Deterministic identity crosswalk resolution.
  * Guarantees:
@@ -45,14 +52,14 @@ function mintGoldenId(companyId: string, entityType: string, matchKey: string): 
  * 2. Multiple source systems matching the same deterministic match_key collapse into the same golden_id.
  * 3. Explicit merge events in identity_redirects redirect old golden_ids transparently.
  */
-export function resolveCustomerCrosswalk(
+export async function resolveCustomerCrosswalk(
   companyId: string,
   runId: string,
   stagedAccounts: StagedAccountForResolution[],
   existingCrosswalk: CrosswalkEntry[],
   redirects: CrosswalkRedirect[],
   nowIso = new Date().toISOString(),
-): ResolutionResult {
+): Promise<ResolutionResult> {
   const redirectMap = new Map<string, string>();
   for (const r of redirects) {
     redirectMap.set(r.from_golden_id, r.to_golden_id);
@@ -87,7 +94,15 @@ export function resolveCustomerCrosswalk(
     if (!goldenId) {
       // Deterministic match against existing golden record with same normalized match_key
       const matched = byMatchKey.get(row.match_key);
-      goldenId = matched ?? mintGoldenId(companyId, 'customer', row.match_key);
+      goldenId =
+        matched ??
+        followRedirects(
+          await mintGoldenCustomerId(companyId, row.match_key, {
+            sourceSystem: row.source_system,
+            sourceId: row.source_id,
+          }),
+          redirectMap,
+        );
 
       bySource.set(srcKey, goldenId);
       if (!byMatchKey.has(row.match_key)) {

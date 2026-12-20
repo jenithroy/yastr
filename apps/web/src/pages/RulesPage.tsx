@@ -4,6 +4,7 @@ import type { PlaybookName, Role } from '@yastr/ontology';
 import {
   api,
   ApiError,
+  describeFrozenCompile,
   type CompilePreviewItem,
   type CrmRulesPayload,
 } from '../lib/api';
@@ -93,7 +94,7 @@ export function RulesPage({ role }: { role: Role }) {
       const res = await api.compileNativePlaybooks({ dry_run: true });
       setPreviewItems(res.data.preview ?? []);
       setBanner(
-        `Dry-run preview: ${res.data.overdue_actions_upserted} new overdue, ${res.data.overdue_actions_updated} updated overdue, ${res.data.dormant_actions_upserted} new dormant, ${res.data.resolved_actions} to resolve (no database changes made).`,
+        `Dry-run preview: ${res.data.overdue_actions_upserted} new overdue, ${res.data.overdue_actions_updated} updated overdue, ${res.data.dormant_actions_upserted} new dormant, ${res.data.resolved_actions} to resolve (no database changes made).${res.data.frozen ? ' Note: generation is currently frozen by DQ gates, so a real compile would write nothing.' : ''}`,
       );
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to preview playbooks');
@@ -110,6 +111,11 @@ export function RulesPage({ role }: { role: Role }) {
       const res = await api.compileNativePlaybooks();
       setPreviewItems(null);
       await loadRules();
+      const frozenMsg = describeFrozenCompile(res.data);
+      if (frozenMsg) {
+        setError(frozenMsg);
+        return;
+      }
       setBanner(
         `Compiled native playbooks: ${res.data.overdue_actions_upserted} overdue added (${res.data.overdue_actions_updated} refreshed), ${res.data.dormant_actions_upserted} dormant added, ${res.data.resolved_actions} resolved (${res.data.skipped_disputed} paused for dispute).`,
       );

@@ -12,7 +12,7 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import type { Role } from '@yastr/ontology';
-import { api, ApiError, type BrainPulsePayload } from '../lib/api';
+import { api, ApiError, describeFrozenCompile, type BrainPulsePayload } from '../lib/api';
 import { formatDateTime, formatMoney } from '../lib/utils';
 import { Badge, Button, Card } from '../components/ui';
 
@@ -59,6 +59,11 @@ export function BrainDashboardPage({
     try {
       const res = await api.compileNativePlaybooks();
       await loadPulse();
+      const frozenMsg = describeFrozenCompile(res.data);
+      if (frozenMsg) {
+        setError(frozenMsg);
+        return;
+      }
       setBanner(
         `Compiler run complete: ${res.data.overdue_actions_upserted} overdue added (${res.data.overdue_actions_updated} refreshed), ${res.data.dormant_actions_upserted} dormant added, ${res.data.resolved_actions} resolved.`,
       );
@@ -159,7 +164,9 @@ export function BrainDashboardPage({
                           ? 'bg-emerald-500'
                           : st.status === 'error'
                             ? 'bg-rose-500'
-                            : 'bg-slate-300'
+                            : st.status === 'warn'
+                              ? 'bg-amber-500'
+                              : 'bg-slate-300'
                       }`}
                     />
                   </div>

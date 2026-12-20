@@ -29,11 +29,14 @@ import { writeAuditEvent } from '../middleware/audit.js';
 import { requireAuth } from '../middleware/auth.js';
 import { getPrincipal, sendGovernedJson } from '../middleware/policy.js';
 import { engineGetObjectProfile, engineListObjects } from '../services/engine-client.js';
+import { runGatedNativeCompile, summarizeDqGates } from '../services/gated-compile.js';
 import {
   compileNativePlaybooks,
   DormantRuleConfigSchema,
   formatGbp,
+  formatRuleVersion,
   getEffectivePlaybookRules,
+  nativeOverdueActionId,
   OverdueRuleConfigSchema,
   resolveNativeOrderOutcome,
   resolveNativePaymentOutcome,
@@ -805,6 +808,15 @@ crmRoutes.post('/crm/accounts/:id/invoices', requireAuth, async (c) => {
   }
 
   const db = drizzle(c.env.DB);
+  const [invoiceCustomer] = await db
+    .select({ id: crmCustomers.id })
+    .from(crmCustomers)
+    .where(and(eq(crmCustomers.companyId, principal.company_id), eq(crmCustomers.id, customerId)))
+    .limit(1);
+  if (!invoiceCustomer) {
+    return c.json({ error: 'Customer not found' }, 404);
+  }
+
   const now = new Date().toISOString();
   const id = randomId('inv');
   const invoiceNumber = parsed.data.invoice_number ?? `INV-${Date.now().toString().slice(-6)}`;
@@ -825,65 +837,21 @@ crmRoutes.post('/crm/accounts/:id/invoices', requireAuth, async (c) => {
     updatedAt: now,
   });
 
-  // If the native invoice is already overdue and the customer isn't dispute-paused,
-  // compile a deterministic overdue_invoices action into the Action Inbox immediately.
+  // Compile through the governed native compiler so the invoice honours playbook rules
+  // (enabled flag, thresholds, templates), dispute pauses, and the SPEC 03 DQ freeze.
   let generatedActionId: string | null = null;
+  let compileFrozen = false;
   if (parsed.data.due_date < todayIso()) {
-    const [cust] = await db
-      .select()
-      .from(crmCustomers)
-      .where(and(eq(crmCustomers.companyId, principal.company_id), eq(crmCustomers.id, customerId)))
+    const compile = await compileNativePlaybooks(c.env.DB, principal.company_id, todayIso());
+    compileFrozen = compile.frozen;
+    const actionId = await nativeOverdueActionId(principal.company_id, id);
+    const [act] = await db
+      .select({ id: actions.id, status: actions.status })
+      .from(actions)
+      .where(and(eq(actions.companyId, principal.company_id), eq(actions.id, actionId)))
       .limit(1);
-
-    if (!cust?.disputePaused) {
-      const [primaryContact] = await db
-        .select()
-        .from(crmContacts)
-        .where(and(eq(crmContacts.companyId, principal.company_id), eq(crmContacts.customerId, customerId)))
-        .orderBy(desc(crmContacts.isPrimary), desc(crmContacts.createdAt))
-        .limit(1);
-
-      const actionId = (await sha256Hex(`${principal.company_id}:native_overdue:${id}`)).slice(0, 32);
-      const customerName = cust?.name ?? customerId;
-      const gbpFormatted = `£${(amountPence / 100).toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-      const recipientEmail = primaryContact?.email ?? 'accounts@customer.example';
-      const contactName = primaryContact?.person ?? 'Accounts Payable';
-
-      await db
-        .insert(actions)
-        .values({
-          id: actionId,
-          companyId: principal.company_id,
-          playbook: 'overdue_invoices',
-          actionType: 'send_email',
-          subjectType: 'customer',
-          subjectId: customerId,
-          subjectName: customerName,
-          repCode: cust?.repCode ?? principal.rep_code ?? 'HOUSE',
-          title: `Chase overdue invoice ${invoiceNumber} (${gbpFormatted})`,
-          impactPence: amountPence,
-          urgency: amountPence >= 200_000 ? 'high' : 'medium',
-          status: 'open',
-          evidenceJson: JSON.stringify([
-            { label: 'Invoice', value: invoiceNumber },
-            { label: 'Due date', value: parsed.data.due_date },
-            { label: 'Open balance', value: penceToGbp(amountPence) },
-            { label: 'Source', value: 'yastr native ledger' },
-          ]),
-          draftJson: JSON.stringify({
-            to: recipientEmail,
-            contact_name: contactName,
-            subject: `Overdue invoice ${invoiceNumber} — ${gbpFormatted}`,
-            body: `Hi ${contactName},\n\nQuick reminder that invoice ${invoiceNumber} for ${gbpFormatted} was due on ${parsed.data.due_date}.\n\nPlease let us know when payment is scheduled or if there are any queries.\n\nBest regards,\nAccounts Team`,
-          }),
-          scheduledFor: null,
-          runId: 'native_ledger',
-          createdAt: now,
-          updatedAt: now,
-        })
-        .onConflictDoNothing();
-
-      generatedActionId = actionId;
+    if (act && (act.status === 'open' || act.status === 'scheduled')) {
+      generatedActionId = act.id;
     }
   }
 
@@ -894,7 +862,12 @@ crmRoutes.post('/crm/accounts/:id/invoices', requireAuth, async (c) => {
     eventType: 'crm_create_invoice',
     resourceType: 'invoice',
     resourceId: id,
-    metadata: { customer_id: customerId, amount_pence: amountPence, generated_action_id: generatedActionId },
+    metadata: {
+      customer_id: customerId,
+      amount_pence: amountPence,
+      generated_action_id: generatedActionId,
+      dq_frozen: compileFrozen,
+    },
   });
 
   return sendGovernedJson(
@@ -1200,7 +1173,7 @@ crmRoutes.get('/crm/rules', requireAuth, async (c) => {
       {
         id: 'overdue_invoices',
         name: 'Overdue Invoice Recovery',
-        version: 'v1.5',
+        version: formatRuleVersion(overdueRule),
         enabled: overdueRule.enabled,
         trigger: `open_balance >= ${formatGbp(overdueRule.config.min_balance_pence)} AND days_overdue >= ${overdueRule.config.min_days_overdue} AND NOT dispute_paused`,
         approvers: ['owner', 'credit_control'],
@@ -1213,7 +1186,7 @@ crmRoutes.get('/crm/rules', requireAuth, async (c) => {
       {
         id: 'dormant_accounts',
         name: 'Dormant Account Reactivation',
-        version: 'v1.5',
+        version: formatRuleVersion(dormantRule),
         enabled: dormantRule.enabled,
         trigger: `days_since_last_order >= ${dormantRule.config.min_days_silent} AND avg_order >= ${formatGbp(dormantRule.config.min_avg_order_pence)} AND NOT dispute_paused`,
         approvers: ['owner', 'sales_rep'],
@@ -1587,10 +1560,11 @@ crmRoutes.post('/crm/imports/invoices', requireAuth, async (c) => {
     }
   }
 
-  const compileSummary = await compileNativePlaybooks(
+  const { dq: importDq, compile: compileSummary } = await runGatedNativeCompile(
     c.env.DB,
     principal.company_id,
     parsed.data.as_of_date ?? todayIso(),
+    { sourceLabel: 'csv_import_invoices' },
   );
 
   await writeAuditEvent(c.env.DB, {
@@ -1606,6 +1580,8 @@ crmRoutes.post('/crm/imports/invoices', requireAuth, async (c) => {
       invoices_updated: invoicesUpdated,
       outcomes_recovered: outcomesRecovered,
       actions_compiled: compileSummary.overdue_actions_upserted,
+      dq_run_id: importDq.run_id,
+      dq_failed_gates: importDq.failed_gates,
     },
   });
 
@@ -1619,6 +1595,7 @@ crmRoutes.post('/crm/imports/invoices', requireAuth, async (c) => {
       skipped_missing_customer: skippedMissingCustomer,
       outcomes_recovered: outcomesRecovered,
       compile: compileSummary,
+      dq_gates: summarizeDqGates(importDq),
     },
     201,
   );
@@ -1643,12 +1620,15 @@ crmRoutes.post('/crm/compile', requireAuth, async (c) => {
   const dryRunQuery = c.req.query('dry_run');
   const dryRun = parsed.data.dry_run ?? (dryRunQuery === 'true' || dryRunQuery === '1');
 
-  const summary = await compileNativePlaybooks(
-    c.env.DB,
-    principal.company_id,
-    parsed.data.as_of_date ?? todayIso(),
-    { dryRun },
-  );
+  const asOfDate = parsed.data.as_of_date ?? todayIso();
+  if (dryRun) {
+    // Read-only preview: no DQ run is recorded; `frozen` reports the current breaker state.
+    const preview = await compileNativePlaybooks(c.env.DB, principal.company_id, asOfDate, { dryRun });
+    return sendGovernedJson(c, preview);
+  }
 
-  return sendGovernedJson(c, summary);
+  const { dq, compile } = await runGatedNativeCompile(c.env.DB, principal.company_id, asOfDate, {
+    sourceLabel: 'manual_compile',
+  });
+  return sendGovernedJson(c, { ...compile, dq_gates: summarizeDqGates(dq) });
 });

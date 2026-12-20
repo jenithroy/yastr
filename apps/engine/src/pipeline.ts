@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolveCustomerCrosswalk, type StagedAccountForResolution } from './crosswalk.js';
+import { resolveCustomerCrosswalk, toResolutionInputs, type StagedAccountRow } from './crosswalk.js';
 import {
   assertSafeIdentifier,
   getZonePath,
@@ -95,12 +95,16 @@ export async function runPipeline(
     }
 
     // 3. Resolve deterministic identity crosswalk against immutable D1 crosswalk
-    const stagedAccounts = await queryAll<StagedAccountForResolution>(
-      conn,
-      'SELECT source_system, source_id, match_key FROM stg_accounts',
+    // match_key is computed with the shared @yastr/ontology rule (not SQL) so the engine and the
+    // Worker API (accounting sync, CSV) converge on the same golden_id for the same customer.
+    const stagedAccounts = toResolutionInputs(
+      await queryAll<StagedAccountRow>(
+        conn,
+        'SELECT source_system, source_id, customer_name, postcode FROM stg_accounts',
+      ),
     );
 
-    const resolution = resolveCustomerCrosswalk(
+    const resolution = await resolveCustomerCrosswalk(
       companyId,
       runId,
       stagedAccounts,
