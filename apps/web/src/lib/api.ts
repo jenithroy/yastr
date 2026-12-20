@@ -436,6 +436,57 @@ export interface AccountingIntegrationsPayload {
   }>;
 }
 
+export interface CrosswalkPayload {
+  mappings: Array<{
+    source_system: string;
+    entity_type: string;
+    source_id: string;
+    golden_id: string;
+    match_key: string;
+    first_seen_run_id: string;
+    created_at: string;
+  }>;
+  redirects: Array<{
+    id: string;
+    from_golden_id: string;
+    to_golden_id: string;
+    reason: string;
+    merged_by: string;
+    created_at: string;
+  }>;
+  duplicate_candidates: Array<{
+    match_key: string;
+    customers: Array<{ id: string; name: string; postcode: string; source_system: string }>;
+  }>;
+  dq_status: {
+    latest_run_id: string | null;
+    status: string;
+    error_message: string | null;
+    checked_at: string | null;
+    checks: Array<{
+      check_name: string;
+      passed: boolean;
+      actual_value: string;
+      threshold: string;
+      checked_at: string;
+    }>;
+  };
+}
+
+export interface DqCheckResultPayload {
+  run_id: string;
+  passed: boolean;
+  status: 'succeeded' | 'failed_checks';
+  failed_gates: string[];
+  checks: Array<{
+    check_name: string;
+    passed: boolean;
+    actual_value: string;
+    threshold: string;
+    details: Record<string, unknown>;
+  }>;
+}
+
 export interface BrainPulsePayload {
   compiler_pipeline: {
     status: 'healthy' | 'degraded';
@@ -996,5 +1047,25 @@ export const api = {
   },
   getBrainPulse() {
     return apiFetch<BrainPulsePayload>('/brain/pulse');
+  },
+  getCrosswalk() {
+    return apiFetch<CrosswalkPayload>('/ontology/crosswalk');
+  },
+  runDqCheck() {
+    return apiFetch<DqCheckResultPayload>('/ontology/dq-check', {
+      method: 'POST',
+    });
+  },
+  mergeEntities(payload: { from_golden_id: string; to_golden_id: string; reason: string }) {
+    return apiFetch<{
+      redirect_id: string;
+      from_golden_id: string;
+      to_golden_id: string;
+      reason: string;
+      relinked: Record<string, number>;
+    }>('/ontology/merge', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
   },
 };

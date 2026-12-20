@@ -9,6 +9,11 @@ import type { Env } from '../env.js';
 import { randomId, sha256Hex } from '../lib/crypto.js';
 import { decryptSecret, encryptSecret } from '../lib/secrets.js';
 import {
+  resolveGoldenCustomerId,
+  runNativeDqGates,
+  type DqGateResult,
+} from './dq-gates.js';
+import {
   compileNativePlaybooks,
   type NativeCompileSummary,
   resolveNativePaymentOutcome,
@@ -55,6 +60,7 @@ export interface AccountingSyncResult {
   invoices_synced: number;
   payments_synced: number;
   outcomes_recovered: number;
+  dq_gates?: DqGateResult;
   compile?: NativeCompileSummary;
   error_message?: string;
 }
@@ -785,9 +791,17 @@ export async function syncAccountingConnection(
     const customerIdMap = new Map<string, string>();
     const invoiceIdMap = new Map<string, { id: string; customerId: string; invoiceNumber: string }>();
 
-    // 1. Upsert customers + primary contact (preserving user-managed rep_code & dispute_paused)
+    // 1. Resolve golden_id via identity_crosswalk & upsert customers + primary contact
     for (const c of pulled.customers) {
-      const internalCustId = `ext_${(await sha256Hex(`${companyId}:${provider}:cust:${c.external_id}`)).slice(0, 24)}`;
+      const { goldenId: internalCustId } = await resolveGoldenCustomerId(env.DB, {
+        companyId,
+        sourceSystem: provider,
+        sourceId: c.external_id,
+        name: c.name,
+        postcode: c.postcode,
+        runId,
+        nowIso,
+      });
       customerIdMap.set(c.external_id, internalCustId);
 
       await env.DB.prepare(
@@ -839,7 +853,16 @@ export async function syncAccountingConnection(
     for (const inv of pulled.invoices) {
       let internalCustId = customerIdMap.get(inv.customer_external_id);
       if (!internalCustId) {
-        internalCustId = `ext_${(await sha256Hex(`${companyId}:${provider}:cust:${inv.customer_external_id}`)).slice(0, 24)}`;
+        const resolved = await resolveGoldenCustomerId(env.DB, {
+          companyId,
+          sourceSystem: provider,
+          sourceId: inv.customer_external_id,
+          name: inv.customer_name,
+          postcode: '',
+          runId,
+          nowIso,
+        });
+        internalCustId = resolved.goldenId;
         customerIdMap.set(inv.customer_external_id, internalCustId);
         await env.DB.prepare(
           `INSERT OR IGNORE INTO crm_customers
@@ -937,8 +960,17 @@ export async function syncAccountingConnection(
       }
     }
 
-    // 4. Re-compile native playbooks so overdue invoices surface in Action Inbox immediately
-    const compile = await compileNativePlaybooks(env.DB, companyId, asOfDate);
+    // 4. Evaluate Data-Quality Circuit Breakers BEFORE compiling playbooks (SPEC 03)
+    const dqGates = await runNativeDqGates(env.DB, {
+      companyId,
+      runId: `dq_${runId}`,
+      sourceLabel: `accounting_${provider}`,
+    });
+
+    // Freeze action generation if any critical DQ gate tripped
+    const compile = dqGates.passed
+      ? await compileNativePlaybooks(env.DB, companyId, asOfDate)
+      : undefined;
 
     const finishedAt = new Date().toISOString();
     await db
@@ -949,6 +981,9 @@ export async function syncAccountingConnection(
         invoicesSynced: pulled.invoices.length,
         paymentsSynced: paymentsInserted,
         outcomesRecovered,
+        errorMessage: dqGates.passed
+          ? null
+          : `DQ circuit breaker tripped: ${dqGates.failed_gates.join(', ')} (actions frozen)`,
         finishedAt,
       })
       .where(eq(accountingSyncRuns.id, runId));
@@ -959,7 +994,9 @@ export async function syncAccountingConnection(
         status: 'connected',
         lastSyncAt: finishedAt,
         lastSyncCursor: startedAt,
-        lastError: null,
+        lastError: dqGates.passed
+          ? null
+          : `DQ circuit breaker tripped: ${dqGates.failed_gates.join(', ')}`,
         updatedAt: finishedAt,
       })
       .where(
@@ -977,6 +1014,7 @@ export async function syncAccountingConnection(
       invoices_synced: pulled.invoices.length,
       payments_synced: paymentsInserted,
       outcomes_recovered: outcomesRecovered,
+      dq_gates: dqGates,
       compile,
     };
   } catch (err) {

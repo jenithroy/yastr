@@ -8,6 +8,7 @@ import {
   type CrmRulesPayload,
 } from '../lib/api';
 import { formatDateTime, formatMoney } from '../lib/utils';
+import { CrosswalkPanel } from '../components/CrosswalkPanel';
 import { CsvImporter } from '../components/CsvImporter';
 import { Badge, Button, Card, Input, Textarea } from '../components/ui';
 
@@ -123,6 +124,9 @@ export function RulesPage({ role }: { role: Role }) {
     <div className="space-y-6">
       {/* CSV Importer */}
       <CsvImporter onImported={() => void loadRules()} />
+
+      {/* Identity Crosswalk & DQ Circuit Breakers (SPEC 03) */}
+      <CrosswalkPanel canManage={canEdit} />
 
       {/* Compiled Playbook Rules */}
       <div className="space-y-4">
