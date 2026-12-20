@@ -21,6 +21,7 @@ import {
 } from '../lib/api';
 import { formatDateTime, formatMoney } from '../lib/utils';
 import { Badge, Button, Card, Input } from '../components/ui';
+import { AccountHistoryPanel } from '../components/AccountHistoryPanel';
 
 interface AccountsPageProps {
   initialAccountId: string | null;
@@ -387,6 +388,8 @@ export function AccountsPage({ initialAccountId, onSelectAccountId }: AccountsPa
                 </div>
               </div>
             </Card>
+
+            <AccountHistoryPanel customerId={detail.account.id} refreshKey={detail} />
 
             {/* 2-Column Grid: Invoices/Orders + Contacts/Tasks/Notes */}
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">

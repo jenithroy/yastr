@@ -3,8 +3,11 @@ import { drizzle } from 'drizzle-orm/d1';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import {
+  addDaysIso,
+  assessPaymentDrift,
   canAccessOps,
   canReadObjectType,
+  computeCustomerMetrics,
   getRowFilter,
   IsoDateSchema,
   penceToGbp,
@@ -28,6 +31,10 @@ import { randomId, sha256Hex } from '../lib/crypto.js';
 import { writeAuditEvent } from '../middleware/audit.js';
 import { requireAuth } from '../middleware/auth.js';
 import { getPrincipal, sendGovernedJson } from '../middleware/policy.js';
+import {
+  loadCustomerLedgers,
+  pointDaysBefore,
+} from '../services/customer-history.js';
 import { engineGetObjectProfile, engineListObjects } from '../services/engine-client.js';
 import { runGatedNativeCompile, summarizeDqGates } from '../services/gated-compile.js';
 import {
@@ -578,6 +585,129 @@ crmRoutes.get('/crm/accounts/:id', requireAuth, async (c) => {
       impact: penceToGbp(a.impactPence),
       updated_at: a.updatedAt,
     })),
+  });
+});
+
+interface HistoryRow {
+  snapshot_date: string;
+  source: 'daily' | 'backfill';
+  revenue_12m_pence: number;
+  credit_used_pence: number;
+  overdue_balance_pence: number;
+  days_late_avg: number | null;
+  days_late_recent: number | null;
+  days_late_baseline: number | null;
+  order_gap_median: number | null;
+  days_since_last_order: number | null;
+  payment_drift: number;
+}
+
+/**
+ * GET /api/v1/crm/accounts/:id/history?days=182
+ * Point-in-time metrics for one customer (Phase B3): stored daily/weekly snapshots plus a live point
+ * for today computed from the ledger, the 30-day change, and the payment drift assessment.
+ * credit_used is stripped for roles that may not see credit (sales_rep, admin).
+ */
+crmRoutes.get('/crm/accounts/:id/history', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  if (!canReadObjectType(principal.role, 'customer')) {
+    return c.json({ error: `Forbidden: role ${principal.role} cannot access account history` }, 403);
+  }
+  const customerId = c.req.param('id');
+  const rowFilter = getRowFilter(principal);
+  const days = Math.min(400, Math.max(7, Number(c.req.query('days')) || 182));
+  const todayIso = new Date().toISOString().slice(0, 10);
+
+  const ledger = (await loadCustomerLedgers(c.env.DB, rowFilter.company_id, customerId)).get(customerId);
+  if (ledger && rowFilter.rep_code && ledger.rep_code !== rowFilter.rep_code) {
+    return c.json({ error: 'Account not found' }, 404);
+  }
+  if (!ledger) {
+    return sendGovernedJson(c, {
+      customer_id: customerId,
+      available: false,
+      reason: 'History is computed from the native ledger; this account has no native ledger rows yet.',
+      points: [],
+      current: null,
+      change_30d: null,
+      payment_drift: null,
+    });
+  }
+
+  const rows =
+    (
+      await c.env.DB.prepare(
+        `SELECT snapshot_date, source, revenue_12m_pence, credit_used_pence, overdue_balance_pence, days_late_avg,
+                days_late_recent, days_late_baseline, order_gap_median, days_since_last_order, payment_drift
+         FROM customer_metric_snapshots
+         WHERE company_id = ?1 AND customer_id = ?2 AND snapshot_date >= ?3 AND snapshot_date < ?4
+         ORDER BY snapshot_date`,
+      )
+        .bind(rowFilter.company_id, customerId, addDaysIso(todayIso, -days), todayIso)
+        .all<HistoryRow>()
+    ).results ?? [];
+
+  const live = computeCustomerMetrics(ledger, todayIso, { mode: 'current' });
+  const drift = assessPaymentDrift(live);
+  const points = [
+    ...rows.map((r) => ({
+      date: r.snapshot_date,
+      source: r.source as 'daily' | 'backfill' | 'live',
+      revenue_12m: penceToGbp(r.revenue_12m_pence),
+      credit_used: penceToGbp(r.credit_used_pence),
+      overdue_balance: penceToGbp(r.overdue_balance_pence),
+      days_late_avg: r.days_late_avg,
+      days_late_recent: r.days_late_recent,
+      days_late_baseline: r.days_late_baseline,
+      order_gap_median: r.order_gap_median,
+      days_since_last_order: r.days_since_last_order,
+      payment_drift: Boolean(r.payment_drift),
+    })),
+    {
+      date: todayIso,
+      source: 'live' as const,
+      revenue_12m: penceToGbp(live.revenue_12m_pence),
+      credit_used: penceToGbp(live.credit_used_pence),
+      overdue_balance: penceToGbp(live.overdue_balance_pence),
+      days_late_avg: live.days_late_avg,
+      days_late_recent: live.days_late_recent,
+      days_late_baseline: live.days_late_baseline,
+      order_gap_median: live.order_gap_median,
+      days_since_last_order: live.days_since_last_order,
+      payment_drift: drift.drifting,
+    },
+  ];
+  const prev = pointDaysBefore(points, 30);
+
+  return sendGovernedJson(c, {
+    customer_id: customerId,
+    available: true,
+    points,
+    current: {
+      revenue_12m: penceToGbp(live.revenue_12m_pence),
+      credit_used: penceToGbp(live.credit_used_pence),
+      overdue_balance: penceToGbp(live.overdue_balance_pence),
+      open_invoices: live.open_invoices,
+      overdue_invoices: live.overdue_invoices,
+      days_late_avg: live.days_late_avg,
+      days_late_recent: live.days_late_recent,
+      recent_sample: live.recent_sample,
+      days_late_baseline: live.days_late_baseline,
+      baseline_sample: live.baseline_sample,
+      order_gap_median: live.order_gap_median,
+      days_since_last_order: live.days_since_last_order,
+      purchase_source: live.purchase_source,
+    },
+    change_30d: prev
+      ? {
+          compared_to: prev.date,
+          revenue_12m: prev.revenue_12m,
+          credit_used: prev.credit_used,
+          overdue_balance: prev.overdue_balance,
+          days_late_avg: prev.days_late_avg,
+        }
+      : null,
+    payment_drift: drift,
   });
 });
 

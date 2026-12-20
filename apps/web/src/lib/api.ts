@@ -66,6 +66,106 @@ export interface ActionProvenance {
   summary: string;
 }
 
+export interface PaymentDriftAssessment {
+  drifting: boolean;
+  days_late_baseline: number | null;
+  days_late_recent: number | null;
+  increase_days: number | null;
+  reason: string;
+}
+
+export interface CustomerHistoryPoint {
+  date: string;
+  source: 'daily' | 'backfill' | 'live';
+  revenue_12m: Money;
+  /** Stripped for roles that may not see credit. */
+  credit_used?: Money;
+  overdue_balance: Money;
+  days_late_avg: number | null;
+  days_late_recent: number | null;
+  days_late_baseline: number | null;
+  order_gap_median: number | null;
+  days_since_last_order: number | null;
+  payment_drift: boolean;
+}
+
+export interface CustomerHistoryPayload {
+  customer_id: string;
+  available: boolean;
+  reason?: string;
+  points: CustomerHistoryPoint[];
+  current: {
+    revenue_12m: Money;
+    credit_used?: Money;
+    overdue_balance: Money;
+    open_invoices: number;
+    overdue_invoices: number;
+    days_late_avg: number | null;
+    days_late_recent: number | null;
+    recent_sample: number;
+    days_late_baseline: number | null;
+    baseline_sample: number;
+    order_gap_median: number | null;
+    days_since_last_order: number | null;
+    purchase_source: 'orders' | 'invoices' | 'none';
+  } | null;
+  change_30d: {
+    compared_to: string;
+    revenue_12m: Money;
+    credit_used?: Money;
+    overdue_balance: Money;
+    days_late_avg: number | null;
+  } | null;
+  payment_drift: PaymentDriftAssessment | null;
+}
+
+export interface CompanyTrendsPayload {
+  latest_date: string | null;
+  compared_to: string | null;
+  points: Array<{
+    date: string;
+    customers: number;
+    revenue_12m: Money;
+    credit_used?: Money;
+    overdue_balance: Money;
+    days_late_avg: number | null;
+    drifting: number;
+  }>;
+  change_30d: {
+    revenue_12m: { current: Money; previous: Money | null };
+    credit_used?: { current: Money; previous: Money | null };
+    overdue_balance: { current: Money; previous: Money | null };
+    days_late_avg: { current: number | null; previous: number | null };
+  } | null;
+}
+
+export interface PaymentDriftPayload {
+  total: number;
+  credit_used?: Money;
+  items: Array<{
+    customer_id: string;
+    customer_name: string;
+    rep_code: string;
+    snapshot_date: string;
+    days_late_baseline: number;
+    days_late_recent: number;
+    increase_days: number;
+    recent_sample: number;
+    baseline_sample: number;
+    credit_used?: Money;
+    overdue_balance: Money;
+  }>;
+}
+
+export interface HistoryRebuildSummary {
+  company_id: string;
+  customers: number;
+  daily_rows: number;
+  backfilled_customers: number;
+  backfill_rows: number;
+  drifting: number;
+}
+
 export interface DqThresholds {
   max_drop_pct: number;
   drop_min_prior_rows: number;
@@ -611,6 +711,8 @@ export interface BrainPulsePayload {
     open_impact: Money;
     verified_recovered: Money;
   }>;
+  trends: CompanyTrendsPayload | null;
+  payment_drift: PaymentDriftPayload | null;
   priority_decisions: Array<{
     id: string;
     playbook: PlaybookName;
@@ -818,6 +920,15 @@ export const api = {
     return apiFetch<CrmAccountSummary>('/crm/accounts', {
       method: 'POST',
       body: JSON.stringify(payload),
+    });
+  },
+  getCustomerHistory(id: string, days = 182) {
+    return apiFetch<CustomerHistoryPayload>(`/crm/accounts/${encodeURIComponent(id)}/history?days=${days}`);
+  },
+  rebuildCustomerHistory(backfillWeeks?: number) {
+    return apiFetch<HistoryRebuildSummary>('/brain/history/rebuild', {
+      method: 'POST',
+      body: JSON.stringify(backfillWeeks === undefined ? {} : { backfill_weeks: backfillWeeks }),
     });
   },
   getCrmAccountDetail(id: string) {

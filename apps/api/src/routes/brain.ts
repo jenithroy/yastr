@@ -1,9 +1,11 @@
 import { and, count, desc, eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/d1';
 import { Hono } from 'hono';
+import { z } from 'zod';
 import {
   canAccessOps,
   canApprovePlaybook,
+  canReadObjectType,
   findDuplicateCandidates,
   getRowFilter,
   penceToGbp,
@@ -23,8 +25,17 @@ import {
 } from '../db/schema.js';
 import type { AppContextEnv } from '../env.js';
 import { requireAuth } from '../middleware/auth.js';
+import { writeAuditEvent } from '../middleware/audit.js';
 import { getPrincipal, sendGovernedJson } from '../middleware/policy.js';
 import { MAX_SCHEDULED_RETRIES } from '../services/action-dispatcher.js';
+import {
+  DEFAULT_BACKFILL_WEEKS,
+  loadCompanyTrend,
+  loadDriftingCustomers,
+  pointDaysBefore,
+  writeCompanySnapshots,
+  type CompanyTrendPoint,
+} from '../services/customer-history.js';
 import { getNativeDqFreezeState } from '../services/dq-gates.js';
 import { buildProvenance, loadDqRuns } from '../services/provenance.js';
 import {
@@ -132,6 +143,15 @@ brainRoutes.get('/brain/pulse', requireAuth, async (c) => {
 
   const all = async <T>(sql: string, params: Array<string | number>): Promise<T[]> =>
     hasScope ? ((await d1.prepare(sql).bind(...params).all<T>()).results ?? []) : [];
+
+  // Phase B3 history: trends and payment drift, for roles that may read customers
+  const canSeeCustomers = canReadObjectType(principal.role, 'customer');
+  const historyPromise = canSeeCustomers
+    ? Promise.all([
+        loadCompanyTrend(d1, companyId, { repCode: rowFilter.rep_code, days: 182 }),
+        loadDriftingCustomers(d1, companyId, { repCode: rowFilter.rep_code, limit: 8 }),
+      ])
+    : Promise.resolve(null);
 
   const taskConditions = [eq(crmTasks.companyId, companyId), eq(crmTasks.status, 'open')];
   if (rowFilter.rep_code) {
@@ -420,6 +440,61 @@ brainRoutes.get('/brain/pulse', requireAuth, async (c) => {
     failedScheduledActions > 0 ||
     latestSyncFailed;
 
+  const history = await historyPromise;
+  const trendPoints: CompanyTrendPoint[] = history?.[0] ?? [];
+  const latestTrend = trendPoints[trendPoints.length - 1] ?? null;
+  const trend30 = pointDaysBefore(trendPoints, 30);
+  const delta = (cur: number, prev: number | undefined) => ({
+    current: penceToGbp(cur),
+    previous: prev === undefined ? null : penceToGbp(prev),
+  });
+  const trends = history
+    ? {
+        latest_date: latestTrend?.date ?? null,
+        compared_to: trend30?.date ?? null,
+        points: trendPoints.map((p) => ({
+          date: p.date,
+          customers: p.customers,
+          revenue_12m: penceToGbp(p.revenue_12m_pence),
+          credit_used: penceToGbp(p.credit_used_pence),
+          overdue_balance: penceToGbp(p.overdue_balance_pence),
+          days_late_avg: p.days_late_avg,
+          drifting: p.drifting,
+        })),
+        change_30d: latestTrend
+          ? {
+              revenue_12m: delta(latestTrend.revenue_12m_pence, trend30?.revenue_12m_pence),
+              credit_used: delta(latestTrend.credit_used_pence, trend30?.credit_used_pence),
+              overdue_balance: delta(latestTrend.overdue_balance_pence, trend30?.overdue_balance_pence),
+              days_late_avg: {
+                current: latestTrend.days_late_avg,
+                previous: trend30 ? trend30.days_late_avg : null,
+              },
+            }
+          : null,
+      }
+    : null;
+  const drift = history?.[1] ?? null;
+  const paymentDrift = drift
+    ? {
+        total: drift.total,
+        credit_used: penceToGbp(drift.credit_used_pence),
+        items: drift.items.map((d) => ({
+          customer_id: d.customer_id,
+          customer_name: d.customer_name,
+          rep_code: d.rep_code,
+          snapshot_date: d.snapshot_date,
+          days_late_baseline: d.days_late_baseline,
+          days_late_recent: d.days_late_recent,
+          increase_days: Math.round((d.days_late_recent - d.days_late_baseline) * 10) / 10,
+          recent_sample: d.recent_sample,
+          baseline_sample: d.baseline_sample,
+          credit_used: penceToGbp(d.credit_used_pence),
+          overdue_balance: penceToGbp(d.overdue_balance_pence),
+        })),
+      }
+    : null;
+
   const enabledRulesCount =
     (effectiveRules.overdue_invoices.enabled ? 1 : 0) +
     (effectiveRules.dormant_accounts.enabled ? 1 : 0);
@@ -510,7 +585,42 @@ brainRoutes.get('/brain/pulse', requireAuth, async (c) => {
       failed_scheduled_actions: failedScheduledActions,
     },
     loops,
+    trends,
+    payment_drift: paymentDrift,
     priority_decisions: priorityDecisions,
     operational_feed: feed.slice(0, 12),
   });
+});
+
+const RebuildHistorySchema = z
+  .object({ backfill_weeks: z.number().int().min(0).max(52).default(DEFAULT_BACKFILL_WEEKS) })
+  .strict();
+
+/**
+ * POST /api/v1/brain/history/rebuild
+ * Owner/admin: recompute today's customer snapshots and rebuild every customer's weekly backfill
+ * from the dated ledger (e.g. after a historical import). Daily rows are never overwritten by backfill.
+ */
+brainRoutes.post('/brain/history/rebuild', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  if (principal.role !== 'owner' && principal.role !== 'admin') {
+    return c.json({ error: 'Forbidden: only owners and admins can rebuild customer history' }, 403);
+  }
+  const parsed = RebuildHistorySchema.safeParse((await c.req.json().catch(() => ({}))) ?? {});
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid rebuild payload', details: parsed.error.flatten() }, 400);
+  }
+  const summary = await writeCompanySnapshots(c.env.DB, principal.company_id, {
+    backfillWeeks: parsed.data.backfill_weeks,
+    rebuildBackfill: true,
+  });
+  await writeAuditEvent(c.env.DB, {
+    companyId: principal.company_id,
+    userId: principal.user_id,
+    role: principal.role,
+    eventType: 'customer_history_rebuilt',
+    resourceType: 'customer_metric_snapshots',
+    metadata: { ...summary, backfill_weeks: parsed.data.backfill_weeks },
+  });
+  return sendGovernedJson(c, summary);
 });

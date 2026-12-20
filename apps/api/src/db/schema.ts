@@ -2,6 +2,7 @@ import {
   index,
   integer,
   primaryKey,
+  real,
   sqliteTable,
   text,
 } from 'drizzle-orm/sqlite-core';
@@ -703,5 +704,38 @@ export const alerts = sqliteTable(
   },
   (table) => [
     index('idx_alerts_company_status').on(table.companyId, table.status, table.lastSeenAt),
+  ],
+);
+
+// Phase B3: point-in-time customer metrics (daily + weekly backfill rebuilt from the dated ledger)
+export const customerMetricSnapshots = sqliteTable(
+  'customer_metric_snapshots',
+  {
+    companyId: text('company_id')
+      .notNull()
+      .references(() => companies.id),
+    customerId: text('customer_id').notNull(),
+    snapshotDate: text('snapshot_date').notNull(),
+    source: text('source', { enum: ['daily', 'backfill'] }).notNull().default('daily'),
+    repCode: text('rep_code').notNull().default('HOUSE'),
+    revenue12mPence: integer('revenue_12m_pence').notNull().default(0),
+    creditUsedPence: integer('credit_used_pence').notNull().default(0),
+    overdueBalancePence: integer('overdue_balance_pence').notNull().default(0),
+    openInvoices: integer('open_invoices').notNull().default(0),
+    overdueInvoices: integer('overdue_invoices').notNull().default(0),
+    daysLateAvg: real('days_late_avg'),
+    lateSample: integer('late_sample').notNull().default(0),
+    daysLateRecent: real('days_late_recent'),
+    recentSample: integer('recent_sample').notNull().default(0),
+    daysLateBaseline: real('days_late_baseline'),
+    baselineSample: integer('baseline_sample').notNull().default(0),
+    orderGapMedian: real('order_gap_median'),
+    daysSinceLastOrder: integer('days_since_last_order'),
+    paymentDrift: integer('payment_drift', { mode: 'boolean' }).notNull().default(false),
+    computedAt: text('computed_at').notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.companyId, table.customerId, table.snapshotDate] }),
+    index('idx_customer_metric_snapshots_date').on(table.companyId, table.snapshotDate),
   ],
 );

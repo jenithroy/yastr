@@ -4,6 +4,7 @@ import { syncAllAccountingConnections } from './services/accounting-sync.js';
 import { dispatchDueScheduledActions, MAX_SCHEDULED_RETRIES } from './services/action-dispatcher.js';
 import { pruneExpiredAuthRecords } from './services/auth-hygiene.js';
 import { deliverPendingAlertEmails, reconcileActionAlerts } from './services/alerts.js';
+import { snapshotAllCompanies } from './services/customer-history.js';
 import { compileAllCompaniesWithLedgerGates } from './services/gated-compile.js';
 
 export { EngineContainer } from './container.js';
@@ -31,7 +32,8 @@ export default {
         }),
         // Sequenced: compile only after accounting sync settles, so playbooks never read a
         // half-synced ledger. Gates re-run when the ledger changed; compile honours the freeze.
-        // Alert emails go out last so they include anything raised in this tick.
+        // Customer metric snapshots follow the compile (same settled ledger). Alert emails go out
+        // last so they include anything raised in this tick.
         syncAllAccountingConnections(env)
           .then((summary) => {
             if (summary.connections_checked > 0) {
@@ -55,6 +57,15 @@ export default {
           })
           .catch((err) => {
             console.error('Scheduled native compile failed:', err);
+          })
+          .then(() => snapshotAllCompanies(env.DB))
+          .then((summary) => {
+            if (summary.companies_snapshotted > 0 || summary.pruned_rows > 0) {
+              console.log('Scheduled customer history summary:', JSON.stringify(summary));
+            }
+          })
+          .catch((err) => {
+            console.error('Scheduled customer history snapshot failed:', err);
           })
           .then(() => reconcileActionAlerts(env.DB, MAX_SCHEDULED_RETRIES))
           .then(() => deliverPendingAlertEmails(env))

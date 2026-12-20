@@ -16,6 +16,7 @@ import type { Role } from '@yastr/ontology';
 import { api, ApiError, describeFrozenCompile, type AlertItem, type BrainPulsePayload } from '../lib/api';
 import { formatDateTime, formatMoney } from '../lib/utils';
 import { Badge, Button, Card } from '../components/ui';
+import { PaymentDriftCard, TrendsCard } from '../components/BrainHistory';
 
 export function BrainDashboardPage({
   role,
@@ -299,6 +300,10 @@ export function BrainDashboardPage({
             </Card>
           </div>
 
+          {data.trends && (
+            <TrendsCard trends={data.trends} canRebuild={canSeeAlerts} onRebuilt={() => void loadPulse()} />
+          )}
+
           {/* Main 2-Column Command Surface */}
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
             {/* Left 7 cols: Priority Decision Stream */}
@@ -411,6 +416,10 @@ export function BrainDashboardPage({
 
             {/* Right 5 cols: Compiled Feedback Loops + Live Lineage Feed */}
             <div className="lg:col-span-5 space-y-5">
+              {data.payment_drift && (data.payment_drift.total > 0 || (data.trends?.points.length ?? 0) > 0) && (
+                <PaymentDriftCard drift={data.payment_drift} onOpenCustomer={onOpenCustomer} />
+              )}
+
               {/* Compiled Feedback Loops */}
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
