@@ -23,6 +23,7 @@ import {
   type ApiKeyItem,
   type AuditEventItem,
   type CompanySettingsPayload,
+  type DqThresholds,
   type DataCheckItem,
   type EmailIntegrationPayload,
   type HealthPayload,
@@ -82,6 +83,8 @@ export function SettingsPage({
   const [companyName, setCompanyName] = useState('');
   const [dailyLimit, setDailyLimit] = useState(50);
   const [savingCompany, setSavingCompany] = useState(false);
+  const [dqThresholds, setDqThresholds] = useState<DqThresholds | null>(null);
+  const [savingDq, setSavingDq] = useState(false);
   const [apiKeys, setApiKeys] = useState<ApiKeyItem[]>([]);
   const [newKeyName, setNewKeyName] = useState('');
   const [createdKeySecret, setCreatedKeySecret] = useState<string | null>(null);
@@ -133,6 +136,7 @@ export function SettingsPage({
       setCompany(compRes.data);
       setCompanyName(compRes.data.name);
       setDailyLimit(compRes.data.daily_email_limit);
+      setDqThresholds(compRes.data.dq_thresholds);
       setApiKeys(keysRes.data);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to load workspace settings');
@@ -338,6 +342,24 @@ export function SettingsPage({
       setError(err instanceof ApiError ? err.message : 'Failed to save workspace settings');
     } finally {
       setSavingCompany(false);
+    }
+  }
+
+  async function handleSaveDqThresholds(e: React.FormEvent) {
+    e.preventDefault();
+    if (!dqThresholds) return;
+    setSavingDq(true);
+    setError(null);
+    setBanner(null);
+    try {
+      const res = await api.updateCompanySettings({ dq_thresholds: dqThresholds });
+      setCompany(res.data);
+      setDqThresholds(res.data.dq_thresholds);
+      setBanner('Data-quality thresholds updated. They apply from the next DQ run.');
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to save data-quality thresholds');
+    } finally {
+      setSavingDq(false);
     }
   }
 
@@ -836,6 +858,95 @@ export function SettingsPage({
               </div>
             </form>
           </Card>
+
+          {dqThresholds && (
+            <Card className="p-5 space-y-4">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900">Data-Quality Circuit Breakers</h2>
+                <p className="text-xs text-slate-500">
+                  When a sync or import breaks these limits, new actions are frozen until the data is fixed or an owner
+                  overrides from the Rules page. Owners are alerted in the Company Brain and by email.
+                </p>
+              </div>
+              <form onSubmit={(e) => void handleSaveDqThresholds(e)} className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div>
+                <label className="mb-1 block text-[11px] text-slate-500">Max row drop before tripping (%)</label>
+                <Input
+                  type="number"
+                  min={5}
+                  max={95}
+                  value={dqThresholds.max_drop_pct}
+                  onChange={(e) =>
+                    setDqThresholds({ ...dqThresholds, max_drop_pct: Math.max(5, Math.min(95, Number(e.target.value) || 5)) })
+                  }
+                  required
+                />
+                <p className="mt-1 text-[10px] text-slate-400">Customer or invoice count may fall by at most this much vs the last accepted run.</p>
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] text-slate-500">Drop check applies from (rows)</label>
+                <Input
+                  type="number"
+                  min={1}
+                  max={1000000}
+                  value={dqThresholds.drop_min_prior_rows}
+                  onChange={(e) =>
+                    setDqThresholds({ ...dqThresholds, drop_min_prior_rows: Math.max(1, Math.min(1000000, Number(e.target.value) || 1)) })
+                  }
+                  required
+                />
+                <p className="mt-1 text-[10px] text-slate-400">Ignore the drop check while the ledger is smaller than this.</p>
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] text-slate-500">Allowed orphan invoices</label>
+                <Input
+                  type="number"
+                  min={0}
+                  max={1000000}
+                  value={dqThresholds.max_orphan_invoices}
+                  onChange={(e) =>
+                    setDqThresholds({ ...dqThresholds, max_orphan_invoices: Math.max(0, Math.min(1000000, Number(e.target.value) || 0)) })
+                  }
+                  required
+                />
+                <p className="mt-1 text-[10px] text-slate-400">Open invoices with no matching customer.</p>
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] text-slate-500">Allowed bad balances</label>
+                <Input
+                  type="number"
+                  min={0}
+                  max={1000000}
+                  value={dqThresholds.max_bad_balances}
+                  onChange={(e) =>
+                    setDqThresholds({ ...dqThresholds, max_bad_balances: Math.max(0, Math.min(1000000, Number(e.target.value) || 0)) })
+                  }
+                  required
+                />
+                <p className="mt-1 text-[10px] text-slate-400">Invoices with negative or over-amount balances.</p>
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] text-slate-500">Owner override lasts (days)</label>
+                <Input
+                  type="number"
+                  min={1}
+                  max={30}
+                  value={dqThresholds.override_ttl_days}
+                  onChange={(e) =>
+                    setDqThresholds({ ...dqThresholds, override_ttl_days: Math.max(1, Math.min(30, Number(e.target.value) || 1)) })
+                  }
+                  required
+                />
+                <p className="mt-1 text-[10px] text-slate-400">Overrides are also cleared by the first fully clean run.</p>
+              </div>
+                <div className="flex items-end">
+                  <Button type="submit" disabled={savingDq}>
+                    {savingDq ? 'Saving...' : 'Save Thresholds'}
+                  </Button>
+                </div>
+              </form>
+            </Card>
+          )}
 
           <Card className="p-5 space-y-4">
             <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">

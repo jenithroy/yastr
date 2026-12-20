@@ -17,7 +17,24 @@ import { randomId } from '../lib/crypto.js';
 import { writeAuditEvent } from '../middleware/audit.js';
 import { requireAuth } from '../middleware/auth.js';
 import { getPrincipal, sendGovernedJson } from '../middleware/policy.js';
-import { followIdentityRedirects, runNativeDqGates } from '../services/dq-gates.js';
+import {
+  applyDqOverride,
+  DqOverrideError,
+  followIdentityRedirects,
+  getDqThresholds,
+  getNativeDqFreezeState,
+  revokeDqOverride,
+  runNativeDqGates,
+} from '../services/dq-gates.js';
+import { rekeyLegacyCrosswalk } from '../services/identity-maintenance.js';
+
+const DqOverrideSchema = z.object({
+  reason: z.string().trim().min(10).max(500),
+});
+
+const RekeySchema = z.object({
+  dry_run: z.boolean().optional().default(true),
+});
 
 const MergeEntitiesSchema = z
   .object({
@@ -81,9 +98,14 @@ ontologyRoutes.get('/ontology/crosswalk', requireAuth, async (c) => {
   ]);
 
   const latestRun = latestRuns[0] ?? null;
+  const [freeze, thresholds] = await Promise.all([
+    getNativeDqFreezeState(c.env.DB, principal.company_id),
+    getDqThresholds(c.env.DB, principal.company_id),
+  ]);
   let latestChecks: Array<{
     check_name: string;
     passed: boolean;
+    waived: boolean;
     actual_value: string;
     threshold: string;
     checked_at: string;
@@ -97,6 +119,13 @@ ontologyRoutes.get('/ontology/crosswalk', requireAuth, async (c) => {
     latestChecks = checkRows.map((ch) => ({
       check_name: ch.checkName,
       passed: ch.passed,
+      waived: (() => {
+        try {
+          return (JSON.parse(ch.detailsJson ?? '{}') as { waived?: boolean }).waived === true;
+        } catch {
+          return false;
+        }
+      })(),
       actual_value: ch.actualValue,
       threshold: ch.threshold,
       checked_at: ch.checkedAt,
@@ -140,6 +169,9 @@ ontologyRoutes.get('/ontology/crosswalk', requireAuth, async (c) => {
       error_message: latestRun?.errorMessage ?? null,
       checked_at: latestRun?.finishedAt ?? latestRun?.startedAt ?? null,
       checks: latestChecks,
+      frozen: freeze.frozen,
+      override: freeze.override,
+      thresholds,
     },
   });
 });
@@ -166,10 +198,110 @@ ontologyRoutes.post('/ontology/dq-check', requireAuth, async (c) => {
     eventType: result.passed ? 'dq_gates_passed' : 'dq_gates_tripped',
     resourceType: 'pipeline_run',
     resourceId: result.run_id,
-    metadata: { failed_gates: result.failed_gates },
+    metadata: { failed_gates: result.failed_gates, waived_gates: result.waived_gates },
   });
 
   return sendGovernedJson(c, result);
+});
+
+/**
+ * POST /api/v1/ontology/dq-override
+ * Owner-only: accepts the latest tripped DQ run's failing values and unfreezes action generation.
+ * Expires per the company's override_ttl_days, is cleared by the first fully clean run, and is
+ * fully audited.
+ */
+ontologyRoutes.post('/ontology/dq-override', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  if (principal.role !== 'owner') {
+    return c.json({ error: 'Forbidden: only an owner can override data-quality gates' }, 403);
+  }
+  const parsed = DqOverrideSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) {
+    return c.json({ error: 'A reason of at least 10 characters is required', details: parsed.error.flatten() }, 400);
+  }
+
+  try {
+    const override = await applyDqOverride(c.env.DB, {
+      companyId: principal.company_id,
+      userId: principal.user_id,
+      reason: parsed.data.reason,
+    });
+    await writeAuditEvent(c.env.DB, {
+      companyId: principal.company_id,
+      userId: principal.user_id,
+      role: principal.role,
+      eventType: 'dq_override_applied',
+      resourceType: 'dq_override',
+      resourceId: override.id,
+      metadata: {
+        run_id: override.run_id,
+        accepted: override.accepted,
+        reason: override.reason,
+        expires_at: override.expires_at,
+      },
+    });
+    return sendGovernedJson(c, override, 201);
+  } catch (err) {
+    if (err instanceof DqOverrideError) {
+      return c.json({ error: err.message, code: err.code }, 409);
+    }
+    throw err;
+  }
+});
+
+/**
+ * POST /api/v1/ontology/dq-override/:id/revoke
+ * Owner-only: withdraws an override; if the latest run had tripped, generation freezes again.
+ */
+ontologyRoutes.post('/ontology/dq-override/:id/revoke', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  if (principal.role !== 'owner') {
+    return c.json({ error: 'Forbidden: only an owner can revoke data-quality overrides' }, 403);
+  }
+  const overrideId = c.req.param('id');
+  const revoked = await revokeDqOverride(c.env.DB, principal.company_id, overrideId);
+  if (!revoked) {
+    return c.json({ error: 'Override not found or already cleared' }, 404);
+  }
+  await writeAuditEvent(c.env.DB, {
+    companyId: principal.company_id,
+    userId: principal.user_id,
+    role: principal.role,
+    eventType: 'dq_override_revoked',
+    resourceType: 'dq_override',
+    resourceId: overrideId,
+  });
+  const freeze = await getNativeDqFreezeState(c.env.DB, principal.company_id);
+  return sendGovernedJson(c, { override_id: overrideId, revoked: true, frozen: freeze.frozen });
+});
+
+/**
+ * POST /api/v1/ontology/crosswalk/rekey
+ * Owner/admin: recomputes legacy (pre-B2.1) engine match keys with the shared identity rule.
+ * Defaults to a dry run; pass { "dry_run": false } to apply. golden_ids are never changed.
+ */
+ontologyRoutes.post('/ontology/crosswalk/rekey', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  if (!canAccessOps(principal.role)) {
+    return c.json({ error: 'Forbidden: crosswalk maintenance requires owner or admin role' }, 403);
+  }
+  const parsed = RekeySchema.safeParse((await c.req.json().catch(() => ({}))) ?? {});
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid rekey payload', details: parsed.error.flatten() }, 400);
+  }
+
+  const summary = await rekeyLegacyCrosswalk(c.env.DB, principal.company_id, { dryRun: parsed.data.dry_run });
+  if (!summary.dry_run && summary.rekeyed > 0) {
+    await writeAuditEvent(c.env.DB, {
+      companyId: principal.company_id,
+      userId: principal.user_id,
+      role: principal.role,
+      eventType: 'crosswalk_rekeyed',
+      resourceType: 'identity_crosswalk',
+      metadata: { rekeyed: summary.rekeyed, legacy_rows: summary.legacy_rows, unresolved: summary.unresolved.length },
+    });
+  }
+  return sendGovernedJson(c, summary);
 });
 
 /**

@@ -452,8 +452,8 @@ export async function compileNativePlaybooks(
           const insertRes = await d1
             .prepare(
               `INSERT OR IGNORE INTO actions
-               (id, company_id, playbook, action_type, subject_type, subject_id, subject_name, rep_code, title, impact_pence, urgency, status, evidence_json, draft_json, scheduled_for, run_id, created_at, updated_at)
-               VALUES (?1, ?2, 'overdue_invoices', 'send_email', 'customer', ?3, ?4, ?5, ?6, ?7, ?8, 'open', ?9, ?10, NULL, 'native_ledger', ?11, ?11)`,
+               (id, company_id, playbook, action_type, subject_type, subject_id, subject_name, rep_code, title, impact_pence, urgency, status, evidence_json, draft_json, scheduled_for, run_id, created_at, updated_at, rule_version, dq_run_id)
+               VALUES (?1, ?2, 'overdue_invoices', 'send_email', 'customer', ?3, ?4, ?5, ?6, ?7, ?8, 'open', ?9, ?10, NULL, 'native_ledger', ?11, ?11, ?12, ?13)`,
             )
             .bind(
               actionId,
@@ -467,6 +467,8 @@ export async function compileNativePlaybooks(
               evidenceJson,
               draftJson,
               now,
+              overdueRule.version,
+              freeze.run_id,
             )
             .run();
           if (Number(insertRes.meta?.changes ?? 0) === 1) {
@@ -498,10 +500,11 @@ export async function compileNativePlaybooks(
             const updateRes = await d1
               .prepare(
                 `UPDATE actions
-                 SET title = ?1, impact_pence = ?2, urgency = ?3, evidence_json = ?4, draft_json = ?5, updated_at = ?6
+                 SET title = ?1, impact_pence = ?2, urgency = ?3, evidence_json = ?4, draft_json = ?5, updated_at = ?6,
+                     rule_version = ?9, dq_run_id = ?10
                  WHERE company_id = ?7 AND id = ?8 AND status = 'open'`,
               )
-              .bind(title, inv.openBalancePence, urgency, evidenceJson, draftJson, now, companyId, actionId)
+              .bind(title, inv.openBalancePence, urgency, evidenceJson, draftJson, now, companyId, actionId, overdueRule.version, freeze.run_id)
               .run();
             if (Number(updateRes.meta?.changes ?? 0) === 1) {
               overdueUpdated++;
@@ -650,8 +653,8 @@ export async function compileNativePlaybooks(
         const insertRes = await d1
           .prepare(
             `INSERT OR IGNORE INTO actions
-             (id, company_id, playbook, action_type, subject_type, subject_id, subject_name, rep_code, title, impact_pence, urgency, status, evidence_json, draft_json, scheduled_for, run_id, created_at, updated_at)
-             VALUES (?1, ?2, 'dormant_accounts', 'send_email', 'customer', ?3, ?4, ?5, ?6, ?7, ?8, 'open', ?9, ?10, NULL, 'native_ledger', ?11, ?11)`,
+             (id, company_id, playbook, action_type, subject_type, subject_id, subject_name, rep_code, title, impact_pence, urgency, status, evidence_json, draft_json, scheduled_for, run_id, created_at, updated_at, rule_version, dq_run_id)
+             VALUES (?1, ?2, 'dormant_accounts', 'send_email', 'customer', ?3, ?4, ?5, ?6, ?7, ?8, 'open', ?9, ?10, NULL, 'native_ledger', ?11, ?11, ?12, ?13)`,
           )
           .bind(
             actionId,
@@ -665,6 +668,8 @@ export async function compileNativePlaybooks(
             evidenceJson,
             draftJson,
             now,
+            dormantRule.version,
+            freeze.run_id,
           )
           .run();
         if (Number(insertRes.meta?.changes ?? 0) === 1) {
@@ -696,10 +701,11 @@ export async function compileNativePlaybooks(
           const updateRes = await d1
             .prepare(
               `UPDATE actions
-               SET title = ?1, impact_pence = ?2, urgency = ?3, evidence_json = ?4, draft_json = ?5, updated_at = ?6
+               SET title = ?1, impact_pence = ?2, urgency = ?3, evidence_json = ?4, draft_json = ?5, updated_at = ?6,
+                   rule_version = ?9, dq_run_id = ?10
                WHERE company_id = ?7 AND id = ?8 AND status = 'open'`,
             )
-            .bind(title, avgOrderPence, urgency, evidenceJson, draftJson, now, companyId, actionId)
+            .bind(title, avgOrderPence, urgency, evidenceJson, draftJson, now, companyId, actionId, dormantRule.version, freeze.run_id)
             .run();
           if (Number(updateRes.meta?.changes ?? 0) === 1) {
             dormantUpdated++;

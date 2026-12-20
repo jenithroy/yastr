@@ -5,6 +5,7 @@ import { actionDecisions, actions } from '../db/schema.js';
 import type { Env } from '../env.js';
 import { randomId } from '../lib/crypto.js';
 import { writeAuditEvent } from '../middleware/audit.js';
+import { raiseAlert } from './alerts.js';
 import { DailySendLimitError, sendApprovedEmail } from './mailer.js';
 
 export const MAX_SCHEDULED_RETRIES = 3;
@@ -94,7 +95,7 @@ export async function dispatchDueScheduledActions(
   nowIso: string = new Date().toISOString(),
 ): Promise<ScheduledDispatchSummary> {
   const dueResult = await env.DB.prepare(
-    `SELECT id, company_id, playbook, draft_json, scheduled_for, retry_count
+    `SELECT id, company_id, playbook, title, subject_name, draft_json, scheduled_for, retry_count
      FROM actions
      WHERE status = 'scheduled'
        AND scheduled_for IS NOT NULL
@@ -109,6 +110,8 @@ export async function dispatchDueScheduledActions(
       id: string;
       company_id: string;
       playbook: string;
+      title: string;
+      subject_name: string;
       draft_json: string;
       scheduled_for: string;
       retry_count: number;
@@ -234,6 +237,17 @@ export async function dispatchDueScheduledActions(
               retry_count: nextRetryCount,
               last_error: errMsg.slice(0, 300),
             },
+          });
+          await raiseAlert(env.DB, {
+            companyId: row.company_id,
+            kind: 'scheduled_action_exhausted',
+            severity: 'warning',
+            dedupeKey: `action_exhausted:${row.id}`,
+            title: `Scheduled email gave up after ${nextRetryCount} attempts: ${row.subject_name}`,
+            detail: `"${row.title}" could not be delivered (${errMsg.slice(0, 300)}). Check the email connection, then reschedule or approve the action from the Inbox.`,
+            resourceType: 'action',
+            resourceId: row.id,
+            nowIso,
           });
         } else {
           failed++;

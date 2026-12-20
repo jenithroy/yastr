@@ -2,6 +2,7 @@ import { and, count, desc, eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/d1';
 import { Hono } from 'hono';
 import {
+  canAccessOps,
   canApprovePlaybook,
   findDuplicateCandidates,
   getRowFilter,
@@ -25,6 +26,7 @@ import { requireAuth } from '../middleware/auth.js';
 import { getPrincipal, sendGovernedJson } from '../middleware/policy.js';
 import { MAX_SCHEDULED_RETRIES } from '../services/action-dispatcher.js';
 import { getNativeDqFreezeState } from '../services/dq-gates.js';
+import { buildProvenance, loadDqRuns } from '../services/provenance.js';
 import {
   formatGbp,
   formatRuleVersion,
@@ -32,6 +34,15 @@ import {
 } from '../services/native-compiler.js';
 
 export const brainRoutes = new Hono<AppContextEnv>();
+
+function isWaivedCheck(detailsJson: string | null): boolean {
+  if (!detailsJson) return false;
+  try {
+    return (JSON.parse(detailsJson) as { waived?: boolean }).waived === true;
+  } catch {
+    return false;
+  }
+}
 
 interface StatusAggRow {
   playbook: PlaybookName;
@@ -66,6 +77,8 @@ interface PriorityRow {
   status: 'open' | 'approved' | 'scheduled' | 'done' | 'dismissed' | 'resolved';
   evidence_json: string;
   run_id: string;
+  rule_version: number | null;
+  dq_run_id: string | null;
   updated_at: string;
 }
 
@@ -168,7 +181,7 @@ brainRoutes.get('/brain/pulse', requireAuth, async (c) => {
     ),
     all<PriorityRow>(
       `SELECT a.id, a.playbook, a.subject_id, a.subject_name, a.rep_code, a.title, a.impact_pence,
-              a.urgency, a.status, a.evidence_json, a.run_id, a.updated_at
+              a.urgency, a.status, a.evidence_json, a.run_id, a.rule_version, a.dq_run_id, a.updated_at
        FROM actions a WHERE ${scope} AND a.status IN ('open', 'scheduled')
        ORDER BY a.impact_pence DESC, a.updated_at DESC
        LIMIT 8`,
@@ -235,14 +248,31 @@ brainRoutes.get('/brain/pulse', requireAuth, async (c) => {
   const latestRun = latestPipelineRuns[0] ?? null;
   let dqTotal = 0;
   let dqFailed = 0;
+  let dqWaived = 0;
   if (latestRun) {
     const checks = await db
-      .select({ passed: dataChecks.passed })
+      .select({ passed: dataChecks.passed, detailsJson: dataChecks.detailsJson })
       .from(dataChecks)
       .where(and(eq(dataChecks.companyId, companyId), eq(dataChecks.runId, latestRun.id)));
     dqTotal = checks.length;
-    dqFailed = checks.filter((ch) => !ch.passed).length;
+    for (const ch of checks) {
+      if (ch.passed) continue;
+      if (isWaivedCheck(ch.detailsJson)) dqWaived++;
+      else dqFailed++;
+    }
   }
+
+  // Open operational alerts (owner/admin only — reps and credit control don't see ops alerts)
+  const openAlertsCount = canAccessOps(principal.role)
+    ? Number(
+        (
+          await d1
+            .prepare(`SELECT COUNT(*) AS n FROM alerts WHERE company_id = ?1 AND status = 'open'`)
+            .bind(companyId)
+            .first<{ n: number }>()
+        )?.n ?? 0,
+      )
+    : 0;
 
   // £ pulse metrics from aggregates
   const isLive = (status: string) => status === 'open' || status === 'scheduled';
@@ -303,7 +333,8 @@ brainRoutes.get('/brain/pulse', requireAuth, async (c) => {
 
   const loops = allowedPlaybooks.map((pb) => buildLoop(pb));
 
-  // Top 8 £-ranked open/scheduled priority decisions
+  // Top 8 £-ranked open/scheduled priority decisions, each with "why was this generated?"
+  const priorityDqRuns = await loadDqRuns(d1, companyId, priorityRows.map((a) => a.dq_run_id));
   const priorityDecisions = priorityRows.map((a) => ({
     id: a.id,
     playbook: a.playbook,
@@ -317,6 +348,10 @@ brainRoutes.get('/brain/pulse', requireAuth, async (c) => {
     can_approve: canApprovePlaybook(principal.role, a.playbook),
     evidence: JSON.parse(a.evidence_json) as Array<{ label: string; value: string | number }>,
     run_id: a.run_id,
+    provenance: buildProvenance(
+      { playbook: a.playbook, runId: a.run_id, ruleVersion: a.rule_version, dqRunId: a.dq_run_id },
+      priorityDqRuns,
+    ),
     updated_at: a.updated_at,
   }));
 
@@ -379,7 +414,7 @@ brainRoutes.get('/brain/pulse', requireAuth, async (c) => {
   const latestSyncFailed = recentSyncRuns[0]?.status === 'failed';
   const pipelineDegraded =
     latestRun?.status === 'failed' ||
-    latestRun?.status === 'failed_checks' ||
+    (latestRun?.status === 'failed_checks' && freeze.frozen) ||
     dqFailed > 0 ||
     freeze.frozen ||
     failedScheduledActions > 0 ||
@@ -394,6 +429,15 @@ brainRoutes.get('/brain/pulse', requireAuth, async (c) => {
       status: pipelineDegraded ? 'degraded' : 'healthy',
       frozen: freeze.frozen,
       frozen_reason: freeze.reason,
+      dq_override: freeze.override
+        ? {
+            id: freeze.override.id,
+            run_id: freeze.override.run_id,
+            reason: freeze.override.reason,
+            expires_at: freeze.override.expires_at,
+          }
+        : null,
+      open_alerts_count: openAlertsCount,
       stages: [
         {
           id: 'ingest',
@@ -411,12 +455,21 @@ brainRoutes.get('/brain/pulse', requireAuth, async (c) => {
           id: 'dq_gates',
           code: '02',
           label: 'DQ Gates',
-          status: dqFailed > 0 || freeze.frozen ? 'error' : dqTotal > 0 ? 'ok' : 'idle',
+          status:
+            dqFailed > 0 || freeze.frozen
+              ? 'error'
+              : freeze.override || dqWaived > 0
+                ? 'warn'
+                : dqTotal > 0
+                  ? 'ok'
+                  : 'idle',
           metric: freeze.frozen
             ? `Tripped: ${freeze.failed_gates.join(', ') || 'see crosswalk'}`
-            : dqTotal > 0
-              ? `${dqTotal - dqFailed}/${dqTotal} passed`
-              : 'Ready',
+            : freeze.override
+              ? `Overridden until ${freeze.override.expires_at.slice(0, 10)}`
+              : dqTotal > 0
+                ? `${dqTotal - dqFailed - dqWaived}/${dqTotal} passed${dqWaived > 0 ? ` · ${dqWaived} waived` : ''}`
+                : 'Ready',
         },
         {
           id: 'crosswalk',

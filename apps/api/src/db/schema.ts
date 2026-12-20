@@ -15,6 +15,7 @@ export const companies = sqliteTable('companies', {
   name: text('name').notNull(),
   r2Prefix: text('r2_prefix').notNull(),
   dailyEmailLimit: integer('daily_email_limit').notNull().default(50),
+  dqConfigJson: text('dq_config_json'),
   createdAt: text('created_at').notNull(),
 });
 
@@ -123,6 +124,8 @@ export const actions = sqliteTable(
     nextRetryAt: text('next_retry_at'),
     lastError: text('last_error'),
     runId: text('run_id').notNull(),
+    ruleVersion: integer('rule_version'),
+    dqRunId: text('dq_run_id'),
     createdAt: text('created_at').notNull(),
     updatedAt: text('updated_at').notNull(),
   },
@@ -637,4 +640,68 @@ export const accountingSyncRuns = sqliteTable(
     finishedAt: text('finished_at'),
   },
   (table) => [index('idx_accounting_runs_company').on(table.companyId, table.startedAt)],
+);
+
+// ============================================================================
+// OPERATIONS ZONE (Phase B2.2: DQ overrides & owner alerts)
+// ============================================================================
+
+export const dqOverrides = sqliteTable(
+  'dq_overrides',
+  {
+    id: text('id').primaryKey(),
+    companyId: text('company_id')
+      .notNull()
+      .references(() => companies.id),
+    runId: text('run_id')
+      .notNull()
+      .references(() => pipelineRuns.id),
+    acceptedJson: text('accepted_json').notNull(),
+    reason: text('reason').notNull(),
+    createdBy: text('created_by')
+      .notNull()
+      .references(() => users.id),
+    createdAt: text('created_at').notNull(),
+    expiresAt: text('expires_at').notNull(),
+    clearedAt: text('cleared_at'),
+    clearedReason: text('cleared_reason'),
+  },
+  (table) => [
+    index('idx_dq_overrides_company').on(table.companyId, table.createdAt),
+    index('idx_dq_overrides_run').on(table.companyId, table.runId),
+  ],
+);
+
+export const alerts = sqliteTable(
+  'alerts',
+  {
+    id: text('id').primaryKey(),
+    companyId: text('company_id')
+      .notNull()
+      .references(() => companies.id),
+    kind: text('kind', {
+      enum: ['dq_breaker_tripped', 'scheduled_action_exhausted', 'accounting_sync_failed'],
+    }).notNull(),
+    severity: text('severity', { enum: ['critical', 'warning'] }).notNull(),
+    dedupeKey: text('dedupe_key').notNull(),
+    title: text('title').notNull(),
+    detail: text('detail').notNull(),
+    resourceType: text('resource_type'),
+    resourceId: text('resource_id'),
+    status: text('status', { enum: ['open', 'acknowledged', 'resolved'] }).notNull().default('open'),
+    occurrences: integer('occurrences').notNull().default(1),
+    emailStatus: text('email_status', { enum: ['pending', 'sent', 'skipped', 'failed'] })
+      .notNull()
+      .default('pending'),
+    emailError: text('email_error'),
+    emailedAt: text('emailed_at'),
+    firstSeenAt: text('first_seen_at').notNull(),
+    lastSeenAt: text('last_seen_at').notNull(),
+    acknowledgedBy: text('acknowledged_by').references(() => users.id),
+    acknowledgedAt: text('acknowledged_at'),
+    resolvedAt: text('resolved_at'),
+  },
+  (table) => [
+    index('idx_alerts_company_status').on(table.companyId, table.status, table.lastSeenAt),
+  ],
 );

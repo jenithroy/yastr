@@ -397,6 +397,15 @@ export function InboxPage({
 
               {/* Auditable Evidence Table */}
               <div className="p-5">
+                {selected.provenance && (
+                  <div className="mb-3 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
+                    <span className="font-semibold text-slate-700">Why this action exists: </span>
+                    {selected.provenance.summary}
+                    {selected.provenance.dq_checked_at && (
+                      <span className="text-slate-400"> (checked {formatDateTime(selected.provenance.dq_checked_at)})</span>
+                    )}
+                  </div>
+                )}
                 <h3 className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-slate-500">
                   Source Evidence ({selected.evidence.length} traceable row{selected.evidence.length === 1 ? '' : 's'})
                 </h3>

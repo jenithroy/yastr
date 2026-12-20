@@ -557,3 +557,78 @@ export async function sendApprovedEmail(
     subject: draft.subject,
   };
 }
+
+export interface SystemNotificationResult {
+  delivered: boolean;
+  mode: DeliveryMode;
+  message_id?: string;
+  error?: string;
+}
+
+/**
+ * Sends an internal operational notification (e.g. owner alerts) through the tenant's connected
+ * mailbox. Unlike sendApprovedEmail this is NOT customer outreach: it is not counted against the
+ * daily outreach limit and is not written to email_deliveries (which feeds outreach telemetry).
+ * In dry-run mode nothing is sent and `delivered` is false.
+ */
+export async function sendSystemNotificationEmail(
+  env: Env,
+  companyId: string,
+  message: { to: string; toName: string; subject: string; body: string },
+): Promise<SystemNotificationResult> {
+  let resolved: { mode: DeliveryMode; accessToken?: string; fromEmail?: string };
+  try {
+    resolved = await resolveTenantCredentials(env, companyId);
+  } catch (err) {
+    return { delivered: false, mode: resolveMode(env.EMAIL_MODE), error: err instanceof Error ? err.message : String(err) };
+  }
+
+  const { mode, accessToken, fromEmail } = resolved;
+  if (mode === 'dry_run') {
+    return { delivered: false, mode, error: 'No connected mailbox (dry-run mode)' };
+  }
+  if (!accessToken) {
+    return { delivered: false, mode, error: `${mode} access token is missing` };
+  }
+
+  const fetcher = getFetcher(env);
+  if (mode === 'graph') {
+    const res = await fetcher('https://graph.microsoft.com/v1.0/me/sendMail', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${accessToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        message: {
+          subject: message.subject,
+          body: { contentType: 'Text', content: message.body },
+          toRecipients: [{ emailAddress: { address: message.to, name: message.toName } }],
+        },
+        saveToSentItems: false,
+      }),
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      return { delivered: false, mode, error: `Graph sendMail failed (${res.status}): ${errText.slice(0, 200)}` };
+    }
+    return { delivered: true, mode, message_id: res.headers.get('request-id') ?? randomId('graph_msg') };
+  }
+
+  const fromHeader = fromEmail ? `From: ${fromEmail}\r\n` : '';
+  const mime = [
+    `${fromHeader}To: ${message.to}`,
+    `Subject: ${message.subject}`,
+    'Content-Type: text/plain; charset="UTF-8"',
+    '',
+    message.body,
+  ].join('\r\n');
+  const res = await fetcher('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${accessToken}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ raw: base64UrlEncode(mime) }),
+  });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    return { delivered: false, mode, error: `Gmail send failed (${res.status}): ${errText.slice(0, 200)}` };
+  }
+  const payload = (await res.json().catch(() => ({}))) as { id?: string };
+  return { delivered: true, mode, message_id: payload.id ?? randomId('gmail_msg') };
+}

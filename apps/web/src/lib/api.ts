@@ -35,6 +35,7 @@ export interface ActionItem {
   draft: EmailDraft;
   scheduled_for: string | null;
   run_id: string;
+  provenance?: ActionProvenance;
   created_at: string;
   updated_at: string;
   latest_decision: {
@@ -52,6 +53,67 @@ export interface ActionItem {
     detected_at: string;
     evidence: Record<string, unknown>;
   }>;
+}
+
+export interface ActionProvenance {
+  source: 'native_compiler' | 'engine_pipeline';
+  rule_version: number | null;
+  rule_version_label: string | null;
+  dq_run_id: string | null;
+  dq_status: string | null;
+  dq_checked_at: string | null;
+  dq_waived: boolean;
+  summary: string;
+}
+
+export interface DqThresholds {
+  max_drop_pct: number;
+  drop_min_prior_rows: number;
+  max_orphan_invoices: number;
+  max_bad_balances: number;
+  override_ttl_days: number;
+}
+
+export interface DqOverrideInfo {
+  id: string;
+  run_id: string;
+  reason: string;
+  created_by: string;
+  created_at: string;
+  expires_at: string;
+  accepted: Record<string, number>;
+}
+
+export type AlertKind = 'dq_breaker_tripped' | 'scheduled_action_exhausted' | 'accounting_sync_failed';
+
+export interface AlertItem {
+  id: string;
+  kind: AlertKind;
+  severity: 'critical' | 'warning';
+  title: string;
+  detail: string;
+  resource_type: string | null;
+  resource_id: string | null;
+  status: 'open' | 'acknowledged' | 'resolved';
+  occurrences: number;
+  email_status: 'pending' | 'sent' | 'skipped' | 'failed';
+  email_error: string | null;
+  emailed_at: string | null;
+  first_seen_at: string;
+  last_seen_at: string;
+  acknowledged_by: string | null;
+  acknowledged_at: string | null;
+  resolved_at: string | null;
+}
+
+export interface CrosswalkRekeySummary {
+  dry_run: boolean;
+  scanned: number;
+  legacy_rows: number;
+  rekeyed: number;
+  unchanged: number;
+  unresolved: Array<{ source_system: string; source_id: string; golden_id: string }>;
+  samples: Array<{ golden_id: string; from: string; to: string }>;
 }
 
 export interface ActionsListPayload {
@@ -370,6 +432,7 @@ export interface CompanySettingsPayload {
   id: string;
   name: string;
   daily_email_limit: number;
+  dq_thresholds: DqThresholds;
   created_at: string;
 }
 
@@ -481,10 +544,14 @@ export interface CrosswalkPayload {
     checks: Array<{
       check_name: string;
       passed: boolean;
+      waived: boolean;
       actual_value: string;
       threshold: string;
       checked_at: string;
     }>;
+    frozen: boolean;
+    override: DqOverrideInfo | null;
+    thresholds: DqThresholds;
   };
 }
 
@@ -493,9 +560,12 @@ export interface DqCheckResultPayload {
   passed: boolean;
   status: 'succeeded' | 'failed_checks';
   failed_gates: string[];
+  waived_gates: string[];
+  override_id: string | null;
   checks: Array<{
     check_name: string;
     passed: boolean;
+    waived: boolean;
     actual_value: string;
     threshold: string;
     details: Record<string, unknown>;
@@ -507,6 +577,8 @@ export interface BrainPulsePayload {
     status: 'healthy' | 'degraded';
     frozen: boolean;
     frozen_reason: string | null;
+    dq_override: { id: string; run_id: string; reason: string; expires_at: string } | null;
+    open_alerts_count: number;
     stages: Array<{
       id: string;
       code: string;
@@ -552,6 +624,7 @@ export interface BrainPulsePayload {
     can_approve: boolean;
     evidence: Array<{ label: string; value?: unknown; fields?: Record<string, unknown> }>;
     run_id: string;
+    provenance: ActionProvenance;
     updated_at: string;
   }>;
   operational_feed: Array<{
@@ -942,7 +1015,7 @@ export const api = {
   getCompanySettings() {
     return apiFetch<CompanySettingsPayload>('/company/settings');
   },
-  updateCompanySettings(patch: { name?: string; daily_email_limit?: number }) {
+  updateCompanySettings(patch: { name?: string; daily_email_limit?: number; dq_thresholds?: Partial<DqThresholds> }) {
     return apiFetch<CompanySettingsPayload>('/company/settings', {
       method: 'PATCH',
       body: JSON.stringify(patch),
@@ -1075,6 +1148,33 @@ export const api = {
     return apiFetch<DqCheckResultPayload>('/ontology/dq-check', {
       method: 'POST',
     });
+  },
+  applyDqOverride(reason: string) {
+    return apiFetch<DqOverrideInfo>('/ontology/dq-override', {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    });
+  },
+  revokeDqOverride(id: string) {
+    return apiFetch<{ override_id: string; revoked: boolean; frozen: boolean }>(
+      `/ontology/dq-override/${encodeURIComponent(id)}/revoke`,
+      { method: 'POST' },
+    );
+  },
+  rekeyCrosswalk(dryRun: boolean) {
+    return apiFetch<CrosswalkRekeySummary>('/ontology/crosswalk/rekey', {
+      method: 'POST',
+      body: JSON.stringify({ dry_run: dryRun }),
+    });
+  },
+  listAlerts(status: 'active' | 'open' | 'acknowledged' | 'resolved' | 'all' = 'active') {
+    return apiFetch<{ items: AlertItem[]; open_count: number }>(`/alerts?status=${status}`);
+  },
+  acknowledgeAlert(id: string) {
+    return apiFetch<{ id: string; status: 'acknowledged'; acknowledged_at: string }>(
+      `/alerts/${encodeURIComponent(id)}/acknowledge`,
+      { method: 'POST' },
+    );
   },
   mergeEntities(payload: { from_golden_id: string; to_golden_id: string; reason: string }) {
     return apiFetch<{

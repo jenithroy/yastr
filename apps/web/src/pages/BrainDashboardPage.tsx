@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
+  BellRing,
   CheckCircle2,
   Code2,
   Cpu,
@@ -12,7 +13,7 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import type { Role } from '@yastr/ontology';
-import { api, ApiError, describeFrozenCompile, type BrainPulsePayload } from '../lib/api';
+import { api, ApiError, describeFrozenCompile, type AlertItem, type BrainPulsePayload } from '../lib/api';
 import { formatDateTime, formatMoney } from '../lib/utils';
 import { Badge, Button, Card } from '../components/ui';
 
@@ -35,22 +36,37 @@ export function BrainDashboardPage({
   const [approvingId, setApprovingId] = useState<string | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [alerts, setAlerts] = useState<AlertItem[]>([]);
+  const canSeeAlerts = role === 'owner' || role === 'admin';
 
   const loadPulse = useCallback(async () => {
     setError(null);
     try {
-      const res = await api.getBrainPulse();
+      const [res, alertRes] = await Promise.all([
+        api.getBrainPulse(),
+        canSeeAlerts ? api.listAlerts('active') : Promise.resolve(null),
+      ]);
       setData(res.data);
+      setAlerts(alertRes?.data.items ?? []);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to load Company Brain pulse');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [canSeeAlerts]);
 
   useEffect(() => {
     void loadPulse();
   }, [loadPulse]);
+
+  async function handleAcknowledge(id: string) {
+    try {
+      await api.acknowledgeAlert(id);
+      setAlerts((prev) => prev.map((a) => (a.id === id ? { ...a, status: 'acknowledged' } : a)));
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to acknowledge alert');
+    }
+  }
 
   async function handleRecompile() {
     setCompiling(true);
@@ -136,6 +152,38 @@ export function BrainDashboardPage({
         <div className="rounded-md border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-700">
           {error}
         </div>
+      )}
+
+      {alerts.length > 0 && (
+        <Card className="divide-y divide-slate-100 p-0">
+          {alerts.slice(0, 5).map((al) => (
+            <div key={al.id} className="flex flex-wrap items-start justify-between gap-3 px-4 py-2.5">
+              <div className="flex min-w-0 items-start gap-2">
+                <BellRing
+                  className={`mt-0.5 h-4 w-4 shrink-0 ${al.severity === 'critical' ? 'text-rose-600' : 'text-amber-600'}`}
+                />
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-slate-900">
+                    {al.title}
+                    {al.occurrences > 1 && <span className="ml-1 font-normal text-slate-400">×{al.occurrences}</span>}
+                  </div>
+                  <div className="text-[11px] text-slate-600">{al.detail}</div>
+                  <div className="mt-0.5 font-mono text-[10px] text-slate-400">
+                    {formatDateTime(al.last_seen_at)} · email {al.email_status}
+                    {al.email_error ? ` (${al.email_error})` : ''}
+                  </div>
+                </div>
+              </div>
+              {al.status === 'open' ? (
+                <Button variant="outline" size="sm" onClick={() => void handleAcknowledge(al.id)}>
+                  Acknowledge
+                </Button>
+              ) : (
+                <Badge variant="muted">acknowledged</Badge>
+              )}
+            </div>
+          ))}
+        </Card>
       )}
 
       {loading || !data ? (
@@ -300,6 +348,12 @@ export function BrainDashboardPage({
                           <div className="font-mono text-[10px] text-slate-400">{item.status}</div>
                         </div>
                       </div>
+
+                      {item.provenance && (
+                        <div className="text-[11px] text-slate-400" title={item.provenance.dq_run_id ?? undefined}>
+                          {item.provenance.summary}
+                        </div>
+                      )}
 
                       {item.evidence.length > 0 && (
                         <div className="flex flex-wrap gap-1.5">

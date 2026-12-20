@@ -13,6 +13,7 @@ import {
   runNativeDqGates,
   type DqGateResult,
 } from './dq-gates.js';
+import { raiseAlert, resolveAlerts, utcDay } from './alerts.js';
 import {
   compileNativePlaybooks,
   type NativeCompileSummary,
@@ -973,6 +974,10 @@ export async function syncAccountingConnection(
       : undefined;
 
     const finishedAt = new Date().toISOString();
+    await resolveAlerts(env.DB, companyId, 'accounting_sync_failed', {
+      dedupePrefix: `sync_failed:${provider}:`,
+      nowIso: finishedAt,
+    });
     await db
       .update(accountingSyncRuns)
       .set({
@@ -1042,6 +1047,18 @@ export async function syncAccountingConnection(
           eq(accountingConnections.provider, provider),
         ),
       );
+
+    await raiseAlert(env.DB, {
+      companyId,
+      kind: 'accounting_sync_failed',
+      severity: 'warning',
+      dedupeKey: `sync_failed:${provider}:${utcDay(finishedAt)}`,
+      title: `${provider} ${trigger} sync failed`,
+      detail: `${errMsg.slice(0, 400)}. Ledger data from ${provider} is stale until the next successful sync; reconnect the integration in Settings if the error persists.`,
+      resourceType: 'accounting_sync_run',
+      resourceId: runId,
+      nowIso: finishedAt,
+    });
 
     return {
       run_id: runId,

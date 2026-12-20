@@ -1,9 +1,10 @@
 import { createApp } from './app.js';
 import type { Env } from './env.js';
 import { syncAllAccountingConnections } from './services/accounting-sync.js';
-import { dispatchDueScheduledActions } from './services/action-dispatcher.js';
+import { dispatchDueScheduledActions, MAX_SCHEDULED_RETRIES } from './services/action-dispatcher.js';
 import { pruneExpiredAuthRecords } from './services/auth-hygiene.js';
-import { compileAllCompaniesNativePlaybooks } from './services/native-compiler.js';
+import { deliverPendingAlertEmails, reconcileActionAlerts } from './services/alerts.js';
+import { compileAllCompaniesWithLedgerGates } from './services/gated-compile.js';
 
 export { EngineContainer } from './container.js';
 
@@ -29,7 +30,8 @@ export default {
           }
         }),
         // Sequenced: compile only after accounting sync settles, so playbooks never read a
-        // half-synced ledger. Each sync runs its own DQ gates; compile honours the freeze.
+        // half-synced ledger. Gates re-run when the ledger changed; compile honours the freeze.
+        // Alert emails go out last so they include anything raised in this tick.
         syncAllAccountingConnections(env)
           .then((summary) => {
             if (summary.connections_checked > 0) {
@@ -39,9 +41,10 @@ export default {
           .catch((err) => {
             console.error('Scheduled accounting sync failed:', err);
           })
-          .then(() => compileAllCompaniesNativePlaybooks(env.DB))
+          .then(() => compileAllCompaniesWithLedgerGates(env.DB))
           .then((summary) => {
             if (
+              summary.gates_run > 0 ||
               summary.overdue_actions_upserted > 0 ||
               summary.dormant_actions_upserted > 0 ||
               summary.resolved_actions > 0 ||
@@ -49,6 +52,19 @@ export default {
             ) {
               console.log('Scheduled native compile summary:', JSON.stringify(summary));
             }
+          })
+          .catch((err) => {
+            console.error('Scheduled native compile failed:', err);
+          })
+          .then(() => reconcileActionAlerts(env.DB, MAX_SCHEDULED_RETRIES))
+          .then(() => deliverPendingAlertEmails(env))
+          .then((summary) => {
+            if (summary.checked > 0) {
+              console.log('Scheduled alert email summary:', JSON.stringify(summary));
+            }
+          })
+          .catch((err) => {
+            console.error('Scheduled alert delivery failed:', err);
           }),
       ]),
     );

@@ -218,6 +218,9 @@ export async function executeAndPersistPipelineRun(
           draftJson: JSON.stringify(act.draft),
           scheduledFor: null,
           runId: input.runId,
+          // Engine actions are gated by the engine's own versioned checks inside this run
+          dqRunId: input.runId,
+          ruleVersion: null,
           createdAt: finishedAt,
           updatedAt: finishedAt,
         });
@@ -232,6 +235,7 @@ export async function executeAndPersistPipelineRun(
             urgency: act.urgency,
             evidenceJson: JSON.stringify(act.evidence),
             runId: input.runId,
+            dqRunId: input.runId,
             updatedAt: finishedAt,
           })
           .where(and(eq(actions.companyId, input.companyId), eq(actions.id, act.id)));

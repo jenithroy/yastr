@@ -22,6 +22,7 @@ import { requireAuth } from '../middleware/auth.js';
 import { getPrincipal, sendGovernedJson } from '../middleware/policy.js';
 import { claimActionForSend, releaseClaimedAction } from '../services/action-dispatcher.js';
 import { DailySendLimitError, sendApprovedEmail } from '../services/mailer.js';
+import { buildProvenance, loadDqRuns } from '../services/provenance.js';
 
 export const actionRoutes = new Hono<AppContextEnv>();
 
@@ -97,6 +98,12 @@ actionRoutes.get('/actions', requireAuth, async (c) => {
         ])
       : [[], []];
 
+  const dqRuns = await loadDqRuns(
+    c.env.DB,
+    principal.company_id,
+    rows.map((r) => r.dqRunId),
+  );
+
   const outcomesByAction = new Map<string, typeof outcomeRows>();
   for (const o of outcomeRows) {
     const list = outcomesByAction.get(o.actionId) ?? [];
@@ -153,6 +160,7 @@ actionRoutes.get('/actions', requireAuth, async (c) => {
       draft: JSON.parse(r.draftJson),
       scheduled_for: r.scheduledFor,
       run_id: r.runId,
+      provenance: buildProvenance(r, dqRuns),
       created_at: r.createdAt,
       updated_at: r.updatedAt,
       latest_decision: latestDec

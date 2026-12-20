@@ -132,7 +132,7 @@ export function RulesPage({ role }: { role: Role }) {
       <CsvImporter onImported={() => void loadRules()} />
 
       {/* Identity Crosswalk & DQ Circuit Breakers (SPEC 03) */}
-      <CrosswalkPanel canManage={canEdit} />
+      <CrosswalkPanel canManage={canEdit} canOverride={role === 'owner'} />
 
       {/* Compiled Playbook Rules */}
       <div className="space-y-4">

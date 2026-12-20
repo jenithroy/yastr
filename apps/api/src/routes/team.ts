@@ -9,6 +9,7 @@ import { randomId, randomToken, sha256Hex } from '../lib/crypto.js';
 import { writeAuditEvent } from '../middleware/audit.js';
 import { requireAuth } from '../middleware/auth.js';
 import { getPrincipal, sendGovernedJson } from '../middleware/policy.js';
+import { DqThresholdsSchema, getDqThresholds } from '../services/dq-gates.js';
 
 const CreateInviteSchema = z.object({
   email: z.string().trim().email().max(254),
@@ -37,9 +38,10 @@ const UpdateCompanySettingsSchema = z
   .object({
     name: z.string().trim().min(1).max(120).optional(),
     daily_email_limit: z.number().int().min(1).max(5000).optional(),
+    dq_thresholds: DqThresholdsSchema.partial().strict().optional(),
   })
-  .refine((d) => d.name !== undefined || d.daily_email_limit !== undefined, {
-    message: 'At least one field (name, daily_email_limit) is required',
+  .refine((d) => d.name !== undefined || d.daily_email_limit !== undefined || d.dq_thresholds !== undefined, {
+    message: 'At least one field (name, daily_email_limit, dq_thresholds) is required',
   });
 
 export const teamRoutes = new Hono<AppContextEnv>();
@@ -359,6 +361,7 @@ teamRoutes.get('/company/settings', requireAuth, async (c) => {
     id: company.id,
     name: company.name,
     daily_email_limit: company.dailyEmailLimit,
+    dq_thresholds: await getDqThresholds(c.env.DB, principal.company_id),
     created_at: company.createdAt,
   });
 });
@@ -391,10 +394,18 @@ teamRoutes.patch('/company/settings', requireAuth, async (c) => {
 
   const nextName = parsed.data.name ?? existing.name;
   const nextDailyLimit = parsed.data.daily_email_limit ?? existing.dailyEmailLimit;
+  const currentThresholds = await getDqThresholds(c.env.DB, principal.company_id);
+  const nextThresholds = parsed.data.dq_thresholds
+    ? DqThresholdsSchema.parse({ ...currentThresholds, ...parsed.data.dq_thresholds })
+    : currentThresholds;
 
   await db
     .update(companies)
-    .set({ name: nextName, dailyEmailLimit: nextDailyLimit })
+    .set({
+      name: nextName,
+      dailyEmailLimit: nextDailyLimit,
+      ...(parsed.data.dq_thresholds ? { dqConfigJson: JSON.stringify(nextThresholds) } : {}),
+    })
     .where(eq(companies.id, principal.company_id));
 
   await writeAuditEvent(c.env.DB, {
@@ -404,13 +415,18 @@ teamRoutes.patch('/company/settings', requireAuth, async (c) => {
     eventType: 'company_settings_updated',
     resourceType: 'company',
     resourceId: principal.company_id,
-    metadata: { name: nextName, daily_email_limit: nextDailyLimit },
+    metadata: {
+      name: nextName,
+      daily_email_limit: nextDailyLimit,
+      ...(parsed.data.dq_thresholds ? { dq_thresholds_before: currentThresholds, dq_thresholds: nextThresholds } : {}),
+    },
   });
 
   return sendGovernedJson(c, {
     id: existing.id,
     name: nextName,
     daily_email_limit: nextDailyLimit,
+    dq_thresholds: nextThresholds,
     created_at: existing.createdAt,
   });
 });

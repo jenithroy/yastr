@@ -5,6 +5,7 @@ import { randomId } from './lib/crypto.js';
 import { SESSION_COOKIE_NAME } from './middleware/auth.js';
 import { accountingRoutes } from './routes/accounting.js';
 import { actionRoutes } from './routes/actions.js';
+import { alertRoutes } from './routes/alerts.js';
 import { authRoutes } from './routes/auth.js';
 import { brainRoutes } from './routes/brain.js';
 import { crmRoutes } from './routes/crm.js';
@@ -60,6 +61,7 @@ export function createApp() {
   const v1 = new Hono<AppContextEnv>();
   v1.route('/', authRoutes);
   v1.route('/', brainRoutes);
+  v1.route('/', alertRoutes);
   v1.route('/', crmRoutes);
   v1.route('/', ontologyRoutes);
   v1.route('/', objectRoutes);
