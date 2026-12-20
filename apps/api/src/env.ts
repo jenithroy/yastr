@@ -26,6 +26,13 @@ export interface Env {
   MS_OAUTH_TENANT_ID?: string;
   GOOGLE_OAUTH_CLIENT_ID?: string;
   GOOGLE_OAUTH_CLIENT_SECRET?: string;
+  XERO_CLIENT_ID?: string;
+  XERO_CLIENT_SECRET?: string;
+  QBO_CLIENT_ID?: string;
+  QBO_CLIENT_SECRET?: string;
+  QBO_ENVIRONMENT?: string; // 'sandbox' | 'production'
+  SAGE_CLIENT_ID?: string;
+  SAGE_CLIENT_SECRET?: string;
   DAILY_EMAIL_LIMIT?: string;
   ENGINE_URL?: string;
   ENGINE_INTERNAL_TOKEN?: string;

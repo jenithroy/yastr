@@ -1,5 +1,6 @@
 import { createApp } from './app.js';
 import type { Env } from './env.js';
+import { syncAllAccountingConnections } from './services/accounting-sync.js';
 import { dispatchDueScheduledActions } from './services/action-dispatcher.js';
 import { pruneExpiredAuthRecords } from './services/auth-hygiene.js';
 import { compileAllCompaniesNativePlaybooks } from './services/native-compiler.js';
@@ -34,6 +35,11 @@ export default {
             summary.rate_limits_deleted > 0
           ) {
             console.log('Scheduled auth hygiene summary:', JSON.stringify(summary));
+          }
+        }),
+        syncAllAccountingConnections(env).then((summary) => {
+          if (summary.connections_checked > 0) {
+            console.log('Scheduled accounting sync summary:', JSON.stringify(summary));
           }
         }),
       ]),

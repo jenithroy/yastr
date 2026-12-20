@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  Activity,
   Copy,
   KeyRound,
+  Landmark,
+  Lock,
   Mail,
+  RefreshCw,
   ScrollText,
   Send,
   Settings,
@@ -14,16 +18,36 @@ import type { Role } from '@yastr/ontology';
 import {
   api,
   ApiError,
+  type AccountingIntegrationsPayload,
+  type AccountingProvider,
   type ApiKeyItem,
   type AuditEventItem,
   type CompanySettingsPayload,
+  type DataCheckItem,
   type EmailIntegrationPayload,
+  type HealthPayload,
+  type PipelineRunItem,
   type TeamPayload,
 } from '../lib/api';
 import { formatDateTime } from '../lib/utils';
 import { Badge, Button, Card, Input } from '../components/ui';
 
-type SettingsTab = 'team' | 'email' | 'workspace' | 'audit';
+type SettingsTab = 'team' | 'accounting' | 'email' | 'workspace' | 'audit' | 'health';
+
+const ACCOUNTING_LABELS: Record<AccountingProvider, { title: string; subtitle: string }> = {
+  xero: {
+    title: 'Xero',
+    subtitle: 'Pulls contacts, ACCREC sales invoices, and payments via Xero OAuth 2.0.',
+  },
+  quickbooks: {
+    title: 'QuickBooks Online',
+    subtitle: 'Pulls customers, invoices, and linked payments via Intuit QBO API.',
+  },
+  sage: {
+    title: 'Sage Business Cloud',
+    subtitle: 'Pulls UK customer contacts, sales invoices, and contact payments via Sage v3.1.',
+  },
+};
 
 export function SettingsPage({
   currentUserId,
@@ -43,6 +67,10 @@ export function SettingsPage({
   const [inviteRepCode, setInviteRepCode] = useState('');
   const [latestInviteToken, setLatestInviteToken] = useState<string | null>(null);
   const [inviting, setInviting] = useState(false);
+
+  // Accounting / ERP state
+  const [accountingInfo, setAccountingInfo] = useState<AccountingIntegrationsPayload | null>(null);
+  const [syncingProvider, setSyncingProvider] = useState<AccountingProvider | null>(null);
 
   // Email integration state
   const [emailInfo, setEmailInfo] = useState<EmailIntegrationPayload | null>(null);
@@ -64,6 +92,14 @@ export function SettingsPage({
   const [auditFilter, setAuditFilter] = useState('');
   const [loadingAudit, setLoadingAudit] = useState(false);
 
+  // System health & security state
+  const [health, setHealth] = useState<HealthPayload | null>(null);
+  const [runs, setRuns] = useState<PipelineRunItem[]>([]);
+  const [checks, setChecks] = useState<DataCheckItem[]>([]);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [changingPassword, setChangingPassword] = useState(false);
+
   const loadTeam = useCallback(async () => {
     try {
       const res = await api.listTeam();
@@ -79,6 +115,15 @@ export function SettingsPage({
       setEmailInfo(res.data);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to load email integration');
+    }
+  }, []);
+
+  const loadAccounting = useCallback(async () => {
+    try {
+      const res = await api.getAccountingIntegrations();
+      setAccountingInfo(res.data);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to load accounting integrations');
     }
   }, []);
 
@@ -114,14 +159,27 @@ export function SettingsPage({
     [auditFilter],
   );
 
+  const loadHealth = useCallback(async () => {
+    try {
+      const [hRes, rRes, cRes] = await Promise.all([api.getHealth(), api.listRuns(), api.listChecks()]);
+      setHealth(hRes.data);
+      setRuns(rRes.data);
+      setChecks(cRes.data);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to load system health');
+    }
+  }, []);
+
   useEffect(() => {
     setError(null);
     setBanner(null);
     if (tab === 'team') void loadTeam();
+    if (tab === 'accounting') void loadAccounting();
     if (tab === 'email') void loadEmail();
     if (tab === 'workspace') void loadWorkspace();
     if (tab === 'audit') void loadAudit({ append: false, cursor: null });
-  }, [tab, loadTeam, loadEmail, loadWorkspace, loadAudit]);
+    if (tab === 'health') void loadHealth();
+  }, [tab, loadTeam, loadAccounting, loadEmail, loadWorkspace, loadAudit, loadHealth]);
 
   async function handleInvite(e: React.FormEvent) {
     e.preventDefault();
@@ -170,6 +228,57 @@ export function SettingsPage({
       );
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to update user');
+    }
+  }
+
+  async function handleConnectAccounting(provider: AccountingProvider) {
+    setError(null);
+    try {
+      const res = await api.connectAccountingProvider(provider);
+      window.location.href = res.data.authorize_url;
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : `Failed to start ${provider} OAuth`);
+    }
+  }
+
+  async function handleSyncAccounting(provider: AccountingProvider) {
+    setSyncingProvider(provider);
+    setError(null);
+    setBanner(null);
+    try {
+      const res = await api.syncAccountingProvider(provider);
+      await loadAccounting();
+      setBanner(
+        `Synced ${ACCOUNTING_LABELS[provider].title}: ${res.data.customers_synced} customers, ${res.data.invoices_synced} invoices, ${res.data.payments_synced} payments (${res.data.outcomes_recovered} £ outcomes recovered).`,
+      );
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : `Failed to sync ${provider}`);
+    } finally {
+      setSyncingProvider(null);
+    }
+  }
+
+  async function handleToggleAccountingSync(provider: AccountingProvider, nextEnabled: boolean) {
+    setError(null);
+    try {
+      await api.toggleAccountingSync(provider, nextEnabled);
+      await loadAccounting();
+      setBanner(
+        `${ACCOUNTING_LABELS[provider].title} scheduled auto-sync ${nextEnabled ? 'enabled' : 'paused'}.`,
+      );
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to update sync setting');
+    }
+  }
+
+  async function handleDisconnectAccounting(provider: AccountingProvider) {
+    setError(null);
+    try {
+      await api.disconnectAccountingProvider(provider);
+      await loadAccounting();
+      setBanner(`${ACCOUNTING_LABELS[provider].title} disconnected and tokens cleared.`);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : `Failed to disconnect ${provider}`);
     }
   }
 
@@ -259,6 +368,26 @@ export function SettingsPage({
     }
   }
 
+  async function handleChangePassword(e: React.FormEvent) {
+    e.preventDefault();
+    setChangingPassword(true);
+    setError(null);
+    setBanner(null);
+    try {
+      await api.changePassword({
+        current_password: currentPassword,
+        new_password: newPassword,
+      });
+      setCurrentPassword('');
+      setNewPassword('');
+      setBanner('Password updated. All other active sessions have been revoked.');
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to change password');
+    } finally {
+      setChangingPassword(false);
+    }
+  }
+
   function copyText(text: string) {
     void navigator.clipboard?.writeText(text);
     setBanner('Copied to clipboard.');
@@ -278,9 +407,11 @@ export function SettingsPage({
           {(
             [
               { id: 'team', label: 'Team & Invites', icon: Users },
+              { id: 'accounting', label: 'Accounting / ERP', icon: Landmark },
               { id: 'email', label: 'Email Delivery', icon: Mail },
               { id: 'workspace', label: 'Workspace & API Keys', icon: Settings },
               { id: 'audit', label: 'Audit Log', icon: ScrollText },
+              { id: 'health', label: 'Health & Security', icon: Activity },
             ] as const
           ).map(({ id, label, icon: Icon }) => (
             <button
@@ -439,6 +570,142 @@ export function SettingsPage({
               </div>
             </Card>
           )}
+        </div>
+      )}
+
+      {/* ACCOUNTING / ERP TAB */}
+      {tab === 'accounting' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+            {(accountingInfo?.connections ?? []).map((conn) => {
+              const meta = ACCOUNTING_LABELS[conn.provider];
+              const isConnected = conn.status === 'connected' || conn.status === 'error';
+              return (
+                <Card key={conn.provider} className="p-5 flex flex-col justify-between gap-4">
+                  <div className="space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <h2 className="text-sm font-semibold text-slate-900">{meta.title}</h2>
+                      <Badge
+                        variant={
+                          conn.status === 'connected'
+                            ? 'success'
+                            : conn.status === 'error'
+                              ? 'high'
+                              : 'muted'
+                        }
+                      >
+                        {conn.status}
+                      </Badge>
+                    </div>
+                    <p className="text-xs text-slate-500">{meta.subtitle}</p>
+                    {conn.tenant_name && (
+                      <div className="text-[11px] font-medium text-slate-700">
+                        Org: {conn.tenant_name}
+                      </div>
+                    )}
+                    {conn.last_sync_at && (
+                      <div className="text-[11px] text-slate-400">
+                        Last sync: {formatDateTime(conn.last_sync_at)}
+                      </div>
+                    )}
+                    {conn.last_error && (
+                      <div className="rounded border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-700">
+                        {conn.last_error}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
+                    {!isConnected ? (
+                      <Button
+                        size="sm"
+                        onClick={() => void handleConnectAccounting(conn.provider)}
+                      >
+                        Connect {meta.title}
+                      </Button>
+                    ) : (
+                      <>
+                        <Button
+                          size="sm"
+                          disabled={syncingProvider === conn.provider}
+                          onClick={() => void handleSyncAccounting(conn.provider)}
+                        >
+                          <RefreshCw
+                            className={`h-3.5 w-3.5 ${syncingProvider === conn.provider ? 'animate-spin' : ''}`}
+                          />
+                          {syncingProvider === conn.provider ? 'Syncing...' : 'Sync Now'}
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() =>
+                            void handleToggleAccountingSync(conn.provider, !conn.sync_enabled)
+                          }
+                        >
+                          {conn.sync_enabled ? 'Pause Cron' : 'Resume Cron'}
+                        </Button>
+                        <Button
+                          variant="destructive"
+                          size="sm"
+                          onClick={() => void handleDisconnectAccounting(conn.provider)}
+                        >
+                          Disconnect
+                        </Button>
+                      </>
+                    )}
+                  </div>
+                </Card>
+              );
+            })}
+          </div>
+
+          <Card className="p-5 space-y-3">
+            <h2 className="text-sm font-semibold text-slate-900">Recent Accounting Sync Runs</h2>
+            {!accountingInfo || accountingInfo.recent_runs.length === 0 ? (
+              <p className="text-xs text-slate-400">
+                No accounting sync runs recorded yet. Connect Xero, QuickBooks Online, or Sage to sync customers, invoices, and payments automatically.
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-slate-200 text-[11px] uppercase text-slate-400">
+                    <tr>
+                      <th className="py-2 pr-3 font-medium">Started</th>
+                      <th className="py-2 px-2 font-medium">Provider</th>
+                      <th className="py-2 px-2 font-medium">Trigger</th>
+                      <th className="py-2 px-2 font-medium">Status</th>
+                      <th className="py-2 px-2 font-medium text-right">Customers</th>
+                      <th className="py-2 px-2 font-medium text-right">Invoices</th>
+                      <th className="py-2 px-2 font-medium text-right">Payments</th>
+                      <th className="py-2 pl-2 font-medium text-right">Recovered</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {accountingInfo.recent_runs.map((r) => (
+                      <tr key={r.id}>
+                        <td className="py-2 pr-3 text-slate-500">{formatDateTime(r.started_at)}</td>
+                        <td className="py-2 px-2 font-mono text-slate-800">{r.provider}</td>
+                        <td className="py-2 px-2">
+                          <Badge variant="muted">{r.trigger}</Badge>
+                        </td>
+                        <td className="py-2 px-2">
+                          <Badge variant={r.status === 'succeeded' ? 'success' : 'high'}>
+                            {r.status}
+                          </Badge>
+                        </td>
+                        <td className="py-2 px-2 text-right text-slate-700">{r.customers_synced}</td>
+                        <td className="py-2 px-2 text-right text-slate-700">{r.invoices_synced}</td>
+                        <td className="py-2 px-2 text-right text-slate-700">{r.payments_synced}</td>
+                        <td className="py-2 pl-2 text-right font-semibold text-emerald-700">
+                          {r.outcomes_recovered}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Card>
         </div>
       )}
 
@@ -707,6 +974,132 @@ export function SettingsPage({
             </div>
           )}
         </Card>
+      )}
+
+      {/* SYSTEM HEALTH & SECURITY TAB */}
+      {tab === 'health' && (
+        <div className="space-y-4">
+          <Card className="p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                <Activity className="h-4 w-4 text-slate-500" />
+                Live Backend Health
+              </div>
+              <div className="flex items-center gap-2">
+                {health && (
+                  <Badge variant={health.status === 'ok' ? 'success' : 'high'}>
+                    {health.status} · v{health.version}
+                  </Badge>
+                )}
+                <Button variant="outline" size="sm" onClick={() => void loadHealth()}>
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Refresh
+                </Button>
+              </div>
+            </div>
+
+            {health && (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 text-xs">
+                <div className="rounded-md border border-slate-200 bg-slate-50 p-3">
+                  <div className="text-[11px] text-slate-500">Unsent Action Queue</div>
+                  <div className="mt-1 text-lg font-semibold text-slate-900">
+                    {health.unsent_action_queue ?? 0}
+                  </div>
+                </div>
+                <div className="rounded-md border border-slate-200 bg-slate-50 p-3">
+                  <div className="text-[11px] text-slate-500">Failed Data Quality Checks</div>
+                  <div className="mt-1 text-lg font-semibold text-slate-900">
+                    {health.failed_checks ?? 0}
+                  </div>
+                </div>
+                <div className="rounded-md border border-slate-200 bg-slate-50 p-3">
+                  <div className="text-[11px] text-slate-500">Exhausted Scheduled Deliveries</div>
+                  <div
+                    className={`mt-1 text-lg font-semibold ${
+                      (health.failed_scheduled_actions ?? 0) > 0 ? 'text-rose-700' : 'text-emerald-700'
+                    }`}
+                  >
+                    {health.failed_scheduled_actions ?? 0}
+                  </div>
+                </div>
+              </div>
+            )}
+          </Card>
+
+          <Card className="p-5 space-y-4">
+            <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+              <Lock className="h-4 w-4 text-slate-500" />
+              Change Password
+            </div>
+            <form onSubmit={(e) => void handleChangePassword(e)} className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div>
+                <label className="mb-1 block text-[11px] text-slate-500">Current password</label>
+                <Input
+                  type="password"
+                  required
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] text-slate-500">New password (min 10 chars)</label>
+                <Input
+                  type="password"
+                  required
+                  minLength={10}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                />
+              </div>
+              <div className="flex items-end">
+                <Button type="submit" disabled={changingPassword}>
+                  {changingPassword ? 'Updating...' : 'Rotate Password'}
+                </Button>
+              </div>
+            </form>
+          </Card>
+
+          <Card className="p-5 space-y-3">
+            <h2 className="text-sm font-semibold text-slate-900">Recent Pipeline Runs &amp; DQ Checks</h2>
+            {runs.length === 0 ? (
+              <p className="text-xs text-slate-400">No DuckDB batch pipeline runs recorded yet.</p>
+            ) : (
+              <div className="space-y-2">
+                {runs.slice(0, 8).map((r) => (
+                  <div
+                    key={r.run_id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 px-3 py-2 text-xs"
+                  >
+                    <div>
+                      <span className="font-mono font-semibold text-slate-800">{r.run_id}</span>
+                      <span className="ml-2 text-slate-500">v{r.transform_version}</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Badge variant={r.status === 'succeeded' ? 'success' : 'high'}>{r.status}</Badge>
+                      <span className="text-slate-400">{formatDateTime(r.finished_at ?? r.started_at)}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {checks.length > 0 && (
+              <div className="grid grid-cols-1 gap-2 border-t border-slate-100 pt-3 sm:grid-cols-2">
+                {checks.map((chk) => (
+                  <div
+                    key={chk.id}
+                    className="flex items-center justify-between rounded-md border border-slate-200 px-3 py-2 text-xs"
+                  >
+                    <span className="font-mono text-slate-700">{chk.check_name}</span>
+                    <Badge variant={chk.passed ? 'success' : 'high'}>
+                      {chk.actual_value} ({chk.threshold})
+                    </Badge>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
+        </div>
       )}
     </div>
   );

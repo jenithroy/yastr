@@ -88,10 +88,14 @@ export async function decryptSecret(ciphertext: string, keyMaterial: string): Pr
   return new TextDecoder().decode(plainBuf);
 }
 
+export type OAuthStateProvider = 'graph' | 'gmail' | 'xero' | 'quickbooks' | 'sage';
+
+const VALID_OAUTH_PROVIDERS = new Set<string>(['graph', 'gmail', 'xero', 'quickbooks', 'sage']);
+
 export interface OAuthStatePayload {
   company_id: string;
   user_id: string;
-  provider: 'graph' | 'gmail';
+  provider: OAuthStateProvider;
   exp: number; // Unix epoch seconds
 }
 
@@ -135,7 +139,7 @@ export async function verifyOAuthState(
       !decoded ||
       typeof decoded.company_id !== 'string' ||
       typeof decoded.user_id !== 'string' ||
-      (decoded.provider !== 'graph' && decoded.provider !== 'gmail') ||
+      !VALID_OAUTH_PROVIDERS.has(decoded.provider) ||
       typeof decoded.exp !== 'number' ||
       decoded.exp < nowSec
     ) {

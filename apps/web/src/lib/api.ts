@@ -406,6 +406,51 @@ export interface AuditEventItem {
   created_at: string;
 }
 
+export type AccountingProvider = 'xero' | 'quickbooks' | 'sage';
+
+export interface AccountingIntegrationsPayload {
+  connections: Array<{
+    provider: AccountingProvider;
+    status: 'connected' | 'error' | 'disconnected';
+    tenant_id: string | null;
+    tenant_name: string | null;
+    sync_enabled: boolean;
+    last_sync_at: string | null;
+    last_error: string | null;
+    token_expires_at: string | null;
+    has_refresh_token: boolean;
+    updated_at: string | null;
+  }>;
+  recent_runs: Array<{
+    id: string;
+    provider: AccountingProvider;
+    trigger: 'manual' | 'cron';
+    status: 'running' | 'succeeded' | 'failed';
+    customers_synced: number;
+    invoices_synced: number;
+    payments_synced: number;
+    outcomes_recovered: number;
+    error_message: string | null;
+    started_at: string;
+    finished_at: string | null;
+  }>;
+}
+
+export interface HealthPayload {
+  status: 'ok' | 'degraded';
+  version: string;
+  last_pipeline_run?: {
+    run_id: string;
+    status: string;
+    started_at: string;
+    finished_at: string | null;
+    transform_version: string;
+  } | null;
+  failed_checks?: number;
+  unsent_action_queue?: number;
+  failed_scheduled_actions?: number;
+}
+
 export interface RecoveryAnalyticsPayload {
   totals: {
     open_impact: Money;
@@ -822,5 +867,71 @@ export const api = {
   },
   getRecoveryAnalytics() {
     return apiFetch<RecoveryAnalyticsPayload>('/analytics/recovery');
+  },
+  getAccountingIntegrations() {
+    return apiFetch<AccountingIntegrationsPayload>('/integrations/accounting');
+  },
+  connectAccountingProvider(provider: AccountingProvider) {
+    return apiFetch<{ provider: AccountingProvider; authorize_url: string; redirect_uri: string; state: string }>(
+      `/integrations/accounting/connect/${provider}`,
+      { method: 'POST' },
+    );
+  },
+  syncAccountingProvider(provider: AccountingProvider) {
+    return apiFetch<{
+      run_id: string;
+      provider: AccountingProvider;
+      status: 'succeeded' | 'failed';
+      customers_synced: number;
+      invoices_synced: number;
+      payments_synced: number;
+      outcomes_recovered: number;
+      error_message?: string;
+    }>(`/integrations/accounting/${provider}/sync`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+  toggleAccountingSync(provider: AccountingProvider, syncEnabled: boolean) {
+    return apiFetch<{ provider: AccountingProvider; sync_enabled: boolean }>(
+      `/integrations/accounting/${provider}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ sync_enabled: syncEnabled }),
+      },
+    );
+  },
+  disconnectAccountingProvider(provider: AccountingProvider) {
+    return apiFetch<{ provider: AccountingProvider; disconnected: boolean }>(
+      `/integrations/accounting/${provider}`,
+      { method: 'DELETE' },
+    );
+  },
+  acceptInvite(payload: { token: string; name: string; password: string }) {
+    return apiFetch<MePayload>('/auth/accept-invite', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  changePassword(payload: { current_password: string; new_password: string }) {
+    return apiFetch<{ password_changed: boolean }>('/auth/password/change', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  requestPasswordReset(email: string) {
+    return apiFetch<{ ok: boolean; dry_run_reset_token?: string }>('/auth/password/reset-request', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    });
+  },
+  confirmPasswordReset(payload: { token: string; new_password: string }) {
+    return apiFetch<{ password_reset: boolean }>('/auth/password/reset-confirm', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  getHealth() {
+    return apiFetch<HealthPayload>('/health');
   },
 };

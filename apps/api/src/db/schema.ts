@@ -588,3 +588,52 @@ export const apiKeys = sqliteTable(
   },
   (table) => [index('idx_api_keys_company_revoked').on(table.companyId, table.revokedAt)],
 );
+
+export const accountingConnections = sqliteTable(
+  'accounting_connections',
+  {
+    companyId: text('company_id')
+      .notNull()
+      .references(() => companies.id),
+    provider: text('provider', { enum: ['xero', 'quickbooks', 'sage'] }).notNull(),
+    tenantId: text('tenant_id'),
+    tenantName: text('tenant_name'),
+    encryptedAccessToken: text('encrypted_access_token'),
+    encryptedRefreshToken: text('encrypted_refresh_token'),
+    tokenExpiresAt: text('token_expires_at'),
+    status: text('status', { enum: ['connected', 'error', 'disconnected'] })
+      .notNull()
+      .default('connected'),
+    syncEnabled: integer('sync_enabled', { mode: 'boolean' }).notNull().default(true),
+    lastSyncAt: text('last_sync_at'),
+    lastSyncCursor: text('last_sync_cursor'),
+    lastError: text('last_error'),
+    updatedBy: text('updated_by').references(() => users.id),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.companyId, table.provider] }),
+    index('idx_accounting_conn_sync').on(table.status, table.syncEnabled),
+  ],
+);
+
+export const accountingSyncRuns = sqliteTable(
+  'accounting_sync_runs',
+  {
+    id: text('id').primaryKey(),
+    companyId: text('company_id')
+      .notNull()
+      .references(() => companies.id),
+    provider: text('provider', { enum: ['xero', 'quickbooks', 'sage'] }).notNull(),
+    trigger: text('trigger', { enum: ['manual', 'cron'] }).notNull().default('manual'),
+    status: text('status', { enum: ['running', 'succeeded', 'failed'] }).notNull(),
+    customersSynced: integer('customers_synced').notNull().default(0),
+    invoicesSynced: integer('invoices_synced').notNull().default(0),
+    paymentsSynced: integer('payments_synced').notNull().default(0),
+    outcomesRecovered: integer('outcomes_recovered').notNull().default(0),
+    errorMessage: text('error_message'),
+    startedAt: text('started_at').notNull(),
+    finishedAt: text('finished_at'),
+  },
+  (table) => [index('idx_accounting_runs_company').on(table.companyId, table.startedAt)],
+);

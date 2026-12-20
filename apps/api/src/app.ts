@@ -3,6 +3,7 @@ import { getCookie } from 'hono/cookie';
 import type { AppContextEnv } from './env.js';
 import { randomId } from './lib/crypto.js';
 import { SESSION_COOKIE_NAME } from './middleware/auth.js';
+import { accountingRoutes } from './routes/accounting.js';
 import { actionRoutes } from './routes/actions.js';
 import { authRoutes } from './routes/auth.js';
 import { crmRoutes } from './routes/crm.js';
@@ -64,6 +65,7 @@ export function createApp() {
   v1.route('/', opsRoutes);
   v1.route('/', teamRoutes);
   v1.route('/', integrationRoutes);
+  v1.route('/', accountingRoutes);
   v1.route('/', syncRoutes);
   v1.route('/', waitlistRoutes);
 
