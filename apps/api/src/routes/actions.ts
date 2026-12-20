@@ -188,13 +188,24 @@ actionRoutes.get('/actions', requireAuth, async (c) => {
     },
   });
 
+  const rawLimit = Number.parseInt(c.req.query('limit') ?? '200', 10);
+  const limit = Number.isFinite(rawLimit) ? Math.min(500, Math.max(1, rawLimit)) : 200;
+  const rawOffset = Number.parseInt(c.req.query('offset') ?? '0', 10);
+  const offset = Number.isFinite(rawOffset) ? Math.max(0, rawOffset) : 0;
+  const pagedItems = items.slice(offset, offset + limit);
+
   return sendGovernedJson(c, {
     summary: {
       open_impact: penceToGbp(openImpactPence),
       total_recovered: penceToGbp(totalRecoveredPence),
       counts_by_status: countsByStatus,
     },
-    items,
+    pagination: {
+      limit,
+      offset,
+      total: items.length,
+    },
+    items: pagedItems,
   });
 });
 
@@ -259,9 +270,14 @@ actionRoutes.post('/actions/:id/approve', requireAuth, async (c) => {
     return c.json({ error: 'Action was already claimed or processed by another request' }, 409);
   }
 
+  const decisionId = randomId('dec');
   let delivery;
   try {
-    delivery = await sendApprovedEmail(c.env, principal.company_id, finalDraft);
+    delivery = await sendApprovedEmail(c.env, principal.company_id, finalDraft, {
+      actionId: existing.id,
+      decisionId,
+      attemptNumber: Number(existing.retryCount ?? 0) + 1,
+    });
   } catch (err) {
     await releaseClaimedAction(
       c.env.DB,
@@ -277,7 +293,6 @@ actionRoutes.post('/actions/:id/approve', requireAuth, async (c) => {
   }
 
   const now = new Date().toISOString();
-  const decisionId = randomId('dec');
 
   await db.insert(actionDecisions).values({
     id: decisionId,

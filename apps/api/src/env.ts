@@ -10,6 +10,8 @@ export interface Env {
   ENGINE_CONTAINER?: DurableObjectNamespace;
   /** Optional direct fetch handler for zero-network Vitest integration tests */
   ENGINE_FETCH?: EngineFetcher;
+  /** Optional direct fetch handler for zero-network Vitest OAuth/mailer tests */
+  OAUTH_FETCH?: EngineFetcher;
   WAITLIST_LIMITER?: RateLimit;
   AUTH_LIMITER?: RateLimit;
   APP_VERSION?: string;
@@ -17,6 +19,13 @@ export interface Env {
   EMAIL_FROM?: string;
   MS_GRAPH_ACCESS_TOKEN?: string;
   GMAIL_ACCESS_TOKEN?: string;
+  TOKEN_ENCRYPTION_KEY?: string;
+  OAUTH_REDIRECT_BASE_URL?: string;
+  MS_OAUTH_CLIENT_ID?: string;
+  MS_OAUTH_CLIENT_SECRET?: string;
+  MS_OAUTH_TENANT_ID?: string;
+  GOOGLE_OAUTH_CLIENT_ID?: string;
+  GOOGLE_OAUTH_CLIENT_SECRET?: string;
   DAILY_EMAIL_LIMIT?: string;
   ENGINE_URL?: string;
   ENGINE_INTERNAL_TOKEN?: string;
@@ -24,6 +33,7 @@ export interface Env {
   WAITLIST_WEBHOOK_URL?: string;
   TURNSTILE_SECRET_KEY?: string;
   ALLOW_PUBLIC_SIGNUP?: string;
+  ALLOWED_ORIGINS?: string;
 }
 
 export interface AppVariables {

@@ -119,6 +119,9 @@ export const actions = sqliteTable(
     evidenceJson: text('evidence_json').notNull(),
     draftJson: text('draft_json').notNull(),
     scheduledFor: text('scheduled_for'),
+    retryCount: integer('retry_count').notNull().default(0),
+    nextRetryAt: text('next_retry_at'),
+    lastError: text('last_error'),
     runId: text('run_id').notNull(),
     createdAt: text('created_at').notNull(),
     updatedAt: text('updated_at').notNull(),
@@ -520,4 +523,68 @@ export const passwordResetTokens = sqliteTable(
     index('idx_password_resets_user').on(table.userId),
     index('idx_password_resets_expires').on(table.expiresAt),
   ],
+);
+
+export const emailConnections = sqliteTable('email_connections', {
+  companyId: text('company_id')
+    .primaryKey()
+    .references(() => companies.id),
+  provider: text('provider', { enum: ['dry_run', 'graph', 'gmail'] })
+    .notNull()
+    .default('dry_run'),
+  fromEmail: text('from_email'),
+  accountLabel: text('account_label'),
+  encryptedAccessToken: text('encrypted_access_token'),
+  encryptedRefreshToken: text('encrypted_refresh_token'),
+  tokenExpiresAt: text('token_expires_at'),
+  status: text('status', { enum: ['connected', 'error', 'disconnected'] })
+    .notNull()
+    .default('connected'),
+  lastError: text('last_error'),
+  updatedBy: text('updated_by').references(() => users.id),
+  updatedAt: text('updated_at').notNull(),
+});
+
+export const emailDeliveries = sqliteTable(
+  'email_deliveries',
+  {
+    id: text('id').primaryKey(),
+    companyId: text('company_id')
+      .notNull()
+      .references(() => companies.id),
+    actionId: text('action_id').references(() => actions.id),
+    decisionId: text('decision_id'),
+    provider: text('provider', { enum: ['dry_run', 'graph', 'gmail'] }).notNull(),
+    recipient: text('recipient').notNull(),
+    status: text('status', { enum: ['sent', 'failed', 'rate_limited'] }).notNull(),
+    providerMessageId: text('provider_message_id'),
+    errorMessage: text('error_message'),
+    attemptNumber: integer('attempt_number').notNull().default(1),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [
+    index('idx_email_deliveries_company_created').on(table.companyId, table.createdAt),
+    index('idx_email_deliveries_action').on(table.companyId, table.actionId),
+  ],
+);
+
+export const apiKeys = sqliteTable(
+  'api_keys',
+  {
+    id: text('id').primaryKey(),
+    companyId: text('company_id')
+      .notNull()
+      .references(() => companies.id),
+    name: text('name').notNull(),
+    keyPrefix: text('key_prefix').notNull(),
+    keyHash: text('key_hash').notNull().unique(),
+    scopesJson: text('scopes_json').notNull(),
+    lastUsedAt: text('last_used_at'),
+    revokedAt: text('revoked_at'),
+    createdBy: text('created_by')
+      .notNull()
+      .references(() => users.id),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [index('idx_api_keys_company_revoked').on(table.companyId, table.revokedAt)],
 );
