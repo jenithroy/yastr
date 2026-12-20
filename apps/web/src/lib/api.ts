@@ -7,6 +7,7 @@ import type {
   Money,
   PlaybookName,
   Principal,
+  Role,
   SourceTrace,
 } from '@yastr/ontology';
 
@@ -289,17 +290,150 @@ export interface CrmRulesPayload {
     finished_at: string | null;
   } | null;
   rules: Array<{
-    id: string;
+    id: PlaybookName;
     name: string;
     version: string;
+    enabled: boolean;
     trigger: string;
     approvers: string[];
+    config: Record<string, number>;
+    subject_template: string;
+    body_template: string;
+    updated_at: string | null;
     stats: {
       total: number;
       open: number;
       completed: number;
       recovered: Money;
     };
+  }>;
+}
+
+export interface CompilePreviewItem {
+  action_id: string;
+  playbook: PlaybookName;
+  operation: 'insert' | 'update';
+  subject_id: string;
+  subject_name: string;
+  title: string;
+  impact_pence: number;
+  urgency: ActionUrgency;
+  draft: EmailDraft;
+}
+
+export interface NativeCompilePayload {
+  dry_run: boolean;
+  overdue_actions_upserted: number;
+  overdue_actions_updated: number;
+  dormant_actions_upserted: number;
+  dormant_actions_updated: number;
+  skipped_disputed: number;
+  resolved_actions: number;
+  preview?: CompilePreviewItem[];
+}
+
+export interface TeamPayload {
+  users: Array<{
+    id: string;
+    email: string;
+    name: string;
+    role: Role;
+    rep_code: string | null;
+    active: boolean;
+    created_at: string;
+  }>;
+  pending_invitations: Array<{
+    id: string;
+    email: string;
+    role: Role;
+    rep_code: string | null;
+    invited_by: string;
+    expires_at: string;
+    created_at: string;
+  }>;
+}
+
+export interface CompanySettingsPayload {
+  id: string;
+  name: string;
+  daily_email_limit: number;
+  created_at: string;
+}
+
+export interface EmailIntegrationPayload {
+  connection: {
+    provider: 'dry_run' | 'graph' | 'gmail';
+    from_email: string | null;
+    account_label: string | null;
+    status: 'connected' | 'error' | 'disconnected';
+    last_error: string | null;
+    token_expires_at: string | null;
+    has_refresh_token: boolean;
+    updated_at: string | null;
+  };
+  recent_deliveries: Array<{
+    id: string;
+    action_id: string | null;
+    provider: string;
+    recipient: string;
+    status: 'sent' | 'failed' | 'rate_limited';
+    provider_message_id: string | null;
+    error_message: string | null;
+    attempt_number: number;
+    created_at: string;
+  }>;
+}
+
+export interface ApiKeyItem {
+  id: string;
+  name: string;
+  key_prefix: string;
+  scopes: string[];
+  last_used_at: string | null;
+  revoked_at: string | null;
+  created_by: string;
+  created_at: string;
+}
+
+export interface AuditEventItem {
+  id: string;
+  user_id: string | null;
+  role: string | null;
+  event_type: string;
+  resource_type: string;
+  resource_id: string | null;
+  metadata: Record<string, unknown> | null;
+  created_at: string;
+}
+
+export interface RecoveryAnalyticsPayload {
+  totals: {
+    open_impact: Money;
+    total_recovered: Money;
+    actions_total: number;
+    approved_count: number;
+    dismissed_count: number;
+    resolved_count: number;
+    approval_rate: number;
+  };
+  by_playbook: Array<{
+    playbook: PlaybookName;
+    open_impact: Money;
+    recovered: Money;
+    actions_total: number;
+    resolved_count: number;
+  }>;
+  by_rep: Array<{
+    rep_code: string;
+    open_impact: Money;
+    recovered: Money;
+    actions_total: number;
+    resolved_count: number;
+  }>;
+  by_week: Array<{
+    week_start: string;
+    recovered: Money;
+    outcomes_count: number;
   }>;
 }
 
@@ -529,6 +663,20 @@ export const api = {
   getCrmRules() {
     return apiFetch<CrmRulesPayload>('/crm/rules');
   },
+  updateCrmRule(
+    playbook: PlaybookName,
+    patch: {
+      enabled?: boolean;
+      config?: Record<string, number>;
+      subject_template?: string;
+      body_template?: string;
+    },
+  ) {
+    return apiFetch<Record<string, unknown>>(`/crm/rules/${encodeURIComponent(playbook)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  },
   importCrmCustomers(rows: Array<{
     name: string;
     postcode?: string;
@@ -579,14 +727,100 @@ export const api = {
       body: JSON.stringify({ rows, auto_create_customers: autoCreateCustomers }),
     });
   },
-  compileNativePlaybooks() {
-    return apiFetch<{
-      overdue_actions_upserted: number;
-      dormant_actions_upserted: number;
-      skipped_disputed: number;
-    }>('/crm/compile', {
+  compileNativePlaybooks(options?: { dry_run?: boolean; as_of_date?: string }) {
+    return apiFetch<NativeCompilePayload>('/crm/compile', {
       method: 'POST',
-      body: JSON.stringify({}),
+      body: JSON.stringify(options ?? {}),
     });
+  },
+  listTeam() {
+    return apiFetch<TeamPayload>('/team/users');
+  },
+  createInvite(payload: { email: string; role: Role; rep_code?: string | null }) {
+    return apiFetch<{
+      id: string;
+      email: string;
+      role: Role;
+      rep_code: string | null;
+      expires_at: string;
+      invite_token: string;
+    }>('/team/invites', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  revokeInvite(id: string) {
+    return apiFetch<{ id: string; revoked: boolean }>(`/team/invites/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+  updateTeamUser(id: string, patch: { name?: string; role?: Role; rep_code?: string | null; active?: boolean }) {
+    return apiFetch<{ id: string; active: boolean; role: Role; rep_code: string | null; sessions_revoked: number }>(
+      `/team/users/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      },
+    );
+  },
+  getCompanySettings() {
+    return apiFetch<CompanySettingsPayload>('/company/settings');
+  },
+  updateCompanySettings(patch: { name?: string; daily_email_limit?: number }) {
+    return apiFetch<CompanySettingsPayload>('/company/settings', {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  },
+  getEmailIntegration() {
+    return apiFetch<EmailIntegrationPayload>('/integrations/email');
+  },
+  connectEmailProvider(provider: 'graph' | 'gmail') {
+    return apiFetch<{ provider: string; authorize_url: string; redirect_uri: string; state: string }>(
+      `/integrations/email/connect/${provider}`,
+      { method: 'POST' },
+    );
+  },
+  testEmailIntegration(to?: string) {
+    return apiFetch<{ delivered: boolean; delivery: { delivery_mode: string; message_id: string; to: string } }>(
+      '/integrations/email/test',
+      {
+        method: 'POST',
+        body: JSON.stringify(to ? { to } : {}),
+      },
+    );
+  },
+  disconnectEmailIntegration() {
+    return apiFetch<{ disconnected: boolean }>('/integrations/email', {
+      method: 'DELETE',
+    });
+  },
+  listApiKeys() {
+    return apiFetch<ApiKeyItem[]>('/ops/api-keys');
+  },
+  createApiKey(name: string, scopes: Array<'sync:write' | 'read'> = ['sync:write']) {
+    return apiFetch<ApiKeyItem & { api_key: string }>('/ops/api-keys', {
+      method: 'POST',
+      body: JSON.stringify({ name, scopes }),
+    });
+  },
+  revokeApiKey(id: string) {
+    return apiFetch<{ id: string; revoked: boolean; revoked_at: string }>(
+      `/ops/api-keys/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+    );
+  },
+  listAuditEvents(params?: { event_type?: string; cursor?: string; limit?: number }) {
+    const qs = new URLSearchParams();
+    if (params?.event_type) qs.set('event_type', params.event_type);
+    if (params?.cursor) qs.set('cursor', params.cursor);
+    if (params?.limit) qs.set('limit', String(params.limit));
+    const query = qs.toString();
+    return apiFetch<{ items: AuditEventItem[]; next_cursor: string | null }>(
+      `/audit${query ? `?${query}` : ''}`,
+    );
+  },
+  getRecoveryAnalytics() {
+    return apiFetch<RecoveryAnalyticsPayload>('/analytics/recovery');
   },
 };

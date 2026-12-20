@@ -1,0 +1,713 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  Copy,
+  KeyRound,
+  Mail,
+  ScrollText,
+  Send,
+  Settings,
+  Trash2,
+  UserPlus,
+  Users,
+} from 'lucide-react';
+import type { Role } from '@yastr/ontology';
+import {
+  api,
+  ApiError,
+  type ApiKeyItem,
+  type AuditEventItem,
+  type CompanySettingsPayload,
+  type EmailIntegrationPayload,
+  type TeamPayload,
+} from '../lib/api';
+import { formatDateTime } from '../lib/utils';
+import { Badge, Button, Card, Input } from '../components/ui';
+
+type SettingsTab = 'team' | 'email' | 'workspace' | 'audit';
+
+export function SettingsPage({
+  currentUserId,
+  onCompanyNameChanged,
+}: {
+  currentUserId: string;
+  onCompanyNameChanged?: (name: string) => void;
+}) {
+  const [tab, setTab] = useState<SettingsTab>('team');
+  const [banner, setBanner] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  // Team state
+  const [team, setTeam] = useState<TeamPayload | null>(null);
+  const [inviteEmail, setInviteEmail] = useState('');
+  const [inviteRole, setInviteRole] = useState<Role>('sales_rep');
+  const [inviteRepCode, setInviteRepCode] = useState('');
+  const [latestInviteToken, setLatestInviteToken] = useState<string | null>(null);
+  const [inviting, setInviting] = useState(false);
+
+  // Email integration state
+  const [emailInfo, setEmailInfo] = useState<EmailIntegrationPayload | null>(null);
+  const [testRecipient, setTestRecipient] = useState('');
+  const [testingEmail, setTestingEmail] = useState(false);
+
+  // Workspace & API keys state
+  const [company, setCompany] = useState<CompanySettingsPayload | null>(null);
+  const [companyName, setCompanyName] = useState('');
+  const [dailyLimit, setDailyLimit] = useState(50);
+  const [savingCompany, setSavingCompany] = useState(false);
+  const [apiKeys, setApiKeys] = useState<ApiKeyItem[]>([]);
+  const [newKeyName, setNewKeyName] = useState('');
+  const [createdKeySecret, setCreatedKeySecret] = useState<string | null>(null);
+
+  // Audit log state
+  const [auditItems, setAuditItems] = useState<AuditEventItem[]>([]);
+  const [auditCursor, setAuditCursor] = useState<string | null>(null);
+  const [auditFilter, setAuditFilter] = useState('');
+  const [loadingAudit, setLoadingAudit] = useState(false);
+
+  const loadTeam = useCallback(async () => {
+    try {
+      const res = await api.listTeam();
+      setTeam(res.data);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to load team');
+    }
+  }, []);
+
+  const loadEmail = useCallback(async () => {
+    try {
+      const res = await api.getEmailIntegration();
+      setEmailInfo(res.data);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to load email integration');
+    }
+  }, []);
+
+  const loadWorkspace = useCallback(async () => {
+    try {
+      const [compRes, keysRes] = await Promise.all([api.getCompanySettings(), api.listApiKeys()]);
+      setCompany(compRes.data);
+      setCompanyName(compRes.data.name);
+      setDailyLimit(compRes.data.daily_email_limit);
+      setApiKeys(keysRes.data);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to load workspace settings');
+    }
+  }, []);
+
+  const loadAudit = useCallback(
+    async (opts?: { append?: boolean; cursor?: string | null; eventType?: string }) => {
+      setLoadingAudit(true);
+      try {
+        const res = await api.listAuditEvents({
+          event_type: (opts?.eventType ?? auditFilter).trim() || undefined,
+          cursor: opts?.cursor ?? undefined,
+          limit: 25,
+        });
+        setAuditItems((prev) => (opts?.append ? [...prev, ...res.data.items] : res.data.items));
+        setAuditCursor(res.data.next_cursor);
+      } catch (err) {
+        setError(err instanceof ApiError ? err.message : 'Failed to load audit log');
+      } finally {
+        setLoadingAudit(false);
+      }
+    },
+    [auditFilter],
+  );
+
+  useEffect(() => {
+    setError(null);
+    setBanner(null);
+    if (tab === 'team') void loadTeam();
+    if (tab === 'email') void loadEmail();
+    if (tab === 'workspace') void loadWorkspace();
+    if (tab === 'audit') void loadAudit({ append: false, cursor: null });
+  }, [tab, loadTeam, loadEmail, loadWorkspace, loadAudit]);
+
+  async function handleInvite(e: React.FormEvent) {
+    e.preventDefault();
+    setInviting(true);
+    setError(null);
+    setBanner(null);
+    setLatestInviteToken(null);
+    try {
+      const res = await api.createInvite({
+        email: inviteEmail.trim(),
+        role: inviteRole,
+        rep_code: inviteRole === 'sales_rep' ? inviteRepCode.trim() : null,
+      });
+      setLatestInviteToken(res.data.invite_token);
+      setInviteEmail('');
+      setInviteRepCode('');
+      setBanner(`Invitation created for ${res.data.email}. Share the one-time invite token below.`);
+      await loadTeam();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to create invite');
+    } finally {
+      setInviting(false);
+    }
+  }
+
+  async function handleRevokeInvite(id: string) {
+    setError(null);
+    try {
+      await api.revokeInvite(id);
+      await loadTeam();
+      setBanner('Invitation revoked.');
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to revoke invite');
+    }
+  }
+
+  async function handleToggleUserActive(id: string, nextActive: boolean) {
+    setError(null);
+    try {
+      const res = await api.updateTeamUser(id, { active: nextActive });
+      await loadTeam();
+      setBanner(
+        nextActive
+          ? 'User re-activated.'
+          : `User deactivated (${res.data.sessions_revoked} active session(s) revoked).`,
+      );
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to update user');
+    }
+  }
+
+  async function handleConnectProvider(provider: 'graph' | 'gmail') {
+    setError(null);
+    try {
+      const res = await api.connectEmailProvider(provider);
+      window.location.href = res.data.authorize_url;
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : `Failed to start ${provider} OAuth`);
+    }
+  }
+
+  async function handleTestEmail(e: React.FormEvent) {
+    e.preventDefault();
+    setTestingEmail(true);
+    setError(null);
+    setBanner(null);
+    try {
+      const res = await api.testEmailIntegration(testRecipient.trim() || undefined);
+      setBanner(
+        `Test email sent to ${res.data.delivery.to} via ${res.data.delivery.delivery_mode} (id: ${res.data.delivery.message_id}).`,
+      );
+      await loadEmail();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Test email failed');
+    } finally {
+      setTestingEmail(false);
+    }
+  }
+
+  async function handleDisconnectEmail() {
+    setError(null);
+    try {
+      await api.disconnectEmailIntegration();
+      await loadEmail();
+      setBanner('Email integration disconnected and tokens cleared.');
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to disconnect email');
+    }
+  }
+
+  async function handleSaveCompany(e: React.FormEvent) {
+    e.preventDefault();
+    setSavingCompany(true);
+    setError(null);
+    setBanner(null);
+    try {
+      const res = await api.updateCompanySettings({
+        name: companyName.trim(),
+        daily_email_limit: Number(dailyLimit),
+      });
+      setCompany(res.data);
+      onCompanyNameChanged?.(res.data.name);
+      setBanner('Workspace settings updated.');
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to save workspace settings');
+    } finally {
+      setSavingCompany(false);
+    }
+  }
+
+  async function handleCreateApiKey(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newKeyName.trim()) return;
+    setError(null);
+    setCreatedKeySecret(null);
+    try {
+      const res = await api.createApiKey(newKeyName.trim(), ['sync:write']);
+      setCreatedKeySecret(res.data.api_key);
+      setNewKeyName('');
+      await loadWorkspace();
+      setBanner(`Created API key "${res.data.name}". Copy the secret now — it will not be shown again.`);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to create API key');
+    }
+  }
+
+  async function handleRevokeApiKey(id: string) {
+    setError(null);
+    try {
+      await api.revokeApiKey(id);
+      await loadWorkspace();
+      setBanner('API key revoked.');
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to revoke API key');
+    }
+  }
+
+  function copyText(text: string) {
+    void navigator.clipboard?.writeText(text);
+    setBanner('Copied to clipboard.');
+  }
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h1 className="text-lg font-semibold text-slate-900">Workspace Settings</h1>
+          <p className="text-xs text-slate-500">
+            Manage team access, per-tenant email OAuth delivery, ERP sync API keys, and audit logs.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1 rounded-lg border border-slate-200 bg-white p-1">
+          {(
+            [
+              { id: 'team', label: 'Team & Invites', icon: Users },
+              { id: 'email', label: 'Email Delivery', icon: Mail },
+              { id: 'workspace', label: 'Workspace & API Keys', icon: Settings },
+              { id: 'audit', label: 'Audit Log', icon: ScrollText },
+            ] as const
+          ).map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setTab(id)}
+              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
+                tab === id ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              <Icon className="h-3.5 w-3.5" />
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {banner && (
+        <div className="rounded-md border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-800">
+          {banner}
+        </div>
+      )}
+
+      {error && (
+        <div className="rounded-md border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-700">
+          {error}
+        </div>
+      )}
+
+      {/* TEAM TAB */}
+      {tab === 'team' && (
+        <div className="space-y-4">
+          <Card className="p-5 space-y-4">
+            <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+              <UserPlus className="h-4 w-4 text-slate-500" />
+              Invite Team Member
+            </div>
+            <form onSubmit={(e) => void handleInvite(e)} className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+              <Input
+                type="email"
+                required
+                placeholder="teammate@company.co.uk"
+                value={inviteEmail}
+                onChange={(e) => setInviteEmail(e.target.value)}
+              />
+              <select
+                value={inviteRole}
+                onChange={(e) => setInviteRole(e.target.value as Role)}
+                className="h-9 rounded-md border border-slate-200 bg-white px-3 text-sm text-slate-900 focus:border-slate-400 focus:outline-none"
+              >
+                <option value="sales_rep">sales_rep</option>
+                <option value="credit_control">credit_control</option>
+                <option value="owner">owner</option>
+                <option value="admin">admin</option>
+              </select>
+              <Input
+                placeholder={inviteRole === 'sales_rep' ? 'Rep code (required, e.g. REP_C)' : 'Rep code (optional)'}
+                required={inviteRole === 'sales_rep'}
+                value={inviteRepCode}
+                onChange={(e) => setInviteRepCode(e.target.value)}
+              />
+              <Button type="submit" disabled={inviting}>
+                {inviting ? 'Inviting...' : 'Create Invite'}
+              </Button>
+            </form>
+
+            {latestInviteToken && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs">
+                <div className="min-w-0">
+                  <span className="font-semibold text-amber-900">One-time invite token: </span>
+                  <span className="font-mono text-amber-800 break-all">{latestInviteToken}</span>
+                </div>
+                <Button variant="outline" size="sm" onClick={() => copyText(latestInviteToken)}>
+                  <Copy className="h-3.5 w-3.5" />
+                  Copy
+                </Button>
+              </div>
+            )}
+          </Card>
+
+          <Card className="p-5 space-y-3">
+            <h2 className="text-sm font-semibold text-slate-900">Active &amp; Deactivated Members</h2>
+            {!team ? (
+              <p className="text-xs text-slate-400">Loading team...</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-slate-200 text-[11px] uppercase text-slate-400">
+                    <tr>
+                      <th className="py-2 pr-3 font-medium">Name</th>
+                      <th className="py-2 px-2 font-medium">Email</th>
+                      <th className="py-2 px-2 font-medium">Role</th>
+                      <th className="py-2 px-2 font-medium">Rep Code</th>
+                      <th className="py-2 px-2 font-medium">Status</th>
+                      <th className="py-2 pl-2 font-medium text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {team.users.map((u) => (
+                      <tr key={u.id}>
+                        <td className="py-2.5 pr-3 font-medium text-slate-900">{u.name}</td>
+                        <td className="py-2.5 px-2 text-slate-600">{u.email}</td>
+                        <td className="py-2.5 px-2">
+                          <Badge variant="muted">{u.role}</Badge>
+                        </td>
+                        <td className="py-2.5 px-2 font-mono text-slate-500">{u.rep_code ?? '—'}</td>
+                        <td className="py-2.5 px-2">
+                          <Badge variant={u.active ? 'success' : 'high'}>
+                            {u.active ? 'Active' : 'Inactive'}
+                          </Badge>
+                        </td>
+                        <td className="py-2.5 pl-2 text-right">
+                          {u.id !== currentUserId && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => void handleToggleUserActive(u.id, !u.active)}
+                            >
+                              {u.active ? 'Deactivate' : 'Reactivate'}
+                            </Button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Card>
+
+          {team && team.pending_invitations.length > 0 && (
+            <Card className="p-5 space-y-3">
+              <h2 className="text-sm font-semibold text-slate-900">Pending Invitations</h2>
+              <div className="space-y-2">
+                {team.pending_invitations.map((inv) => (
+                  <div
+                    key={inv.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 px-3 py-2 text-xs"
+                  >
+                    <div>
+                      <span className="font-medium text-slate-900">{inv.email}</span>
+                      <span className="ml-2 text-slate-500">
+                        {inv.role}
+                        {inv.rep_code ? ` · ${inv.rep_code}` : ''}
+                      </span>
+                      <span className="ml-2 text-[11px] text-slate-400">
+                        expires {formatDateTime(inv.expires_at)}
+                      </span>
+                    </div>
+                    <Button variant="outline" size="sm" onClick={() => void handleRevokeInvite(inv.id)}>
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Revoke
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            </Card>
+          )}
+        </div>
+      )}
+
+      {/* EMAIL DELIVERY TAB */}
+      {tab === 'email' && (
+        <div className="space-y-4">
+          <Card className="p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900">Per-Tenant Email Connection</h2>
+                <p className="text-xs text-slate-500">
+                  Connect Microsoft 365 (Graph) or Google Workspace (Gmail) with AES-GCM encrypted OAuth tokens.
+                </p>
+              </div>
+              {emailInfo && (
+                <Badge
+                  variant={
+                    emailInfo.connection.status === 'connected'
+                      ? 'success'
+                      : emailInfo.connection.status === 'error'
+                        ? 'high'
+                        : 'muted'
+                  }
+                >
+                  {emailInfo.connection.provider} · {emailInfo.connection.status}
+                </Badge>
+              )}
+            </div>
+
+            {emailInfo?.connection.last_error && (
+              <div className="rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                Last error: {emailInfo.connection.last_error}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="default" size="sm" onClick={() => void handleConnectProvider('graph')}>
+                Connect Microsoft 365 (Graph)
+              </Button>
+              <Button variant="outline" size="sm" onClick={() => void handleConnectProvider('gmail')}>
+                Connect Google Workspace (Gmail)
+              </Button>
+              {emailInfo && emailInfo.connection.provider !== 'dry_run' && (
+                <Button variant="destructive" size="sm" onClick={() => void handleDisconnectEmail()}>
+                  Disconnect
+                </Button>
+              )}
+            </div>
+
+            <form onSubmit={(e) => void handleTestEmail(e)} className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-4">
+              <Input
+                type="email"
+                placeholder="Test recipient email (defaults to your account)"
+                value={testRecipient}
+                onChange={(e) => setTestRecipient(e.target.value)}
+                className="max-w-xs"
+              />
+              <Button type="submit" variant="outline" size="sm" disabled={testingEmail}>
+                <Send className="h-3.5 w-3.5" />
+                {testingEmail ? 'Sending...' : 'Send Test Email'}
+              </Button>
+            </form>
+          </Card>
+
+          <Card className="p-5 space-y-3">
+            <h2 className="text-sm font-semibold text-slate-900">Recent Delivery Attempts</h2>
+            {!emailInfo || emailInfo.recent_deliveries.length === 0 ? (
+              <p className="text-xs text-slate-400">No email deliveries logged yet.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-slate-200 text-[11px] uppercase text-slate-400">
+                    <tr>
+                      <th className="py-2 pr-3 font-medium">Time</th>
+                      <th className="py-2 px-2 font-medium">Recipient</th>
+                      <th className="py-2 px-2 font-medium">Provider</th>
+                      <th className="py-2 px-2 font-medium">Status</th>
+                      <th className="py-2 pl-2 font-medium">Details</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {emailInfo.recent_deliveries.map((d) => (
+                      <tr key={d.id}>
+                        <td className="py-2 pr-3 text-slate-500">{formatDateTime(d.created_at)}</td>
+                        <td className="py-2 px-2 font-medium text-slate-800">{d.recipient}</td>
+                        <td className="py-2 px-2 font-mono text-slate-600">{d.provider}</td>
+                        <td className="py-2 px-2">
+                          <Badge variant={d.status === 'sent' ? 'success' : 'high'}>{d.status}</Badge>
+                        </td>
+                        <td className="py-2 pl-2 font-mono text-[11px] text-slate-500">
+                          {d.error_message ?? d.provider_message_id ?? '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Card>
+        </div>
+      )}
+
+      {/* WORKSPACE & API KEYS TAB */}
+      {tab === 'workspace' && (
+        <div className="space-y-4">
+          <Card className="p-5 space-y-4">
+            <h2 className="text-sm font-semibold text-slate-900">Company Settings</h2>
+            <form onSubmit={(e) => void handleSaveCompany(e)} className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div>
+                <label className="mb-1 block text-[11px] text-slate-500">Company Name</label>
+                <Input value={companyName} onChange={(e) => setCompanyName(e.target.value)} required />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] text-slate-500">Daily Email Send Limit</label>
+                <Input
+                  type="number"
+                  min={1}
+                  max={5000}
+                  value={dailyLimit}
+                  onChange={(e) => setDailyLimit(Number(e.target.value) || 1)}
+                  required
+                />
+              </div>
+              <div className="flex items-end">
+                <Button type="submit" disabled={savingCompany || !company}>
+                  {savingCompany ? 'Saving...' : 'Save Settings'}
+                </Button>
+              </div>
+            </form>
+          </Card>
+
+          <Card className="p-5 space-y-4">
+            <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+              <KeyRound className="h-4 w-4 text-slate-500" />
+              ERP Sync API Keys
+            </div>
+
+            <form onSubmit={(e) => void handleCreateApiKey(e)} className="flex flex-wrap items-center gap-2">
+              <Input
+                placeholder="Key name (e.g. Sage 200 Nightly Sync)"
+                value={newKeyName}
+                onChange={(e) => setNewKeyName(e.target.value)}
+                className="max-w-sm"
+                required
+              />
+              <Button type="submit" size="sm">
+                Create sync:write Key
+              </Button>
+            </form>
+
+            {createdKeySecret && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs">
+                <div className="min-w-0">
+                  <span className="font-semibold text-amber-900">Secret API Key (copy once): </span>
+                  <span className="font-mono text-amber-800 break-all">{createdKeySecret}</span>
+                </div>
+                <Button variant="outline" size="sm" onClick={() => copyText(createdKeySecret)}>
+                  <Copy className="h-3.5 w-3.5" />
+                  Copy
+                </Button>
+              </div>
+            )}
+
+            <div className="space-y-2">
+              {apiKeys.length === 0 ? (
+                <p className="text-xs text-slate-400">No API keys created yet.</p>
+              ) : (
+                apiKeys.map((k) => (
+                  <div
+                    key={k.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 px-3 py-2 text-xs"
+                  >
+                    <div>
+                      <span className="font-medium text-slate-900">{k.name}</span>
+                      <span className="ml-2 font-mono text-slate-500">{k.key_prefix}••••</span>
+                      <span className="ml-2 text-[11px] text-slate-400">
+                        {k.last_used_at ? `last used ${formatDateTime(k.last_used_at)}` : 'never used'}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Badge variant={k.revoked_at ? 'high' : 'success'}>
+                        {k.revoked_at ? 'Revoked' : k.scopes.join(', ')}
+                      </Badge>
+                      {!k.revoked_at && (
+                        <Button variant="outline" size="sm" onClick={() => void handleRevokeApiKey(k.id)}>
+                          Revoke
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </Card>
+        </div>
+      )}
+
+      {/* AUDIT LOG TAB */}
+      {tab === 'audit' && (
+        <Card className="p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-slate-900">Append-Only Audit Trail</h2>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void loadAudit({ append: false, cursor: null });
+              }}
+              className="flex items-center gap-2"
+            >
+              <Input
+                placeholder="Filter by event_type (e.g. send_email)"
+                value={auditFilter}
+                onChange={(e) => setAuditFilter(e.target.value)}
+                className="w-60"
+              />
+              <Button type="submit" variant="outline" size="sm" disabled={loadingAudit}>
+                Filter
+              </Button>
+            </form>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-slate-200 text-[11px] uppercase text-slate-400">
+                <tr>
+                  <th className="py-2 pr-3 font-medium">Timestamp</th>
+                  <th className="py-2 px-2 font-medium">Event</th>
+                  <th className="py-2 px-2 font-medium">Role</th>
+                  <th className="py-2 px-2 font-medium">Resource</th>
+                  <th className="py-2 pl-2 font-medium">Metadata</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {auditItems.map((ev) => (
+                  <tr key={ev.id}>
+                    <td className="py-2 pr-3 whitespace-nowrap text-slate-500">
+                      {formatDateTime(ev.created_at)}
+                    </td>
+                    <td className="py-2 px-2 font-mono text-slate-800">{ev.event_type}</td>
+                    <td className="py-2 px-2">
+                      <Badge variant="muted">{ev.role ?? 'system'}</Badge>
+                    </td>
+                    <td className="py-2 px-2 font-mono text-slate-600">
+                      {ev.resource_type}
+                      {ev.resource_id ? `:${ev.resource_id.slice(0, 12)}` : ''}
+                    </td>
+                    <td className="py-2 pl-2 font-mono text-[11px] text-slate-500 max-w-md truncate">
+                      {ev.metadata ? JSON.stringify(ev.metadata) : '—'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {auditCursor && (
+            <div className="flex justify-center pt-2">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={loadingAudit}
+                onClick={() => void loadAudit({ append: true, cursor: auditCursor })}
+              >
+                {loadingAudit ? 'Loading...' : 'Load Older Events'}
+              </Button>
+            </div>
+          )}
+        </Card>
+      )}
+    </div>
+  );
+}

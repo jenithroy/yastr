@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react';
 import {
   Activity,
+  BarChart3,
   Building2,
   CheckSquare,
   Code2,
   Inbox,
   LogOut,
+  Settings,
   ShieldCheck,
 } from 'lucide-react';
 import {
@@ -17,15 +19,17 @@ import {
 import { formatDateTime } from './lib/utils';
 import { Badge, Button, Card } from './components/ui';
 import { AccountsPage } from './pages/AccountsPage';
+import { AnalyticsPage } from './pages/AnalyticsPage';
 import { BlogPage } from './pages/BlogPage';
 import { BlogPostPage } from './pages/BlogPostPage';
 import { InboxPage } from './pages/InboxPage';
 import { LandingPage } from './pages/LandingPage';
 import { LoginPage } from './pages/LoginPage';
 import { RulesPage } from './pages/RulesPage';
+import { SettingsPage } from './pages/SettingsPage';
 import { TasksPage } from './pages/TasksPage';
 
-type Screen = 'inbox' | 'accounts' | 'tasks' | 'rules';
+type Screen = 'inbox' | 'accounts' | 'tasks' | 'rules' | 'analytics' | 'settings';
 
 function isAppRoute(pathname: string): boolean {
   return pathname === '/app' || pathname.startsWith('/app/') || pathname === '/login';
@@ -133,6 +137,7 @@ function MvpWorkspaceApp() {
   }
 
   const isAdmin = me.principal.role === 'admin';
+  const canManageSettings = me.principal.role === 'owner' || me.principal.role === 'admin';
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
@@ -147,7 +152,34 @@ function MvpWorkspaceApp() {
               <span className="hidden text-xs text-slate-400 sm:inline">· {me.company.name}</span>
             </div>
 
-            {!isAdmin && (
+            {isAdmin ? (
+              <nav className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setScreen('inbox')}
+                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
+                    screen !== 'settings'
+                      ? 'bg-slate-900 text-white'
+                      : 'text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  <Activity className="h-3.5 w-3.5" />
+                  Ops
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setScreen('settings')}
+                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
+                    screen === 'settings'
+                      ? 'bg-slate-900 text-white'
+                      : 'text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  <Settings className="h-3.5 w-3.5" />
+                  Settings
+                </button>
+              </nav>
+            ) : (
               <nav className="flex items-center gap-1">
                 <button
                   type="button"
@@ -197,6 +229,32 @@ function MvpWorkspaceApp() {
                   <Code2 className="h-3.5 w-3.5" />
                   Rules &amp; Imports
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setScreen('analytics')}
+                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
+                    screen === 'analytics'
+                      ? 'bg-slate-900 text-white'
+                      : 'text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  <BarChart3 className="h-3.5 w-3.5" />
+                  Analytics
+                </button>
+                {canManageSettings && (
+                  <button
+                    type="button"
+                    onClick={() => setScreen('settings')}
+                    className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
+                      screen === 'settings'
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    <Settings className="h-3.5 w-3.5" />
+                    Settings
+                  </button>
+                )}
               </nav>
             )}
           </div>
@@ -219,7 +277,16 @@ function MvpWorkspaceApp() {
 
       <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
         {isAdmin ? (
-          <AdminOpsReadOnly />
+          screen === 'settings' ? (
+            <SettingsPage
+              currentUserId={me.principal.user_id}
+              onCompanyNameChanged={(name) =>
+                setMe((prev) => (prev ? { ...prev, company: { ...prev.company, name } } : prev))
+              }
+            />
+          ) : (
+            <AdminOpsReadOnly />
+          )
         ) : screen === 'inbox' ? (
           <InboxPage
             role={me.principal.role}
@@ -240,8 +307,25 @@ function MvpWorkspaceApp() {
               setScreen('accounts');
             }}
           />
+        ) : screen === 'rules' ? (
+          <RulesPage role={me.principal.role} />
+        ) : screen === 'analytics' ? (
+          <AnalyticsPage />
+        ) : canManageSettings ? (
+          <SettingsPage
+            currentUserId={me.principal.user_id}
+            onCompanyNameChanged={(name) =>
+              setMe((prev) => (prev ? { ...prev, company: { ...prev.company, name } } : prev))
+            }
+          />
         ) : (
-          <RulesPage />
+          <InboxPage
+            role={me.principal.role}
+            onOpenCustomer={(customerId) => {
+              setSelectedCustomerId(customerId);
+              setScreen('accounts');
+            }}
+          />
         )}
       </main>
     </div>
