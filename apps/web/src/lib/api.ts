@@ -436,6 +436,66 @@ export interface AccountingIntegrationsPayload {
   }>;
 }
 
+export interface BrainPulsePayload {
+  compiler_pipeline: {
+    status: 'healthy' | 'degraded';
+    stages: Array<{
+      id: string;
+      code: string;
+      label: string;
+      status: 'ok' | 'idle' | 'error';
+      metric: string;
+    }>;
+  };
+  pulse: {
+    cash_at_risk: Money;
+    dormant_at_risk: Money;
+    total_open_impact: Money;
+    verified_recovered_total: Money;
+    verified_recovered_30d: Money;
+    open_actions_count: number;
+    open_tasks_count: number;
+    failed_scheduled_actions: number;
+  };
+  loops: Array<{
+    id: PlaybookName;
+    name: string;
+    version: string;
+    enabled: boolean;
+    trigger: string;
+    open_count: number;
+    executed_count: number;
+    resolved_count: number;
+    approval_rate: number;
+    dismiss_rate: number;
+    open_impact: Money;
+    verified_recovered: Money;
+  }>;
+  priority_decisions: Array<{
+    id: string;
+    playbook: PlaybookName;
+    subject_id: string;
+    subject_name: string;
+    rep_code: string;
+    title: string;
+    impact: Money;
+    urgency: ActionUrgency;
+    status: ActionStatus;
+    can_approve: boolean;
+    evidence: Array<{ label: string; value?: unknown; fields?: Record<string, unknown> }>;
+    run_id: string;
+    updated_at: string;
+  }>;
+  operational_feed: Array<{
+    id: string;
+    kind: 'outcome' | 'delivery' | 'sync';
+    title: string;
+    detail: string;
+    status: 'success' | 'info' | 'error';
+    timestamp: string;
+  }>;
+}
+
 export interface HealthPayload {
   status: 'ok' | 'degraded';
   version: string;
@@ -933,5 +993,8 @@ export const api = {
   },
   getHealth() {
     return apiFetch<HealthPayload>('/health');
+  },
+  getBrainPulse() {
+    return apiFetch<BrainPulsePayload>('/brain/pulse');
   },
 };

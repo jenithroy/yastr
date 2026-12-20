@@ -5,6 +5,7 @@ import {
   Building2,
   CheckSquare,
   Code2,
+  Cpu,
   Inbox,
   LogOut,
   Settings,
@@ -22,6 +23,7 @@ import { AccountsPage } from './pages/AccountsPage';
 import { AnalyticsPage } from './pages/AnalyticsPage';
 import { BlogPage } from './pages/BlogPage';
 import { BlogPostPage } from './pages/BlogPostPage';
+import { BrainDashboardPage } from './pages/BrainDashboardPage';
 import { InboxPage } from './pages/InboxPage';
 import { LandingPage } from './pages/LandingPage';
 import { LoginPage } from './pages/LoginPage';
@@ -29,7 +31,7 @@ import { RulesPage } from './pages/RulesPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { TasksPage } from './pages/TasksPage';
 
-type Screen = 'inbox' | 'accounts' | 'tasks' | 'rules' | 'analytics' | 'settings';
+type Screen = 'brain' | 'inbox' | 'accounts' | 'tasks' | 'rules' | 'analytics' | 'settings';
 
 function isAppRoute(pathname: string): boolean {
   return pathname === '/app' || pathname.startsWith('/app/') || pathname === '/login';
@@ -107,11 +109,11 @@ function AdminOpsReadOnly() {
 function MvpWorkspaceApp() {
   const [me, setMe] = useState<MePayload | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
-  const [screen, setScreen] = useState<Screen>('inbox');
+  const [screen, setScreen] = useState<Screen>('brain');
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
 
   useEffect(() => {
-    document.title = 'yastr — Governed Operations Inbox';
+    document.title = 'yastr — Company Brain';
     api
       .me()
       .then((res) => setMe(res.data))
@@ -181,6 +183,18 @@ function MvpWorkspaceApp() {
               </nav>
             ) : (
               <nav className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setScreen('brain')}
+                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
+                    screen === 'brain'
+                      ? 'bg-slate-900 text-white'
+                      : 'text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  <Cpu className="h-3.5 w-3.5" />
+                  Brain
+                </button>
                 <button
                   type="button"
                   onClick={() => setScreen('inbox')}
@@ -287,6 +301,17 @@ function MvpWorkspaceApp() {
           ) : (
             <AdminOpsReadOnly />
           )
+        ) : screen === 'brain' ? (
+          <BrainDashboardPage
+            role={me.principal.role}
+            onOpenInbox={() => setScreen('inbox')}
+            onOpenCustomer={(customerId) => {
+              setSelectedCustomerId(customerId);
+              setScreen('accounts');
+            }}
+            onOpenRules={() => setScreen('rules')}
+            onOpenTasks={() => setScreen('tasks')}
+          />
         ) : screen === 'inbox' ? (
           <InboxPage
             role={me.principal.role}
