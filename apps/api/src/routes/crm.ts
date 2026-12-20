@@ -3,10 +3,12 @@ import { drizzle } from 'drizzle-orm/d1';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import {
+  canAccessOps,
   canReadObjectType,
   getRowFilter,
   IsoDateSchema,
   penceToGbp,
+  PlaybookNameSchema,
 } from '@yastr/ontology';
 import {
   actionOutcomes,
@@ -27,7 +29,16 @@ import { writeAuditEvent } from '../middleware/audit.js';
 import { requireAuth } from '../middleware/auth.js';
 import { getPrincipal, sendGovernedJson } from '../middleware/policy.js';
 import { engineGetObjectProfile, engineListObjects } from '../services/engine-client.js';
-import { compileNativePlaybooks } from '../services/native-compiler.js';
+import {
+  compileNativePlaybooks,
+  DormantRuleConfigSchema,
+  formatGbp,
+  getEffectivePlaybookRules,
+  OverdueRuleConfigSchema,
+  resolveNativeOrderOutcome,
+  resolveNativePaymentOutcome,
+  upsertPlaybookRule,
+} from '../services/native-compiler.js';
 
 const ImportCustomerRowSchema = z.object({
   name: z.string().trim().min(1).max(160),
@@ -63,7 +74,24 @@ const ImportInvoicesBatchSchema = z.object({
 
 const CompileNativeSchema = z.object({
   as_of_date: IsoDateSchema.optional(),
+  dry_run: z.boolean().optional(),
 });
+
+const UpdatePlaybookRuleSchema = z
+  .object({
+    enabled: z.boolean().optional(),
+    config: z.record(z.unknown()).optional(),
+    subject_template: z.string().trim().min(1).max(240).optional(),
+    body_template: z.string().trim().min(1).max(4000).optional(),
+  })
+  .refine(
+    (d) =>
+      d.enabled !== undefined ||
+      d.config !== undefined ||
+      d.subject_template !== undefined ||
+      d.body_template !== undefined,
+    { message: 'At least one field (enabled, config, subject_template, body_template) is required' },
+  );
 
 const CreateAccountSchema = z.object({
   name: z.string().trim().min(1).max(160),
@@ -716,6 +744,17 @@ crmRoutes.post('/crm/accounts/:id/orders', requireAuth, async (c) => {
     createdAt: now,
   });
 
+  const orderOutcome = await resolveNativeOrderOutcome(c.env.DB, {
+    companyId: principal.company_id,
+    customerId,
+    orderId: id,
+    orderNumber,
+    orderDate: parsed.data.order_date,
+    totalPence,
+    status: parsed.data.status,
+    nowIso: now,
+  });
+
   await writeAuditEvent(c.env.DB, {
     companyId: principal.company_id,
     userId: principal.user_id,
@@ -723,7 +762,12 @@ crmRoutes.post('/crm/accounts/:id/orders', requireAuth, async (c) => {
     eventType: 'crm_create_order',
     resourceType: 'order',
     resourceId: id,
-    metadata: { customer_id: customerId, total_pence: totalPence },
+    metadata: {
+      customer_id: customerId,
+      total_pence: totalPence,
+      recovered_action_id: orderOutcome.recoveredActionId,
+      resolved_action_id: orderOutcome.resolvedActionId,
+    },
   });
 
   return sendGovernedJson(
@@ -736,6 +780,8 @@ crmRoutes.post('/crm/accounts/:id/orders', requireAuth, async (c) => {
       status: parsed.data.status,
       notes: parsed.data.notes ?? null,
       source_system: 'yastr',
+      recovered_action_id: orderOutcome.recoveredActionId,
+      resolved_action_id: orderOutcome.resolvedActionId,
     },
     201,
   );
@@ -925,49 +971,19 @@ crmRoutes.post('/crm/invoices/:id/payments', requireAuth, async (c) => {
     })
     .where(and(eq(crmInvoices.companyId, principal.company_id), eq(crmInvoices.id, invoice.id)));
 
-  // Closed-loop outcome verification: if an approved/done overdue chase exists for this customer, record £ recovered
-  let recoveredActionId: string | null = null;
-  if (appliedPence > 0) {
-    const [relatedAction] = await db
-      .select()
-      .from(actions)
-      .where(
-        and(
-          eq(actions.companyId, principal.company_id),
-          eq(actions.subjectId, invoice.customerId),
-          eq(actions.playbook, 'overdue_invoices'),
-          inArray(actions.status, ['approved', 'done']),
-        ),
-      )
-      .orderBy(desc(actions.updatedAt))
-      .limit(1);
-
-    if (relatedAction) {
-      await db.insert(actionOutcomes).values({
-        id: randomId('out'),
-        companyId: principal.company_id,
-        actionId: relatedAction.id,
-        outcomeType: 'invoice_paid',
-        recoveredPence: appliedPence,
-        evidenceJson: JSON.stringify({
-          invoice_number: invoice.invoiceNumber,
-          payment_id: paymentId,
-          payment_date: parsed.data.payment_date,
-          source: 'yastr_native_payment',
-        }),
-        detectedRunId: 'native_ledger',
-        detectedAt: now,
-      });
-
-      if (newStatus === 'paid') {
-        await db
-          .update(actions)
-          .set({ status: 'resolved', updatedAt: now })
-          .where(and(eq(actions.companyId, principal.company_id), eq(actions.id, relatedAction.id)));
-      }
-      recoveredActionId = relatedAction.id;
-    }
-  }
+  // Closed-loop outcome verification & action refresh
+  const paymentOutcome = await resolveNativePaymentOutcome(c.env.DB, {
+    companyId: principal.company_id,
+    invoiceId: invoice.id,
+    invoiceNumber: invoice.invoiceNumber,
+    customerId: invoice.customerId,
+    paymentId,
+    paymentDate: parsed.data.payment_date,
+    appliedPence,
+    newStatus,
+    nowIso: now,
+  });
+  const recoveredActionId = paymentOutcome.recoveredActionId;
 
   await writeAuditEvent(c.env.DB, {
     companyId: principal.company_id,
@@ -981,6 +997,7 @@ crmRoutes.post('/crm/invoices/:id/payments', requireAuth, async (c) => {
       amount_pence: paymentPence,
       new_status: newStatus,
       recovered_action_id: recoveredActionId,
+      resolved_action_id: paymentOutcome.resolvedActionId,
     },
   });
 
@@ -994,6 +1011,7 @@ crmRoutes.post('/crm/invoices/:id/payments', requireAuth, async (c) => {
       invoice_status: newStatus,
       invoice_open_balance: penceToGbp(newOpenPence),
       recovered_action_id: recoveredActionId,
+      resolved_action_id: paymentOutcome.resolvedActionId,
     },
     201,
   );
@@ -1141,7 +1159,7 @@ crmRoutes.get('/crm/rules', requireAuth, async (c) => {
   const principal = getPrincipal(c);
   const db = drizzle(c.env.DB);
 
-  const [companyActions, companyOutcomes, latestRun] = await Promise.all([
+  const [companyActions, companyOutcomes, latestRun, effectiveRules] = await Promise.all([
     db.select().from(actions).where(eq(actions.companyId, principal.company_id)),
     db.select().from(actionOutcomes).where(eq(actionOutcomes.companyId, principal.company_id)),
     db
@@ -1150,6 +1168,7 @@ crmRoutes.get('/crm/rules', requireAuth, async (c) => {
       .where(eq(pipelineRuns.companyId, principal.company_id))
       .orderBy(desc(pipelineRuns.startedAt))
       .limit(1),
+    getEffectivePlaybookRules(c.env.DB, principal.company_id),
   ]);
 
   const recoveredByAction = new Map<string, number>();
@@ -1165,8 +1184,11 @@ crmRoutes.get('/crm/rules', requireAuth, async (c) => {
     return { total: items.length, open, completed, recovered: penceToGbp(recoveredPence) };
   };
 
+  const overdueRule = effectiveRules.overdue_invoices;
+  const dormantRule = effectiveRules.dormant_accounts;
+
   return sendGovernedJson(c, {
-    schema_version: '2.4',
+    schema_version: '2.5',
     last_sync_run: latestRun[0]
       ? {
           run_id: latestRun[0].id,
@@ -1178,21 +1200,91 @@ crmRoutes.get('/crm/rules', requireAuth, async (c) => {
       {
         id: 'overdue_invoices',
         name: 'Overdue Invoice Recovery',
-        version: 'v1.4',
-        trigger: 'open_balance > £0 AND due_date < as_of_date AND NOT dispute_paused',
+        version: 'v1.5',
+        enabled: overdueRule.enabled,
+        trigger: `open_balance >= ${formatGbp(overdueRule.config.min_balance_pence)} AND days_overdue >= ${overdueRule.config.min_days_overdue} AND NOT dispute_paused`,
         approvers: ['owner', 'credit_control'],
+        config: overdueRule.config,
+        subject_template: overdueRule.subject_template,
+        body_template: overdueRule.body_template,
+        updated_at: overdueRule.updated_at,
         stats: summarizePlaybook('overdue_invoices'),
       },
       {
         id: 'dormant_accounts',
         name: 'Dormant Account Reactivation',
-        version: 'v1.4',
-        trigger: 'days_since_last_order > 1.5 * order_gap_median AND revenue_12m > £0',
+        version: 'v1.5',
+        enabled: dormantRule.enabled,
+        trigger: `days_since_last_order >= ${dormantRule.config.min_days_silent} AND avg_order >= ${formatGbp(dormantRule.config.min_avg_order_pence)} AND NOT dispute_paused`,
         approvers: ['owner', 'sales_rep'],
+        config: dormantRule.config,
+        subject_template: dormantRule.subject_template,
+        body_template: dormantRule.body_template,
+        updated_at: dormantRule.updated_at,
         stats: summarizePlaybook('dormant_accounts'),
       },
     ],
   });
+});
+
+/**
+ * PATCH /api/v1/crm/rules/:playbook
+ * Updates per-company playbook thresholds, enabled state, and email templates (owner/admin only).
+ */
+crmRoutes.patch('/crm/rules/:playbook', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  if (!canAccessOps(principal.role)) {
+    return c.json({ error: 'Forbidden: updating playbook rules requires owner or admin role' }, 403);
+  }
+
+  const parsedPlaybook = PlaybookNameSchema.safeParse(c.req.param('playbook'));
+  if (!parsedPlaybook.success) {
+    return c.json({ error: 'Invalid playbook name' }, 400);
+  }
+  const playbook = parsedPlaybook.data;
+
+  const body = await c.req.json().catch(() => null);
+  const parsedBody = UpdatePlaybookRuleSchema.safeParse(body);
+  if (!parsedBody.success) {
+    return c.json({ error: 'Invalid rule update payload', details: parsedBody.error.flatten() }, 400);
+  }
+
+  if (parsedBody.data.config) {
+    const configValidation =
+      playbook === 'overdue_invoices'
+        ? OverdueRuleConfigSchema.partial().strict().safeParse(parsedBody.data.config)
+        : DormantRuleConfigSchema.partial().strict().safeParse(parsedBody.data.config);
+    if (!configValidation.success) {
+      return c.json(
+        { error: 'Invalid playbook config fields', details: configValidation.error.flatten() },
+        400,
+      );
+    }
+  }
+
+  const updated = await upsertPlaybookRule(
+    c.env.DB,
+    principal.company_id,
+    playbook,
+    parsedBody.data,
+    principal.user_id,
+  );
+
+  await writeAuditEvent(c.env.DB, {
+    companyId: principal.company_id,
+    userId: principal.user_id,
+    role: principal.role,
+    eventType: 'crm_update_playbook_rule',
+    resourceType: 'playbook_rule',
+    resourceId: playbook,
+    metadata: {
+      enabled: updated.enabled,
+      config: updated.config,
+      updated_templates: Boolean(parsedBody.data.subject_template || parsedBody.data.body_template),
+    },
+  });
+
+  return sendGovernedJson(c, updated);
 });
 
 /**
@@ -1548,10 +1640,14 @@ crmRoutes.post('/crm/compile', requireAuth, async (c) => {
     return c.json({ error: 'Invalid compile payload' }, 400);
   }
 
+  const dryRunQuery = c.req.query('dry_run');
+  const dryRun = parsed.data.dry_run ?? (dryRunQuery === 'true' || dryRunQuery === '1');
+
   const summary = await compileNativePlaybooks(
     c.env.DB,
     principal.company_id,
     parsed.data.as_of_date ?? todayIso(),
+    { dryRun },
   );
 
   return sendGovernedJson(c, summary);

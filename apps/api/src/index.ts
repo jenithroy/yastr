@@ -1,6 +1,8 @@
 import { createApp } from './app.js';
 import type { Env } from './env.js';
 import { dispatchDueScheduledActions } from './services/action-dispatcher.js';
+import { pruneExpiredAuthRecords } from './services/auth-hygiene.js';
+import { compileAllCompaniesNativePlaybooks } from './services/native-compiler.js';
 
 export { EngineContainer } from './container.js';
 
@@ -10,11 +12,31 @@ export default {
   fetch: app.fetch,
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext) {
     ctx.waitUntil(
-      dispatchDueScheduledActions(env).then((summary) => {
-        if (summary.checked > 0) {
-          console.log('Scheduled action dispatch summary:', JSON.stringify(summary));
-        }
-      }),
+      Promise.all([
+        dispatchDueScheduledActions(env).then((summary) => {
+          if (summary.checked > 0) {
+            console.log('Scheduled action dispatch summary:', JSON.stringify(summary));
+          }
+        }),
+        compileAllCompaniesNativePlaybooks(env.DB).then((summary) => {
+          if (
+            summary.overdue_actions_upserted > 0 ||
+            summary.dormant_actions_upserted > 0 ||
+            summary.resolved_actions > 0
+          ) {
+            console.log('Scheduled native compile summary:', JSON.stringify(summary));
+          }
+        }),
+        pruneExpiredAuthRecords(env.DB).then((summary) => {
+          if (
+            summary.sessions_deleted > 0 ||
+            summary.reset_tokens_deleted > 0 ||
+            summary.rate_limits_deleted > 0
+          ) {
+            console.log('Scheduled auth hygiene summary:', JSON.stringify(summary));
+          }
+        }),
+      ]),
     );
   },
 };

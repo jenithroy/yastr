@@ -23,6 +23,7 @@ export interface Env {
   SESSION_COOKIE_SECURE?: string;
   WAITLIST_WEBHOOK_URL?: string;
   TURNSTILE_SECRET_KEY?: string;
+  ALLOW_PUBLIC_SIGNUP?: string;
 }
 
 export interface AppVariables {

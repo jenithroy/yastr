@@ -454,3 +454,70 @@ export const crmTasks = sqliteTable(
   },
   (table) => [index('idx_crm_tasks_company_status').on(table.companyId, table.status, table.assignedRepCode)],
 );
+
+export const playbookRules = sqliteTable(
+  'playbook_rules',
+  {
+    companyId: text('company_id')
+      .notNull()
+      .references(() => companies.id),
+    playbook: text('playbook', {
+      enum: ['overdue_invoices', 'dormant_accounts'],
+    }).notNull(),
+    enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
+    configJson: text('config_json').notNull(),
+    subjectTemplate: text('subject_template').notNull(),
+    bodyTemplate: text('body_template').notNull(),
+    updatedBy: text('updated_by').references(() => users.id),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.companyId, table.playbook],
+    }),
+  ],
+);
+
+export const invitations = sqliteTable(
+  'invitations',
+  {
+    id: text('id').primaryKey(),
+    companyId: text('company_id')
+      .notNull()
+      .references(() => companies.id),
+    email: text('email').notNull(),
+    role: text('role', {
+      enum: ['owner', 'credit_control', 'sales_rep', 'admin'],
+    }).notNull(),
+    repCode: text('rep_code'),
+    tokenHash: text('token_hash').notNull().unique(),
+    invitedBy: text('invited_by')
+      .notNull()
+      .references(() => users.id),
+    expiresAt: text('expires_at').notNull(),
+    acceptedAt: text('accepted_at'),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [
+    index('idx_invitations_company_email').on(table.companyId, table.email),
+    index('idx_invitations_expires').on(table.expiresAt),
+  ],
+);
+
+export const passwordResetTokens = sqliteTable(
+  'password_reset_tokens',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id),
+    tokenHash: text('token_hash').notNull().unique(),
+    expiresAt: text('expires_at').notNull(),
+    usedAt: text('used_at'),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [
+    index('idx_password_resets_user').on(table.userId),
+    index('idx_password_resets_expires').on(table.expiresAt),
+  ],
+);
