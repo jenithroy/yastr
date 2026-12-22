@@ -5,22 +5,28 @@ import { z } from 'zod';
 import {
   addDaysIso,
   assessPaymentDrift,
+  AutonomyTierSchema,
   canAccessOps,
   canReadObjectType,
+  canReadPlaybook,
   computeCustomerMetrics,
   getRowFilter,
   IsoDateSchema,
   penceToGbp,
   PlaybookNameSchema,
+  type PlaybookName,
 } from '@yastr/ontology';
 import {
   actionOutcomes,
   actions,
+  companies,
   crmContacts,
   crmCustomers,
   crmInvoices,
   crmOrders,
   crmPayments,
+  crmProducts,
+  crmSuppliers,
   crmTasks,
   notes,
   pipelineRuns,
@@ -31,6 +37,7 @@ import { randomId, sha256Hex } from '../lib/crypto.js';
 import { writeAuditEvent } from '../middleware/audit.js';
 import { requireAuth } from '../middleware/auth.js';
 import { getPrincipal, sendGovernedJson } from '../middleware/policy.js';
+import { runBoundedAutopilot } from '../services/autonomy-engine.js';
 import {
   loadCustomerLedgers,
   pointDaysBefore,
@@ -39,14 +46,17 @@ import { engineGetObjectProfile, engineListObjects } from '../services/engine-cl
 import { runGatedNativeCompile, summarizeDqGates } from '../services/gated-compile.js';
 import {
   compileNativePlaybooks,
+  CreditBreachRuleConfigSchema,
   DormantRuleConfigSchema,
   formatGbp,
   formatRuleVersion,
   getEffectivePlaybookRules,
+  MarginErosionRuleConfigSchema,
   nativeOverdueActionId,
   OverdueRuleConfigSchema,
   resolveNativeOrderOutcome,
   resolveNativePaymentOutcome,
+  StockoutRuleConfigSchema,
   upsertPlaybookRule,
 } from '../services/native-compiler.js';
 import {
@@ -109,15 +119,57 @@ const UpdatePlaybookRuleSchema = z
     config: z.record(z.unknown()).optional(),
     subject_template: z.string().trim().min(1).max(240).optional(),
     body_template: z.string().trim().min(1).max(4000).optional(),
+    autonomy_tier: AutonomyTierSchema.optional(),
+    max_auto_impact_pence: z.number().int().min(100).max(50_000_000).optional(),
+    max_auto_daily: z.number().int().min(1).max(500).optional(),
   })
   .refine(
     (d) =>
       d.enabled !== undefined ||
       d.config !== undefined ||
       d.subject_template !== undefined ||
-      d.body_template !== undefined,
-    { message: 'At least one field (enabled, config, subject_template, body_template) is required' },
+      d.body_template !== undefined ||
+      d.autonomy_tier !== undefined ||
+      d.max_auto_impact_pence !== undefined ||
+      d.max_auto_daily !== undefined,
+    { message: 'At least one field to update is required' },
   );
+
+const AutopilotToggleSchema = z.object({
+  autopilot_paused: z.boolean(),
+});
+
+const CreateSupplierSchema = z.object({
+  code: z.string().trim().min(1).max(40),
+  name: z.string().trim().min(1).max(160),
+  email: z.string().trim().email().max(254).nullable().optional(),
+  lead_time_days: z.number().int().min(0).max(365).default(7),
+});
+
+const CreateProductSchema = z.object({
+  sku: z.string().trim().min(1).max(64),
+  description: z.string().trim().min(1).max(240),
+  category: z.string().trim().max(80).default(''),
+  sell_price_gbp: z.number().positive().max(1_000_000),
+  cost_gbp: z.number().min(0).max(1_000_000),
+  stock_qty: z.number().int().min(0).max(1_000_000).default(0),
+  reorder_point: z.number().int().min(0).max(1_000_000).default(10),
+  supplier_id: z.string().trim().min(1).max(80).nullable().optional(),
+});
+
+const UpdateProductSchema = z
+  .object({
+    description: z.string().trim().min(1).max(240).optional(),
+    category: z.string().trim().max(80).optional(),
+    sell_price_gbp: z.number().positive().max(1_000_000).optional(),
+    cost_gbp: z.number().min(0).max(1_000_000).optional(),
+    stock_qty: z.number().int().min(0).max(1_000_000).optional(),
+    reorder_point: z.number().int().min(0).max(1_000_000).optional(),
+    supplier_id: z.string().trim().min(1).max(80).nullable().optional(),
+  })
+  .refine((d) => Object.values(d).some((v) => v !== undefined), {
+    message: 'At least one field to update is required',
+  });
 
 const CreateAccountSchema = z.object({
   name: z.string().trim().min(1).max(160),
@@ -1278,7 +1330,12 @@ crmRoutes.get('/crm/rules', requireAuth, async (c) => {
   const principal = getPrincipal(c);
   const db = drizzle(c.env.DB);
 
-  const [companyActions, companyOutcomes, latestRun, effectiveRules] = await Promise.all([
+  const [companyRow, companyActions, companyOutcomes, latestRun, effectiveRules] = await Promise.all([
+    db
+      .select({ autopilotPaused: companies.autopilotPaused })
+      .from(companies)
+      .where(eq(companies.id, principal.company_id))
+      .limit(1),
     db.select().from(actions).where(eq(actions.companyId, principal.company_id)),
     db.select().from(actionOutcomes).where(eq(actionOutcomes.companyId, principal.company_id)),
     db
@@ -1295,7 +1352,7 @@ crmRoutes.get('/crm/rules', requireAuth, async (c) => {
     recoveredByAction.set(out.actionId, (recoveredByAction.get(out.actionId) ?? 0) + out.recoveredPence);
   }
 
-  const summarizePlaybook = (pb: 'overdue_invoices' | 'dormant_accounts') => {
+  const summarizePlaybook = (pb: PlaybookName) => {
     const items = companyActions.filter((a) => a.playbook === pb);
     const open = items.filter((a) => a.status === 'open' || a.status === 'scheduled').length;
     const completed = items.filter((a) => a.status === 'done' || a.status === 'resolved').length;
@@ -1305,9 +1362,100 @@ crmRoutes.get('/crm/rules', requireAuth, async (c) => {
 
   const overdueRule = effectiveRules.overdue_invoices;
   const dormantRule = effectiveRules.dormant_accounts;
+  const creditRule = effectiveRules.credit_limit_breach;
+  const stockoutRule = effectiveRules.stockout_risk;
+  const marginRule = effectiveRules.margin_erosion;
+
+  const allRules = [
+    {
+      id: 'overdue_invoices' as const,
+      name: 'Overdue Invoice Recovery',
+      version: formatRuleVersion(overdueRule),
+      enabled: overdueRule.enabled,
+      autonomy_tier: overdueRule.autonomy_tier,
+      max_auto_impact_pence: overdueRule.max_auto_impact_pence,
+      max_auto_daily: overdueRule.max_auto_daily,
+      trigger: `open_balance >= ${formatGbp(overdueRule.config.min_balance_pence)} AND days_overdue >= ${overdueRule.config.min_days_overdue} AND NOT dispute_paused`,
+      approvers: ['owner', 'credit_control'],
+      config: overdueRule.config,
+      subject_template: overdueRule.subject_template,
+      body_template: overdueRule.body_template,
+      updated_at: overdueRule.updated_at,
+      stats: summarizePlaybook('overdue_invoices'),
+    },
+    {
+      id: 'dormant_accounts' as const,
+      name: 'Dormant Account Reactivation',
+      version: formatRuleVersion(dormantRule),
+      enabled: dormantRule.enabled,
+      autonomy_tier: dormantRule.autonomy_tier,
+      max_auto_impact_pence: dormantRule.max_auto_impact_pence,
+      max_auto_daily: dormantRule.max_auto_daily,
+      trigger: `days_since_last_order >= ${dormantRule.config.min_days_silent} AND avg_order >= ${formatGbp(dormantRule.config.min_avg_order_pence)} AND NOT dispute_paused`,
+      approvers: ['owner', 'sales_rep'],
+      config: dormantRule.config,
+      subject_template: dormantRule.subject_template,
+      body_template: dormantRule.body_template,
+      updated_at: dormantRule.updated_at,
+      stats: summarizePlaybook('dormant_accounts'),
+    },
+    {
+      id: 'credit_limit_breach' as const,
+      name: 'Credit Limit Breach',
+      version: formatRuleVersion(creditRule),
+      enabled: creditRule.enabled,
+      autonomy_tier: creditRule.autonomy_tier,
+      max_auto_impact_pence: creditRule.max_auto_impact_pence,
+      max_auto_daily: creditRule.max_auto_daily,
+      trigger: `credit_utilisation >= ${creditRule.config.min_utilization_pct}% AND exposure >= ${formatGbp(creditRule.config.min_exposure_pence)} AND NOT dispute_paused`,
+      approvers: ['owner', 'credit_control'],
+      config: creditRule.config,
+      subject_template: creditRule.subject_template,
+      body_template: creditRule.body_template,
+      updated_at: creditRule.updated_at,
+      stats: summarizePlaybook('credit_limit_breach'),
+    },
+    {
+      id: 'stockout_risk' as const,
+      name: 'Stockout & Reorder Risk',
+      version: formatRuleVersion(stockoutRule),
+      enabled: stockoutRule.enabled,
+      autonomy_tier: stockoutRule.autonomy_tier,
+      max_auto_impact_pence: stockoutRule.max_auto_impact_pence,
+      max_auto_daily: stockoutRule.max_auto_daily,
+      trigger: `reorder_point - stock_qty >= ${stockoutRule.config.min_reorder_gap} (PO target ${stockoutRule.config.reorder_multiplier}x reorder_point)`,
+      approvers: ['owner'],
+      config: stockoutRule.config,
+      subject_template: stockoutRule.subject_template,
+      body_template: stockoutRule.body_template,
+      updated_at: stockoutRule.updated_at,
+      stats: summarizePlaybook('stockout_risk'),
+    },
+    {
+      id: 'margin_erosion' as const,
+      name: 'Margin Erosion Alert',
+      version: formatRuleVersion(marginRule),
+      enabled: marginRule.enabled,
+      autonomy_tier: marginRule.autonomy_tier,
+      max_auto_impact_pence: marginRule.max_auto_impact_pence,
+      max_auto_daily: marginRule.max_auto_daily,
+      trigger: `gross_margin_pct < ${marginRule.config.min_margin_pct}% AND sell_price >= ${formatGbp(marginRule.config.min_sell_price_pence)}`,
+      approvers: ['owner'],
+      config: marginRule.config,
+      subject_template: marginRule.subject_template,
+      body_template: marginRule.body_template,
+      updated_at: marginRule.updated_at,
+      stats: summarizePlaybook('margin_erosion'),
+    },
+  ];
+
+  const visibleRules = canAccessOps(principal.role)
+    ? allRules
+    : allRules.filter((r) => canReadPlaybook(principal.role, r.id));
 
   return sendGovernedJson(c, {
-    schema_version: '2.5',
+    schema_version: '2.6',
+    autopilot_paused: companyRow[0]?.autopilotPaused ?? true,
     last_sync_run: latestRun[0]
       ? {
           run_id: latestRun[0].id,
@@ -1315,40 +1463,13 @@ crmRoutes.get('/crm/rules', requireAuth, async (c) => {
           finished_at: latestRun[0].finishedAt,
         }
       : null,
-    rules: [
-      {
-        id: 'overdue_invoices',
-        name: 'Overdue Invoice Recovery',
-        version: formatRuleVersion(overdueRule),
-        enabled: overdueRule.enabled,
-        trigger: `open_balance >= ${formatGbp(overdueRule.config.min_balance_pence)} AND days_overdue >= ${overdueRule.config.min_days_overdue} AND NOT dispute_paused`,
-        approvers: ['owner', 'credit_control'],
-        config: overdueRule.config,
-        subject_template: overdueRule.subject_template,
-        body_template: overdueRule.body_template,
-        updated_at: overdueRule.updated_at,
-        stats: summarizePlaybook('overdue_invoices'),
-      },
-      {
-        id: 'dormant_accounts',
-        name: 'Dormant Account Reactivation',
-        version: formatRuleVersion(dormantRule),
-        enabled: dormantRule.enabled,
-        trigger: `days_since_last_order >= ${dormantRule.config.min_days_silent} AND avg_order >= ${formatGbp(dormantRule.config.min_avg_order_pence)} AND NOT dispute_paused`,
-        approvers: ['owner', 'sales_rep'],
-        config: dormantRule.config,
-        subject_template: dormantRule.subject_template,
-        body_template: dormantRule.body_template,
-        updated_at: dormantRule.updated_at,
-        stats: summarizePlaybook('dormant_accounts'),
-      },
-    ],
+    rules: visibleRules,
   });
 });
 
 /**
  * PATCH /api/v1/crm/rules/:playbook
- * Updates per-company playbook thresholds, enabled state, and email templates (owner/admin only).
+ * Updates per-company playbook thresholds, enabled state, templates, and autonomy guardrails.
  */
 crmRoutes.patch('/crm/rules/:playbook', requireAuth, async (c) => {
   const principal = getPrincipal(c);
@@ -1368,11 +1489,24 @@ crmRoutes.patch('/crm/rules/:playbook', requireAuth, async (c) => {
     return c.json({ error: 'Invalid rule update payload', details: parsedBody.error.flatten() }, 400);
   }
 
+  if (parsedBody.data.autonomy_tier === 2 && principal.role !== 'owner') {
+    return c.json(
+      { error: 'Forbidden: only the company owner can enable Bounded Auto-Pilot (tier 2)' },
+      403,
+    );
+  }
+
   if (parsedBody.data.config) {
     const configValidation =
       playbook === 'overdue_invoices'
         ? OverdueRuleConfigSchema.partial().strict().safeParse(parsedBody.data.config)
-        : DormantRuleConfigSchema.partial().strict().safeParse(parsedBody.data.config);
+        : playbook === 'dormant_accounts'
+          ? DormantRuleConfigSchema.partial().strict().safeParse(parsedBody.data.config)
+          : playbook === 'credit_limit_breach'
+            ? CreditBreachRuleConfigSchema.partial().strict().safeParse(parsedBody.data.config)
+            : playbook === 'stockout_risk'
+              ? StockoutRuleConfigSchema.partial().strict().safeParse(parsedBody.data.config)
+              : MarginErosionRuleConfigSchema.partial().strict().safeParse(parsedBody.data.config);
     if (!configValidation.success) {
       return c.json(
         { error: 'Invalid playbook config fields', details: configValidation.error.flatten() },
@@ -1398,6 +1532,9 @@ crmRoutes.patch('/crm/rules/:playbook', requireAuth, async (c) => {
     resourceId: playbook,
     metadata: {
       enabled: updated.enabled,
+      autonomy_tier: updated.autonomy_tier,
+      max_auto_impact_pence: updated.max_auto_impact_pence,
+      max_auto_daily: updated.max_auto_daily,
       config: updated.config,
       updated_templates: Boolean(parsedBody.data.subject_template || parsedBody.data.body_template),
     },
@@ -1922,5 +2059,346 @@ crmRoutes.post('/crm/rules/:playbook/rollback', requireAuth, async (c) => {
   return sendGovernedJson(c, {
     restored_from_version: res.restored_from_version,
     rule: res.rule,
+  });
+});
+
+// ============================================================================
+// PHASE B4: BOUNDED AUTO-PILOT KILL-SWITCH & NATIVE CATALOG (PRODUCTS / SUPPLIERS)
+// ============================================================================
+
+/**
+ * GET /api/v1/crm/autopilot
+ * Returns global Bounded Auto-Pilot kill-switch state.
+ */
+crmRoutes.get('/crm/autopilot', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  const db = drizzle(c.env.DB);
+  const [row] = await db
+    .select({ autopilotPaused: companies.autopilotPaused })
+    .from(companies)
+    .where(eq(companies.id, principal.company_id))
+    .limit(1);
+
+  return sendGovernedJson(c, {
+    autopilot_paused: row?.autopilotPaused ?? true,
+  });
+});
+
+/**
+ * PATCH /api/v1/crm/autopilot
+ * Owner-only global Bounded Auto-Pilot kill-switch toggle.
+ */
+crmRoutes.patch('/crm/autopilot', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  if (principal.role !== 'owner') {
+    return c.json(
+      { error: 'Forbidden: only the company owner can arm or pause Bounded Auto-Pilot' },
+      403,
+    );
+  }
+
+  const body = await c.req.json().catch(() => null);
+  const parsed = AutopilotToggleSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid autopilot payload', details: parsed.error.flatten() }, 400);
+  }
+
+  const db = drizzle(c.env.DB);
+  await db
+    .update(companies)
+    .set({ autopilotPaused: parsed.data.autopilot_paused })
+    .where(eq(companies.id, principal.company_id));
+
+  await writeAuditEvent(c.env.DB, {
+    companyId: principal.company_id,
+    userId: principal.user_id,
+    role: principal.role,
+    eventType: parsed.data.autopilot_paused ? 'autopilot_paused' : 'autopilot_armed',
+    resourceType: 'company',
+    resourceId: principal.company_id,
+    metadata: { autopilot_paused: parsed.data.autopilot_paused },
+  });
+
+  return sendGovernedJson(c, {
+    autopilot_paused: parsed.data.autopilot_paused,
+  });
+});
+
+/**
+ * POST /api/v1/crm/autopilot/run
+ * Owner-only on-demand Bounded Auto-Pilot tick (applies all 5 guardrails).
+ */
+crmRoutes.post('/crm/autopilot/run', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  if (principal.role !== 'owner') {
+    return c.json(
+      { error: 'Forbidden: only the company owner can run Bounded Auto-Pilot' },
+      403,
+    );
+  }
+
+  const summary = await runBoundedAutopilot(c.env, principal.company_id);
+  return sendGovernedJson(c, summary);
+});
+
+/**
+ * GET /api/v1/crm/suppliers
+ */
+crmRoutes.get('/crm/suppliers', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  if (!canReadObjectType(principal.role, 'supplier')) {
+    return c.json({ error: `Forbidden: role ${principal.role} cannot access suppliers` }, 403);
+  }
+
+  const db = drizzle(c.env.DB);
+  const rows = await db
+    .select()
+    .from(crmSuppliers)
+    .where(eq(crmSuppliers.companyId, principal.company_id))
+    .orderBy(desc(crmSuppliers.updatedAt));
+
+  return sendGovernedJson(c, {
+    items: rows.map((s) => ({
+      id: s.id,
+      code: s.code,
+      name: s.name,
+      email: s.email,
+      lead_time_days: s.leadTimeDays,
+      source_system: s.sourceSystem,
+      created_at: s.createdAt,
+      updated_at: s.updatedAt,
+    })),
+  });
+});
+
+/**
+ * POST /api/v1/crm/suppliers
+ */
+crmRoutes.post('/crm/suppliers', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  if (principal.role !== 'owner') {
+    return c.json({ error: 'Forbidden: creating suppliers requires owner role' }, 403);
+  }
+
+  const body = await c.req.json().catch(() => null);
+  const parsed = CreateSupplierSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid supplier payload', details: parsed.error.flatten() }, 400);
+  }
+
+  const db = drizzle(c.env.DB);
+  const now = new Date().toISOString();
+  const id = randomId('sup');
+
+  await db.insert(crmSuppliers).values({
+    id,
+    companyId: principal.company_id,
+    code: parsed.data.code,
+    name: parsed.data.name,
+    email: parsed.data.email?.toLowerCase() ?? null,
+    leadTimeDays: parsed.data.lead_time_days,
+    sourceSystem: 'yastr',
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  await writeAuditEvent(c.env.DB, {
+    companyId: principal.company_id,
+    userId: principal.user_id,
+    role: principal.role,
+    eventType: 'crm_create_supplier',
+    resourceType: 'supplier',
+    resourceId: id,
+    metadata: { code: parsed.data.code, name: parsed.data.name },
+  });
+
+  return sendGovernedJson(
+    c,
+    {
+      id,
+      code: parsed.data.code,
+      name: parsed.data.name,
+      email: parsed.data.email?.toLowerCase() ?? null,
+      lead_time_days: parsed.data.lead_time_days,
+      source_system: 'yastr',
+      created_at: now,
+      updated_at: now,
+    },
+    201,
+  );
+});
+
+/**
+ * GET /api/v1/crm/products
+ * Note: `cost` is automatically stripped by sendGovernedJson for sales_rep and credit_control.
+ */
+crmRoutes.get('/crm/products', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  if (!canReadObjectType(principal.role, 'product')) {
+    return c.json({ error: `Forbidden: role ${principal.role} cannot access products` }, 403);
+  }
+
+  const db = drizzle(c.env.DB);
+  const [rows, suppliers] = await Promise.all([
+    db
+      .select()
+      .from(crmProducts)
+      .where(eq(crmProducts.companyId, principal.company_id))
+      .orderBy(desc(crmProducts.updatedAt)),
+    db.select().from(crmSuppliers).where(eq(crmSuppliers.companyId, principal.company_id)),
+  ]);
+
+  const supplierMap = new Map(suppliers.map((s) => [s.id, s]));
+
+  return sendGovernedJson(c, {
+    items: rows.map((p) => {
+      const marginPct =
+        p.sellPricePence > 0
+          ? Math.round(((p.sellPricePence - p.costPence) / p.sellPricePence) * 1000) / 10
+          : 0;
+      return {
+        id: p.id,
+        sku: p.sku,
+        description: p.description,
+        category: p.category,
+        sell_price: penceToGbp(p.sellPricePence),
+        cost: penceToGbp(p.costPence),
+        gross_margin_12m: marginPct,
+        stock_qty: p.stockQty,
+        reorder_point: p.reorderPoint,
+        supplier_id: p.supplierId,
+        supplier_name: p.supplierId ? (supplierMap.get(p.supplierId)?.name ?? null) : null,
+        source_system: p.sourceSystem,
+        created_at: p.createdAt,
+        updated_at: p.updatedAt,
+      };
+    }),
+  });
+});
+
+/**
+ * POST /api/v1/crm/products
+ */
+crmRoutes.post('/crm/products', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  if (principal.role !== 'owner') {
+    return c.json({ error: 'Forbidden: creating products requires owner role' }, 403);
+  }
+
+  const body = await c.req.json().catch(() => null);
+  const parsed = CreateProductSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid product payload', details: parsed.error.flatten() }, 400);
+  }
+
+  const db = drizzle(c.env.DB);
+  const now = new Date().toISOString();
+  const id = randomId('prd');
+  const sellPricePence = gbpToPence(parsed.data.sell_price_gbp);
+  const costPence = gbpToPence(parsed.data.cost_gbp);
+
+  await db.insert(crmProducts).values({
+    id,
+    companyId: principal.company_id,
+    sku: parsed.data.sku,
+    description: parsed.data.description,
+    category: parsed.data.category,
+    sellPricePence,
+    costPence,
+    stockQty: parsed.data.stock_qty,
+    reorderPoint: parsed.data.reorder_point,
+    supplierId: parsed.data.supplier_id ?? null,
+    sourceSystem: 'yastr',
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  const compile = await compileNativePlaybooks(c.env.DB, principal.company_id, todayIso());
+
+  await writeAuditEvent(c.env.DB, {
+    companyId: principal.company_id,
+    userId: principal.user_id,
+    role: principal.role,
+    eventType: 'crm_create_product',
+    resourceType: 'product',
+    resourceId: id,
+    metadata: { sku: parsed.data.sku, stock_qty: parsed.data.stock_qty },
+  });
+
+  return sendGovernedJson(
+    c,
+    {
+      id,
+      sku: parsed.data.sku,
+      description: parsed.data.description,
+      category: parsed.data.category,
+      sell_price: penceToGbp(sellPricePence),
+      cost: penceToGbp(costPence),
+      stock_qty: parsed.data.stock_qty,
+      reorder_point: parsed.data.reorder_point,
+      supplier_id: parsed.data.supplier_id ?? null,
+      compile,
+    },
+    201,
+  );
+});
+
+/**
+ * PATCH /api/v1/crm/products/:id
+ */
+crmRoutes.patch('/crm/products/:id', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  if (principal.role !== 'owner') {
+    return c.json({ error: 'Forbidden: updating products requires owner role' }, 403);
+  }
+
+  const productId = c.req.param('id');
+  const body = await c.req.json().catch(() => null);
+  const parsed = UpdateProductSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid product update payload', details: parsed.error.flatten() }, 400);
+  }
+
+  const db = drizzle(c.env.DB);
+  const [existing] = await db
+    .select()
+    .from(crmProducts)
+    .where(and(eq(crmProducts.companyId, principal.company_id), eq(crmProducts.id, productId)))
+    .limit(1);
+
+  if (!existing) {
+    return c.json({ error: 'Product not found' }, 404);
+  }
+
+  const now = new Date().toISOString();
+  const nextSell = parsed.data.sell_price_gbp !== undefined ? gbpToPence(parsed.data.sell_price_gbp) : existing.sellPricePence;
+  const nextCost = parsed.data.cost_gbp !== undefined ? gbpToPence(parsed.data.cost_gbp) : existing.costPence;
+  const nextStock = parsed.data.stock_qty ?? existing.stockQty;
+  const nextReorder = parsed.data.reorder_point ?? existing.reorderPoint;
+
+  await db
+    .update(crmProducts)
+    .set({
+      description: parsed.data.description ?? existing.description,
+      category: parsed.data.category ?? existing.category,
+      sellPricePence: nextSell,
+      costPence: nextCost,
+      stockQty: nextStock,
+      reorderPoint: nextReorder,
+      supplierId: parsed.data.supplier_id !== undefined ? parsed.data.supplier_id : existing.supplierId,
+      updatedAt: now,
+    })
+    .where(and(eq(crmProducts.companyId, principal.company_id), eq(crmProducts.id, productId)));
+
+  const compile = await compileNativePlaybooks(c.env.DB, principal.company_id, todayIso());
+
+  return sendGovernedJson(c, {
+    id: existing.id,
+    sku: existing.sku,
+    sell_price: penceToGbp(nextSell),
+    cost: penceToGbp(nextCost),
+    stock_qty: nextStock,
+    reorder_point: nextReorder,
+    compile,
   });
 });

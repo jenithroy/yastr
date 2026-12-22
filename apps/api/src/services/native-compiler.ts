@@ -1,7 +1,7 @@
 import { and, desc, eq, inArray } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/d1';
 import { z } from 'zod';
-import { penceToGbp } from '@yastr/ontology';
+import { penceToGbp, type AutonomyTier, type PlaybookName } from '@yastr/ontology';
 import {
   actionOutcomes,
   actions,
@@ -10,12 +10,14 @@ import {
   crmCustomers,
   crmInvoices,
   crmOrders,
+  crmProducts,
+  crmSuppliers,
   playbookRules,
 } from '../db/schema.js';
 import { randomId, sha256Hex } from '../lib/crypto.js';
 import { getNativeDqFreezeState } from './dq-gates.js';
 
-export type PlaybookKey = 'overdue_invoices' | 'dormant_accounts';
+export type PlaybookKey = PlaybookName;
 
 export const OverdueRuleConfigSchema = z.object({
   min_days_overdue: z.number().int().min(1).max(365).default(1),
@@ -30,10 +32,37 @@ export const DormantRuleConfigSchema = z.object({
   min_avg_order_pence: z.number().int().min(0).max(100_000_000).default(0),
 });
 
+export const CreditBreachRuleConfigSchema = z.object({
+  min_utilization_pct: z.number().int().min(50).max(200).default(90),
+  high_urgency_pct: z.number().int().min(50).max(300).default(100),
+  min_exposure_pence: z.number().int().min(0).max(100_000_000).default(50_000),
+});
+
+export const StockoutRuleConfigSchema = z.object({
+  min_reorder_gap: z.number().int().min(0).max(10_000).default(1),
+  high_urgency_qty: z.number().int().min(0).max(10_000).default(0),
+  reorder_multiplier: z.number().int().min(1).max(10).default(2),
+});
+
+export const MarginErosionRuleConfigSchema = z.object({
+  min_margin_pct: z.number().min(1).max(95).default(20),
+  high_urgency_margin_pct: z.number().min(0).max(90).default(10),
+  min_sell_price_pence: z.number().int().min(1).max(100_000_000).default(100),
+});
+
 export type OverdueRuleConfig = z.infer<typeof OverdueRuleConfigSchema>;
 export type DormantRuleConfig = z.infer<typeof DormantRuleConfigSchema>;
+export type CreditBreachRuleConfig = z.infer<typeof CreditBreachRuleConfigSchema>;
+export type StockoutRuleConfig = z.infer<typeof StockoutRuleConfigSchema>;
+export type MarginErosionRuleConfig = z.infer<typeof MarginErosionRuleConfigSchema>;
 
-export interface EffectiveOverdueRule {
+export interface RuleAutonomySettings {
+  autonomy_tier: AutonomyTier;
+  max_auto_impact_pence: number;
+  max_auto_daily: number;
+}
+
+export interface EffectiveOverdueRule extends RuleAutonomySettings {
   playbook: 'overdue_invoices';
   enabled: boolean;
   config: OverdueRuleConfig;
@@ -44,7 +73,7 @@ export interface EffectiveOverdueRule {
   version: number;
 }
 
-export interface EffectiveDormantRule {
+export interface EffectiveDormantRule extends RuleAutonomySettings {
   playbook: 'dormant_accounts';
   enabled: boolean;
   config: DormantRuleConfig;
@@ -55,9 +84,49 @@ export interface EffectiveDormantRule {
   version: number;
 }
 
+export interface EffectiveCreditBreachRule extends RuleAutonomySettings {
+  playbook: 'credit_limit_breach';
+  enabled: boolean;
+  config: CreditBreachRuleConfig;
+  subject_template: string;
+  body_template: string;
+  updated_at: string | null;
+  version: number;
+}
+
+export interface EffectiveStockoutRule extends RuleAutonomySettings {
+  playbook: 'stockout_risk';
+  enabled: boolean;
+  config: StockoutRuleConfig;
+  subject_template: string;
+  body_template: string;
+  updated_at: string | null;
+  version: number;
+}
+
+export interface EffectiveMarginErosionRule extends RuleAutonomySettings {
+  playbook: 'margin_erosion';
+  enabled: boolean;
+  config: MarginErosionRuleConfig;
+  subject_template: string;
+  body_template: string;
+  updated_at: string | null;
+  version: number;
+}
+
+export type EffectiveAnyRule =
+  | EffectiveOverdueRule
+  | EffectiveDormantRule
+  | EffectiveCreditBreachRule
+  | EffectiveStockoutRule
+  | EffectiveMarginErosionRule;
+
 export interface EffectivePlaybookRules {
   overdue_invoices: EffectiveOverdueRule;
   dormant_accounts: EffectiveDormantRule;
+  credit_limit_breach: EffectiveCreditBreachRule;
+  stockout_risk: EffectiveStockoutRule;
+  margin_erosion: EffectiveMarginErosionRule;
 }
 
 export const DEFAULT_OVERDUE_CONFIG: OverdueRuleConfig = {
@@ -73,6 +142,30 @@ export const DEFAULT_DORMANT_CONFIG: DormantRuleConfig = {
   min_avg_order_pence: 0,
 };
 
+export const DEFAULT_CREDIT_BREACH_CONFIG: CreditBreachRuleConfig = {
+  min_utilization_pct: 90,
+  high_urgency_pct: 100,
+  min_exposure_pence: 50_000,
+};
+
+export const DEFAULT_STOCKOUT_CONFIG: StockoutRuleConfig = {
+  min_reorder_gap: 1,
+  high_urgency_qty: 0,
+  reorder_multiplier: 2,
+};
+
+export const DEFAULT_MARGIN_EROSION_CONFIG: MarginErosionRuleConfig = {
+  min_margin_pct: 20,
+  high_urgency_margin_pct: 10,
+  min_sell_price_pence: 100,
+};
+
+export const DEFAULT_AUTONOMY_SETTINGS: RuleAutonomySettings = {
+  autonomy_tier: 1,
+  max_auto_impact_pence: 100_000,
+  max_auto_daily: 10,
+};
+
 export const DEFAULT_OVERDUE_SUBJECT = 'Overdue invoice {{invoice_number}} — {{amount_gbp}}';
 export const DEFAULT_OVERDUE_BODY =
   'Hi {{contact_name}},\n\nQuick reminder that invoice {{invoice_number}} for {{amount_gbp}} was due on {{due_date}} ({{days_overdue}} days ago).\n\nPlease let us know when payment is scheduled or if there are any queries.\n\nBest regards,\nAccounts Team';
@@ -80,6 +173,18 @@ export const DEFAULT_OVERDUE_BODY =
 export const DEFAULT_DORMANT_SUBJECT = 'Checking in — {{customer_name}}';
 export const DEFAULT_DORMANT_BODY =
   'Hi {{contact_name}},\n\nIt has been {{days_silent}} days since your last order on {{last_order_date}} (typical order ~{{avg_order_gbp}}).\n\nJust checking if you need any stock replenished this week or if we can help with pricing.\n\nBest regards,\nAccount Management';
+
+export const DEFAULT_CREDIT_BREACH_SUBJECT = 'Credit limit review — {{customer_name}} ({{utilization_pct}}% utilised)';
+export const DEFAULT_CREDIT_BREACH_BODY =
+  'Hi {{contact_name}},\n\nYour current open balance of {{exposure_gbp}} is at {{utilization_pct}}% of your {{credit_limit_gbp}} credit limit.\n\nPlease arrange a part-payment or let us know if you would like to review your credit facility before your next order ships.\n\nBest regards,\nCredit Control';
+
+export const DEFAULT_STOCKOUT_SUBJECT = 'Purchase order request — {{sku}} ({{reorder_qty}} units)';
+export const DEFAULT_STOCKOUT_BODY =
+  'Hi {{supplier_name}},\n\nOur stock for {{sku}} ({{product_description}}) is down to {{stock_qty}} units (reorder point: {{reorder_point}}).\n\nPlease confirm availability and lead time ({{lead_time_days}}d standard) for a replenishment order of {{reorder_qty}} units.\n\nBest regards,\nPurchasing Team';
+
+export const DEFAULT_MARGIN_EROSION_SUBJECT = 'Margin alert — {{sku}} at {{margin_pct}}% gross margin';
+export const DEFAULT_MARGIN_EROSION_BODY =
+  'Hi {{contact_name}},\n\nSKU {{sku}} ({{product_description}}) is currently selling at {{sell_price_gbp}} against a unit cost of {{cost_gbp}} ({{margin_pct}}% margin, below the {{min_margin_pct}}% floor).\n\nRecommended list price to restore target margin: {{suggested_price_gbp}}.\n\nBest regards,\nCommercial Ops';
 
 export interface NativeCompilePreviewItem {
   action_id: string;
@@ -104,6 +209,12 @@ export interface NativeCompileSummary {
   overdue_actions_updated: number;
   dormant_actions_upserted: number;
   dormant_actions_updated: number;
+  credit_breach_actions_upserted: number;
+  credit_breach_actions_updated: number;
+  stockout_actions_upserted: number;
+  stockout_actions_updated: number;
+  margin_erosion_actions_upserted: number;
+  margin_erosion_actions_updated: number;
   skipped_disputed: number;
   skipped_duplicate_subject: number;
   resolved_actions: number;
@@ -154,6 +265,23 @@ export async function nativeDormantActionId(companyId: string, customerId: strin
   return (await sha256Hex(`${companyId}:native_dormant:${customerId}`)).slice(0, 32);
 }
 
+export async function nativeCreditBreachActionId(companyId: string, customerId: string): Promise<string> {
+  return (await sha256Hex(`${companyId}:native_credit_breach:${customerId}`)).slice(0, 32);
+}
+
+export async function nativeStockoutActionId(companyId: string, productId: string): Promise<string> {
+  return (await sha256Hex(`${companyId}:native_stockout:${productId}`)).slice(0, 32);
+}
+
+export async function nativeMarginErosionActionId(companyId: string, productId: string): Promise<string> {
+  return (await sha256Hex(`${companyId}:native_margin_erosion:${productId}`)).slice(0, 32);
+}
+
+function normalizeAutonomyTier(raw: number | null | undefined): AutonomyTier {
+  if (raw === 0 || raw === 1 || raw === 2) return raw;
+  return 1;
+}
+
 /**
  * Loads effective playbook rules for a company, merging stored overrides with defaults.
  */
@@ -169,12 +297,24 @@ export async function getEffectivePlaybookRules(
 
   const overdueRow = rows.find((r) => r.playbook === 'overdue_invoices');
   const dormantRow = rows.find((r) => r.playbook === 'dormant_accounts');
+  const creditRow = rows.find((r) => r.playbook === 'credit_limit_breach');
+  const stockoutRow = rows.find((r) => r.playbook === 'stockout_risk');
+  const marginRow = rows.find((r) => r.playbook === 'margin_erosion');
 
   const parsedOverdue = overdueRow
     ? OverdueRuleConfigSchema.safeParse(safeJsonParse(overdueRow.configJson))
     : null;
   const parsedDormant = dormantRow
     ? DormantRuleConfigSchema.safeParse(safeJsonParse(dormantRow.configJson))
+    : null;
+  const parsedCredit = creditRow
+    ? CreditBreachRuleConfigSchema.safeParse(safeJsonParse(creditRow.configJson))
+    : null;
+  const parsedStockout = stockoutRow
+    ? StockoutRuleConfigSchema.safeParse(safeJsonParse(stockoutRow.configJson))
+    : null;
+  const parsedMargin = marginRow
+    ? MarginErosionRuleConfigSchema.safeParse(safeJsonParse(marginRow.configJson))
     : null;
 
   return {
@@ -186,6 +326,9 @@ export async function getEffectivePlaybookRules(
       body_template: overdueRow?.bodyTemplate ?? DEFAULT_OVERDUE_BODY,
       updated_at: overdueRow?.updatedAt ?? null,
       version: overdueRow?.version ?? 0,
+      autonomy_tier: normalizeAutonomyTier(overdueRow?.autonomyTier),
+      max_auto_impact_pence: overdueRow?.maxAutoImpactPence ?? DEFAULT_AUTONOMY_SETTINGS.max_auto_impact_pence,
+      max_auto_daily: overdueRow?.maxAutoDaily ?? DEFAULT_AUTONOMY_SETTINGS.max_auto_daily,
     },
     dormant_accounts: {
       playbook: 'dormant_accounts',
@@ -195,6 +338,45 @@ export async function getEffectivePlaybookRules(
       body_template: dormantRow?.bodyTemplate ?? DEFAULT_DORMANT_BODY,
       updated_at: dormantRow?.updatedAt ?? null,
       version: dormantRow?.version ?? 0,
+      autonomy_tier: normalizeAutonomyTier(dormantRow?.autonomyTier),
+      max_auto_impact_pence: dormantRow?.maxAutoImpactPence ?? DEFAULT_AUTONOMY_SETTINGS.max_auto_impact_pence,
+      max_auto_daily: dormantRow?.maxAutoDaily ?? DEFAULT_AUTONOMY_SETTINGS.max_auto_daily,
+    },
+    credit_limit_breach: {
+      playbook: 'credit_limit_breach',
+      enabled: creditRow ? creditRow.enabled : true,
+      config: parsedCredit?.success ? parsedCredit.data : { ...DEFAULT_CREDIT_BREACH_CONFIG },
+      subject_template: creditRow?.subjectTemplate ?? DEFAULT_CREDIT_BREACH_SUBJECT,
+      body_template: creditRow?.bodyTemplate ?? DEFAULT_CREDIT_BREACH_BODY,
+      updated_at: creditRow?.updatedAt ?? null,
+      version: creditRow?.version ?? 0,
+      autonomy_tier: normalizeAutonomyTier(creditRow?.autonomyTier),
+      max_auto_impact_pence: creditRow?.maxAutoImpactPence ?? DEFAULT_AUTONOMY_SETTINGS.max_auto_impact_pence,
+      max_auto_daily: creditRow?.maxAutoDaily ?? DEFAULT_AUTONOMY_SETTINGS.max_auto_daily,
+    },
+    stockout_risk: {
+      playbook: 'stockout_risk',
+      enabled: stockoutRow ? stockoutRow.enabled : true,
+      config: parsedStockout?.success ? parsedStockout.data : { ...DEFAULT_STOCKOUT_CONFIG },
+      subject_template: stockoutRow?.subjectTemplate ?? DEFAULT_STOCKOUT_SUBJECT,
+      body_template: stockoutRow?.bodyTemplate ?? DEFAULT_STOCKOUT_BODY,
+      updated_at: stockoutRow?.updatedAt ?? null,
+      version: stockoutRow?.version ?? 0,
+      autonomy_tier: normalizeAutonomyTier(stockoutRow?.autonomyTier),
+      max_auto_impact_pence: stockoutRow?.maxAutoImpactPence ?? DEFAULT_AUTONOMY_SETTINGS.max_auto_impact_pence,
+      max_auto_daily: stockoutRow?.maxAutoDaily ?? DEFAULT_AUTONOMY_SETTINGS.max_auto_daily,
+    },
+    margin_erosion: {
+      playbook: 'margin_erosion',
+      enabled: marginRow ? marginRow.enabled : true,
+      config: parsedMargin?.success ? parsedMargin.data : { ...DEFAULT_MARGIN_EROSION_CONFIG },
+      subject_template: marginRow?.subjectTemplate ?? DEFAULT_MARGIN_EROSION_SUBJECT,
+      body_template: marginRow?.bodyTemplate ?? DEFAULT_MARGIN_EROSION_BODY,
+      updated_at: marginRow?.updatedAt ?? null,
+      version: marginRow?.version ?? 0,
+      autonomy_tier: normalizeAutonomyTier(marginRow?.autonomyTier),
+      max_auto_impact_pence: marginRow?.maxAutoImpactPence ?? DEFAULT_AUTONOMY_SETTINGS.max_auto_impact_pence,
+      max_auto_daily: marginRow?.maxAutoDaily ?? DEFAULT_AUTONOMY_SETTINGS.max_auto_daily,
     },
   };
 }
@@ -211,6 +393,21 @@ function safeJsonParse(raw: string): unknown {
   }
 }
 
+function parseRuleConfigForPlaybook(playbook: PlaybookKey, merged: Record<string, unknown>) {
+  switch (playbook) {
+    case 'overdue_invoices':
+      return OverdueRuleConfigSchema.parse(merged);
+    case 'dormant_accounts':
+      return DormantRuleConfigSchema.parse(merged);
+    case 'credit_limit_breach':
+      return CreditBreachRuleConfigSchema.parse(merged);
+    case 'stockout_risk':
+      return StockoutRuleConfigSchema.parse(merged);
+    case 'margin_erosion':
+      return MarginErosionRuleConfigSchema.parse(merged);
+  }
+}
+
 export async function upsertPlaybookRule(
   d1: D1Database,
   companyId: string,
@@ -220,31 +417,37 @@ export async function upsertPlaybookRule(
     config?: Record<string, unknown>;
     subject_template?: string;
     body_template?: string;
+    autonomy_tier?: AutonomyTier;
+    max_auto_impact_pence?: number;
+    max_auto_daily?: number;
   },
   userId: string,
   meta?: {
     changeSource?: 'manual_edit' | 'rule_pr_promoted' | 'rollback';
     prId?: string | null;
   },
-): Promise<EffectiveOverdueRule | EffectiveDormantRule> {
+): Promise<EffectiveAnyRule> {
   const current = await getEffectivePlaybookRules(d1, companyId);
   const existing = current[playbook];
   const now = new Date().toISOString();
 
-  const mergedConfig =
-    playbook === 'overdue_invoices'
-      ? OverdueRuleConfigSchema.parse({ ...existing.config, ...(patch.config ?? {}) })
-      : DormantRuleConfigSchema.parse({ ...existing.config, ...(patch.config ?? {}) });
+  const mergedConfig = parseRuleConfigForPlaybook(playbook, {
+    ...existing.config,
+    ...(patch.config ?? {}),
+  });
 
   const enabled = patch.enabled ?? existing.enabled;
   const subjectTemplate = patch.subject_template ?? existing.subject_template;
   const bodyTemplate = patch.body_template ?? existing.body_template;
+  const autonomyTier: AutonomyTier = patch.autonomy_tier ?? existing.autonomy_tier;
+  const maxAutoImpactPence = patch.max_auto_impact_pence ?? existing.max_auto_impact_pence;
+  const maxAutoDaily = patch.max_auto_daily ?? existing.max_auto_daily;
 
   await d1
     .prepare(
       `INSERT INTO playbook_rules
-       (company_id, playbook, enabled, config_json, subject_template, body_template, updated_by, updated_at, version)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1)
+       (company_id, playbook, enabled, config_json, subject_template, body_template, updated_by, updated_at, version, autonomy_tier, max_auto_impact_pence, max_auto_daily)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, ?9, ?10, ?11)
        ON CONFLICT(company_id, playbook) DO UPDATE SET
          version = playbook_rules.version + 1,
          enabled = excluded.enabled,
@@ -252,7 +455,10 @@ export async function upsertPlaybookRule(
          subject_template = excluded.subject_template,
          body_template = excluded.body_template,
          updated_by = excluded.updated_by,
-         updated_at = excluded.updated_at`,
+         updated_at = excluded.updated_at,
+         autonomy_tier = excluded.autonomy_tier,
+         max_auto_impact_pence = excluded.max_auto_impact_pence,
+         max_auto_daily = excluded.max_auto_daily`,
     )
     .bind(
       companyId,
@@ -263,6 +469,9 @@ export async function upsertPlaybookRule(
       bodyTemplate,
       userId,
       now,
+      autonomyTier,
+      maxAutoImpactPence,
+      maxAutoDaily,
     )
     .run();
 
@@ -270,8 +479,8 @@ export async function upsertPlaybookRule(
   await d1
     .prepare(
       `INSERT OR REPLACE INTO rule_versions
-       (id, company_id, playbook, version, enabled, config_json, subject_template, body_template, change_source, pr_id, created_by, created_at)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)`,
+       (id, company_id, playbook, version, enabled, config_json, subject_template, body_template, change_source, pr_id, created_by, created_at, autonomy_tier, max_auto_impact_pence, max_auto_daily)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)`,
     )
     .bind(
       randomId('rv'),
@@ -286,29 +495,24 @@ export async function upsertPlaybookRule(
       meta?.prId ?? null,
       userId,
       now,
+      autonomyTier,
+      maxAutoImpactPence,
+      maxAutoDaily,
     )
     .run();
 
-  if (playbook === 'overdue_invoices') {
-    return {
-      playbook: 'overdue_invoices',
-      enabled,
-      config: mergedConfig as OverdueRuleConfig,
-      subject_template: subjectTemplate,
-      body_template: bodyTemplate,
-      updated_at: now,
-      version: nextVersion,
-    };
-  }
   return {
-    playbook: 'dormant_accounts',
+    playbook,
     enabled,
-    config: mergedConfig as DormantRuleConfig,
+    config: mergedConfig,
     subject_template: subjectTemplate,
     body_template: bodyTemplate,
     updated_at: now,
     version: nextVersion,
-  };
+    autonomy_tier: autonomyTier,
+    max_auto_impact_pence: maxAutoImpactPence,
+    max_auto_daily: maxAutoDaily,
+  } as EffectiveAnyRule;
 }
 
 /**
@@ -347,6 +551,12 @@ export async function compileNativePlaybooks(
       overdue_actions_updated: 0,
       dormant_actions_upserted: 0,
       dormant_actions_updated: 0,
+      credit_breach_actions_upserted: 0,
+      credit_breach_actions_updated: 0,
+      stockout_actions_upserted: 0,
+      stockout_actions_updated: 0,
+      margin_erosion_actions_upserted: 0,
+      margin_erosion_actions_updated: 0,
       skipped_disputed: 0,
       skipped_duplicate_subject: 0,
       resolved_actions: 0,
@@ -354,7 +564,7 @@ export async function compileNativePlaybooks(
     };
   }
 
-  const [rules, customers, contacts, allInvoices, orders, existingActions] = await Promise.all([
+  const [rules, customers, contacts, allInvoices, orders, products, suppliers, existingActions] = await Promise.all([
     getEffectivePlaybookRules(d1, companyId),
     db.select().from(crmCustomers).where(eq(crmCustomers.companyId, companyId)),
     db
@@ -364,10 +574,13 @@ export async function compileNativePlaybooks(
       .orderBy(desc(crmContacts.isPrimary), desc(crmContacts.createdAt)),
     db.select().from(crmInvoices).where(eq(crmInvoices.companyId, companyId)),
     db.select().from(crmOrders).where(eq(crmOrders.companyId, companyId)),
+    db.select().from(crmProducts).where(eq(crmProducts.companyId, companyId)),
+    db.select().from(crmSuppliers).where(eq(crmSuppliers.companyId, companyId)),
     db.select().from(actions).where(eq(actions.companyId, companyId)),
   ]);
 
   const customerMap = new Map(customers.map((c) => [c.id, c]));
+  const supplierMap = new Map(suppliers.map((s) => [s.id, s]));
   const primaryContactMap = new Map<string, { person: string; email: string }>();
   for (const ct of contacts) {
     if (!primaryContactMap.has(ct.customerId)) {
@@ -394,6 +607,12 @@ export async function compileNativePlaybooks(
   let overdueUpdated = 0;
   let dormantUpserted = 0;
   let dormantUpdated = 0;
+  let creditBreachUpserted = 0;
+  let creditBreachUpdated = 0;
+  let stockoutUpserted = 0;
+  let stockoutUpdated = 0;
+  let marginErosionUpserted = 0;
+  let marginErosionUpdated = 0;
   let skippedDisputed = 0;
   let skippedDuplicateSubject = 0;
   let resolvedActions = 0;
@@ -742,12 +961,456 @@ export async function compileNativePlaybooks(
     }
   }
 
+  // 3. Credit Limit Breach Playbook (open exposure >= min_utilization_pct% of credit_limit)
+  const creditRule = rules.credit_limit_breach;
+  const openBalanceByCust = new Map<string, number>();
+  for (const inv of openInvoices) {
+    if (inv.openBalancePence > 0) {
+      openBalanceByCust.set(inv.customerId, (openBalanceByCust.get(inv.customerId) ?? 0) + inv.openBalancePence);
+    }
+  }
+
+  for (const cust of customers) {
+    const actionId = await nativeCreditBreachActionId(companyId, cust.id);
+    const existing = existingActionMap.get(actionId);
+    const openBalancePence = openBalanceByCust.get(cust.id) ?? 0;
+    const utilizationPct =
+      cust.creditLimitPence > 0 ? Math.round((openBalancePence / cust.creditLimitPence) * 100) : 0;
+
+    const inBreach =
+      cust.creditLimitPence > 0 &&
+      openBalancePence >= creditRule.config.min_exposure_pence &&
+      utilizationPct >= creditRule.config.min_utilization_pct;
+
+    if (!inBreach) {
+      if (existing && (existing.status === 'open' || existing.status === 'scheduled')) {
+        if (dryRun) {
+          resolvedActions++;
+        } else {
+          const res = await d1
+            .prepare(
+              `UPDATE actions SET status = 'resolved', updated_at = ?1
+               WHERE company_id = ?2 AND id = ?3 AND status IN ('open', 'scheduled')`,
+            )
+            .bind(now, companyId, actionId)
+            .run();
+          if (Number(res.meta?.changes ?? 0) === 1) resolvedActions++;
+        }
+      }
+      continue;
+    }
+
+    if (!creditRule.enabled) continue;
+    if (cust.disputePaused) {
+      skippedDisputed++;
+      continue;
+    }
+
+    const contact = primaryContactMap.get(cust.id);
+    const recipientEmail = contact?.email ?? 'accounts@customer.example';
+    const contactName = contact?.person ?? 'Accounts Payable';
+    const urgency: 'high' | 'medium' =
+      utilizationPct >= creditRule.config.high_urgency_pct ? 'high' : 'medium';
+    const exposureGbp = formatGbp(openBalancePence);
+    const limitGbp = formatGbp(cust.creditLimitPence);
+    const title = `Credit limit alert: ${cust.name} at ${utilizationPct}% (${exposureGbp} / ${limitGbp})`;
+    const evidenceJson = JSON.stringify([
+      { label: 'Credit limit', value: penceToGbp(cust.creditLimitPence) },
+      { label: 'Open exposure', value: penceToGbp(openBalancePence) },
+      { label: 'Utilisation', value: `${utilizationPct}%` },
+      { label: 'Excess', value: penceToGbp(Math.max(0, openBalancePence - cust.creditLimitPence)) },
+      { label: 'Source', value: 'yastr native ledger' },
+    ]);
+
+    const templateVars = {
+      contact_name: contactName,
+      customer_name: cust.name,
+      credit_limit_gbp: limitGbp,
+      exposure_gbp: exposureGbp,
+      utilization_pct: utilizationPct,
+    };
+    const draftObj = {
+      to: recipientEmail,
+      contact_name: contactName,
+      subject: renderTemplate(creditRule.subject_template, templateVars),
+      body: renderTemplate(creditRule.body_template, templateVars),
+    };
+    const draftJson = JSON.stringify(draftObj);
+
+    if (!existing) {
+      if (dryRun) {
+        creditBreachUpserted++;
+        preview.push({
+          action_id: actionId,
+          playbook: 'credit_limit_breach',
+          operation: 'insert',
+          subject_id: cust.id,
+          subject_name: cust.name,
+          title,
+          impact_pence: openBalancePence,
+          urgency,
+          draft: draftObj,
+        });
+      } else {
+        const insertRes = await d1
+          .prepare(
+            `INSERT OR IGNORE INTO actions
+             (id, company_id, playbook, action_type, subject_type, subject_id, subject_name, rep_code, title, impact_pence, urgency, status, evidence_json, draft_json, scheduled_for, run_id, created_at, updated_at, rule_version, dq_run_id)
+             VALUES (?1, ?2, 'credit_limit_breach', 'send_email', 'customer', ?3, ?4, ?5, ?6, ?7, ?8, 'open', ?9, ?10, NULL, 'native_ledger', ?11, ?11, ?12, ?13)`,
+          )
+          .bind(
+            actionId,
+            companyId,
+            cust.id,
+            cust.name,
+            cust.repCode,
+            title,
+            openBalancePence,
+            urgency,
+            evidenceJson,
+            draftJson,
+            now,
+            creditRule.version,
+            freeze.run_id,
+          )
+          .run();
+        if (Number(insertRes.meta?.changes ?? 0) === 1) creditBreachUpserted++;
+      }
+    } else if (existing.status === 'open') {
+      const changed =
+        existing.impactPence !== openBalancePence ||
+        existing.urgency !== urgency ||
+        existing.title !== title ||
+        existing.draftJson !== draftJson ||
+        existing.evidenceJson !== evidenceJson;
+      if (changed) {
+        if (dryRun) {
+          creditBreachUpdated++;
+          preview.push({
+            action_id: actionId,
+            playbook: 'credit_limit_breach',
+            operation: 'update',
+            subject_id: cust.id,
+            subject_name: cust.name,
+            title,
+            impact_pence: openBalancePence,
+            urgency,
+            draft: draftObj,
+          });
+        } else {
+          const updateRes = await d1
+            .prepare(
+              `UPDATE actions
+               SET title = ?1, impact_pence = ?2, urgency = ?3, evidence_json = ?4, draft_json = ?5, updated_at = ?6,
+                   rule_version = ?9, dq_run_id = ?10
+               WHERE company_id = ?7 AND id = ?8 AND status = 'open'`,
+            )
+            .bind(title, openBalancePence, urgency, evidenceJson, draftJson, now, companyId, actionId, creditRule.version, freeze.run_id)
+            .run();
+          if (Number(updateRes.meta?.changes ?? 0) === 1) creditBreachUpdated++;
+        }
+      }
+    }
+  }
+
+  // 4. Stockout Risk Playbook (products at or below reorder_point)
+  const stockoutRule = rules.stockout_risk;
+  for (const prod of products) {
+    const actionId = await nativeStockoutActionId(companyId, prod.id);
+    const existing = existingActionMap.get(actionId);
+    const gap = prod.reorderPoint - prod.stockQty;
+
+    if (gap < stockoutRule.config.min_reorder_gap) {
+      if (existing && (existing.status === 'open' || existing.status === 'scheduled')) {
+        if (dryRun) {
+          resolvedActions++;
+        } else {
+          const res = await d1
+            .prepare(
+              `UPDATE actions SET status = 'resolved', updated_at = ?1
+               WHERE company_id = ?2 AND id = ?3 AND status IN ('open', 'scheduled')`,
+            )
+            .bind(now, companyId, actionId)
+            .run();
+          if (Number(res.meta?.changes ?? 0) === 1) resolvedActions++;
+        }
+      }
+      continue;
+    }
+
+    if (!stockoutRule.enabled) continue;
+
+    const reorderQty = Math.max(
+      1,
+      prod.reorderPoint * stockoutRule.config.reorder_multiplier - prod.stockQty,
+    );
+    // Use sell price (never unit cost) for revenue-at-risk impact so sales_rep views stay cost-safe.
+    const impactPence = Math.max(100, reorderQty * Math.max(100, prod.sellPricePence));
+    const urgency: 'high' | 'medium' =
+      prod.stockQty <= stockoutRule.config.high_urgency_qty ? 'high' : 'medium';
+    const supplier = prod.supplierId ? supplierMap.get(prod.supplierId) : undefined;
+    const supplierName = supplier?.name ?? 'Supplier Purchasing Desk';
+    const recipientEmail = supplier?.email ?? 'purchasing@supplier.example';
+    const leadTimeDays = supplier?.leadTimeDays ?? 7;
+    const subjectName = `${prod.sku} — ${prod.description}`;
+    const title = `Reorder ${prod.sku}: ${prod.stockQty} left (min ${prod.reorderPoint})`;
+    const evidenceJson = JSON.stringify([
+      { label: 'SKU', value: prod.sku },
+      { label: 'Stock on hand', value: prod.stockQty },
+      { label: 'Reorder point', value: prod.reorderPoint },
+      { label: 'Recommended PO qty', value: reorderQty },
+      { label: 'Supplier', value: supplierName },
+      { label: 'Lead time', value: `${leadTimeDays} days` },
+      { label: 'Source', value: 'yastr native inventory' },
+    ]);
+
+    const templateVars = {
+      supplier_name: supplierName,
+      sku: prod.sku,
+      product_description: prod.description,
+      stock_qty: prod.stockQty,
+      reorder_point: prod.reorderPoint,
+      reorder_qty: reorderQty,
+      lead_time_days: leadTimeDays,
+    };
+    const draftObj = {
+      to: recipientEmail,
+      contact_name: supplierName,
+      subject: renderTemplate(stockoutRule.subject_template, templateVars),
+      body: renderTemplate(stockoutRule.body_template, templateVars),
+    };
+    const draftJson = JSON.stringify(draftObj);
+
+    if (!existing) {
+      if (dryRun) {
+        stockoutUpserted++;
+        preview.push({
+          action_id: actionId,
+          playbook: 'stockout_risk',
+          operation: 'insert',
+          subject_id: prod.id,
+          subject_name: subjectName,
+          title,
+          impact_pence: impactPence,
+          urgency,
+          draft: draftObj,
+        });
+      } else {
+        const insertRes = await d1
+          .prepare(
+            `INSERT OR IGNORE INTO actions
+             (id, company_id, playbook, action_type, subject_type, subject_id, subject_name, rep_code, title, impact_pence, urgency, status, evidence_json, draft_json, scheduled_for, run_id, created_at, updated_at, rule_version, dq_run_id)
+             VALUES (?1, ?2, 'stockout_risk', 'send_email', 'product', ?3, ?4, 'HOUSE', ?5, ?6, ?7, 'open', ?8, ?9, NULL, 'native_ledger', ?10, ?10, ?11, ?12)`,
+          )
+          .bind(
+            actionId,
+            companyId,
+            prod.id,
+            subjectName,
+            title,
+            impactPence,
+            urgency,
+            evidenceJson,
+            draftJson,
+            now,
+            stockoutRule.version,
+            freeze.run_id,
+          )
+          .run();
+        if (Number(insertRes.meta?.changes ?? 0) === 1) stockoutUpserted++;
+      }
+    } else if (existing.status === 'open') {
+      const changed =
+        existing.impactPence !== impactPence ||
+        existing.urgency !== urgency ||
+        existing.title !== title ||
+        existing.draftJson !== draftJson ||
+        existing.evidenceJson !== evidenceJson;
+      if (changed) {
+        if (dryRun) {
+          stockoutUpdated++;
+          preview.push({
+            action_id: actionId,
+            playbook: 'stockout_risk',
+            operation: 'update',
+            subject_id: prod.id,
+            subject_name: subjectName,
+            title,
+            impact_pence: impactPence,
+            urgency,
+            draft: draftObj,
+          });
+        } else {
+          const updateRes = await d1
+            .prepare(
+              `UPDATE actions
+               SET title = ?1, impact_pence = ?2, urgency = ?3, evidence_json = ?4, draft_json = ?5, updated_at = ?6,
+                   rule_version = ?9, dq_run_id = ?10
+               WHERE company_id = ?7 AND id = ?8 AND status = 'open'`,
+            )
+            .bind(title, impactPence, urgency, evidenceJson, draftJson, now, companyId, actionId, stockoutRule.version, freeze.run_id)
+            .run();
+          if (Number(updateRes.meta?.changes ?? 0) === 1) stockoutUpdated++;
+        }
+      }
+    }
+  }
+
+  // 5. Margin Erosion Playbook (owner-only; products below min_margin_pct gross margin floor)
+  const marginRule = rules.margin_erosion;
+  for (const prod of products) {
+    if (prod.sellPricePence < marginRule.config.min_sell_price_pence || prod.sellPricePence <= 0) {
+      continue;
+    }
+    const actionId = await nativeMarginErosionActionId(companyId, prod.id);
+    const existing = existingActionMap.get(actionId);
+    const marginPct =
+      Math.round(((prod.sellPricePence - prod.costPence) / prod.sellPricePence) * 1000) / 10;
+
+    if (marginPct >= marginRule.config.min_margin_pct) {
+      if (existing && (existing.status === 'open' || existing.status === 'scheduled')) {
+        if (dryRun) {
+          resolvedActions++;
+        } else {
+          const res = await d1
+            .prepare(
+              `UPDATE actions SET status = 'resolved', updated_at = ?1
+               WHERE company_id = ?2 AND id = ?3 AND status IN ('open', 'scheduled')`,
+            )
+            .bind(now, companyId, actionId)
+            .run();
+          if (Number(res.meta?.changes ?? 0) === 1) resolvedActions++;
+        }
+      }
+      continue;
+    }
+
+    if (!marginRule.enabled) continue;
+
+    const targetSellPence = Math.round(
+      prod.costPence / Math.max(0.05, 1 - marginRule.config.min_margin_pct / 100),
+    );
+    const unitShortfallPence = Math.max(100, targetSellPence - prod.sellPricePence);
+    const impactPence = unitShortfallPence * Math.max(1, prod.stockQty > 0 ? prod.stockQty : 10);
+    const urgency: 'high' | 'medium' =
+      marginPct <= marginRule.config.high_urgency_margin_pct ? 'high' : 'medium';
+    const subjectName = `${prod.sku} — ${prod.description}`;
+    const title = `Margin erosion on ${prod.sku}: ${marginPct}% (floor ${marginRule.config.min_margin_pct}%)`;
+    const evidenceJson = JSON.stringify([
+      { label: 'SKU', value: prod.sku },
+      { label: 'Sell price', value: penceToGbp(prod.sellPricePence) },
+      { label: 'Unit cost', value: penceToGbp(prod.costPence) },
+      { label: 'Gross margin', value: `${marginPct}%` },
+      { label: 'Target floor', value: `${marginRule.config.min_margin_pct}%` },
+      { label: 'Suggested price', value: penceToGbp(targetSellPence) },
+      { label: 'Source', value: 'yastr native pricing' },
+    ]);
+
+    const templateVars = {
+      contact_name: 'Commercial Director',
+      sku: prod.sku,
+      product_description: prod.description,
+      sell_price_gbp: formatGbp(prod.sellPricePence),
+      cost_gbp: formatGbp(prod.costPence),
+      margin_pct: marginPct,
+      min_margin_pct: marginRule.config.min_margin_pct,
+      suggested_price_gbp: formatGbp(targetSellPence),
+    };
+    const draftObj = {
+      to: 'pricing@company.example',
+      contact_name: 'Commercial Director',
+      subject: renderTemplate(marginRule.subject_template, templateVars),
+      body: renderTemplate(marginRule.body_template, templateVars),
+    };
+    const draftJson = JSON.stringify(draftObj);
+
+    if (!existing) {
+      if (dryRun) {
+        marginErosionUpserted++;
+        preview.push({
+          action_id: actionId,
+          playbook: 'margin_erosion',
+          operation: 'insert',
+          subject_id: prod.id,
+          subject_name: subjectName,
+          title,
+          impact_pence: impactPence,
+          urgency,
+          draft: draftObj,
+        });
+      } else {
+        const insertRes = await d1
+          .prepare(
+            `INSERT OR IGNORE INTO actions
+             (id, company_id, playbook, action_type, subject_type, subject_id, subject_name, rep_code, title, impact_pence, urgency, status, evidence_json, draft_json, scheduled_for, run_id, created_at, updated_at, rule_version, dq_run_id)
+             VALUES (?1, ?2, 'margin_erosion', 'send_email', 'product', ?3, ?4, 'HOUSE', ?5, ?6, ?7, 'open', ?8, ?9, NULL, 'native_ledger', ?10, ?10, ?11, ?12)`,
+          )
+          .bind(
+            actionId,
+            companyId,
+            prod.id,
+            subjectName,
+            title,
+            impactPence,
+            urgency,
+            evidenceJson,
+            draftJson,
+            now,
+            marginRule.version,
+            freeze.run_id,
+          )
+          .run();
+        if (Number(insertRes.meta?.changes ?? 0) === 1) marginErosionUpserted++;
+      }
+    } else if (existing.status === 'open') {
+      const changed =
+        existing.impactPence !== impactPence ||
+        existing.urgency !== urgency ||
+        existing.title !== title ||
+        existing.draftJson !== draftJson ||
+        existing.evidenceJson !== evidenceJson;
+      if (changed) {
+        if (dryRun) {
+          marginErosionUpdated++;
+          preview.push({
+            action_id: actionId,
+            playbook: 'margin_erosion',
+            operation: 'update',
+            subject_id: prod.id,
+            subject_name: subjectName,
+            title,
+            impact_pence: impactPence,
+            urgency,
+            draft: draftObj,
+          });
+        } else {
+          const updateRes = await d1
+            .prepare(
+              `UPDATE actions
+               SET title = ?1, impact_pence = ?2, urgency = ?3, evidence_json = ?4, draft_json = ?5, updated_at = ?6,
+                   rule_version = ?9, dq_run_id = ?10
+               WHERE company_id = ?7 AND id = ?8 AND status = 'open'`,
+            )
+            .bind(title, impactPence, urgency, evidenceJson, draftJson, now, companyId, actionId, marginRule.version, freeze.run_id)
+            .run();
+          if (Number(updateRes.meta?.changes ?? 0) === 1) marginErosionUpdated++;
+        }
+      }
+    }
+  }
+
   return {
     dry_run: dryRun,
     overdue_actions_upserted: overdueUpserted,
     overdue_actions_updated: overdueUpdated,
     dormant_actions_upserted: dormantUpserted,
     dormant_actions_updated: dormantUpdated,
+    credit_breach_actions_upserted: creditBreachUpserted,
+    credit_breach_actions_updated: creditBreachUpdated,
+    stockout_actions_upserted: stockoutUpserted,
+    stockout_actions_updated: stockoutUpdated,
+    margin_erosion_actions_upserted: marginErosionUpserted,
+    margin_erosion_actions_updated: marginErosionUpdated,
     skipped_disputed: skippedDisputed,
     skipped_duplicate_subject: skippedDuplicateSubject,
     resolved_actions: resolvedActions,

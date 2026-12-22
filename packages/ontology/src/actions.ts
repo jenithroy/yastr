@@ -1,8 +1,17 @@
 import { z } from 'zod';
 import { IsoDateTimeSchema, MoneySchema } from './primitives.js';
 
-export const PlaybookNameSchema = z.enum(['overdue_invoices', 'dormant_accounts']);
+export const PlaybookNameSchema = z.enum([
+  'overdue_invoices',
+  'dormant_accounts',
+  'credit_limit_breach',
+  'stockout_risk',
+  'margin_erosion',
+]);
 export type PlaybookName = z.infer<typeof PlaybookNameSchema>;
+
+export const AutonomyTierSchema = z.union([z.literal(0), z.literal(1), z.literal(2)]);
+export type AutonomyTier = z.infer<typeof AutonomyTierSchema>;
 
 export const ActionTypeSchema = z.enum(['send_email']);
 export type ActionType = z.infer<typeof ActionTypeSchema>;
@@ -52,7 +61,7 @@ export const ActionRecordSchema = z.object({
   company_id: z.string().min(1),
   playbook: PlaybookNameSchema,
   action_type: ActionTypeSchema,
-  subject_type: z.literal('customer'),
+  subject_type: z.enum(['customer', 'product', 'supplier']),
   subject_id: z.string().min(1),
   subject_name: z.string().min(1),
   rep_code: z.string().min(1),

@@ -101,7 +101,7 @@ describe('Phase B1: Unified Company Brain Pulse Endpoint', () => {
     expect(body.data.pulse.dormant_at_risk.amount).toBe(2100);
     expect(body.data.pulse.verified_recovered_total.amount).toBe(3000);
     expect(body.data.pulse.open_actions_count).toBe(3);
-    expect(body.data.loops.length).toBe(2);
+    expect(body.data.loops.length).toBe(5);
     expect(body.data.priority_decisions[0]?.id).toBe('act_bp_1');
     expect(body.data.operational_feed.some((e) => e.kind === 'outcome')).toBe(true);
   });

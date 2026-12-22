@@ -123,6 +123,10 @@ export async function executeAndPersistPipelineRun(
       })
       .filter(Boolean);
 
+    if (act.playbook !== 'overdue_invoices' && act.playbook !== 'dormant_accounts') {
+      continue;
+    }
+
     trackableActions.push({
       id: act.id,
       playbook: act.playbook,

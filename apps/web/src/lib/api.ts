@@ -2,6 +2,7 @@ import type {
   ActionStatus,
   ActionUrgency,
   ApiEnvelope,
+  AutonomyTier,
   EmailDraft,
   EvidenceRow,
   Money,
@@ -446,6 +447,7 @@ export interface CrmAccountDetailPayload {
 
 export interface CrmRulesPayload {
   schema_version: string;
+  autopilot_paused: boolean;
   last_sync_run: {
     run_id: string;
     status: string;
@@ -456,6 +458,9 @@ export interface CrmRulesPayload {
     name: string;
     version: string;
     enabled: boolean;
+    autonomy_tier: AutonomyTier;
+    max_auto_impact_pence: number;
+    max_auto_daily: number;
     trigger: string;
     approvers: string[];
     config: Record<string, number>;
@@ -489,6 +494,12 @@ export interface NativeCompilePayload {
   overdue_actions_updated: number;
   dormant_actions_upserted: number;
   dormant_actions_updated: number;
+  credit_breach_actions_upserted?: number;
+  credit_breach_actions_updated?: number;
+  stockout_actions_upserted?: number;
+  stockout_actions_updated?: number;
+  margin_erosion_actions_upserted?: number;
+  margin_erosion_actions_updated?: number;
   skipped_disputed: number;
   skipped_duplicate_subject: number;
   resolved_actions: number;
@@ -1027,11 +1038,73 @@ export const api = {
       config?: Record<string, number>;
       subject_template?: string;
       body_template?: string;
+      autonomy_tier?: AutonomyTier;
+      max_auto_impact_pence?: number;
+      max_auto_daily?: number;
     },
   ) {
     return apiFetch<Record<string, unknown>>(`/crm/rules/${encodeURIComponent(playbook)}`, {
       method: 'PATCH',
       body: JSON.stringify(patch),
+    });
+  },
+  toggleAutopilot(autopilotPaused: boolean) {
+    return apiFetch<{ autopilot_paused: boolean }>('/crm/autopilot', {
+      method: 'PATCH',
+      body: JSON.stringify({ autopilot_paused: autopilotPaused }),
+    });
+  },
+  runAutopilot() {
+    return apiFetch<AutopilotRunPayload>('/crm/autopilot/run', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+  listSuppliers() {
+    return apiFetch<{ items: CrmSupplierItem[] }>('/crm/suppliers');
+  },
+  createSupplier(payload: {
+    code: string;
+    name: string;
+    email?: string | null;
+    lead_time_days?: number;
+  }) {
+    return apiFetch<CrmSupplierItem>('/crm/suppliers', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  listProducts() {
+    return apiFetch<{ items: CrmProductItem[] }>('/crm/products');
+  },
+  createProduct(payload: {
+    sku: string;
+    description: string;
+    category?: string;
+    sell_price_gbp: number;
+    cost_gbp: number;
+    stock_qty: number;
+    reorder_point: number;
+    supplier_id?: string | null;
+  }) {
+    return apiFetch<CrmProductItem>('/crm/products', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  updateProduct(
+    id: string,
+    payload: {
+      sell_price_gbp?: number;
+      cost_gbp?: number;
+      stock_qty?: number;
+      reorder_point?: number;
+      supplier_id?: string | null;
+    },
+  ) {
+    return apiFetch<CrmProductItem>(`/crm/products/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
     });
   },
   importCrmCustomers(rows: Array<{
@@ -1397,4 +1470,46 @@ export interface RuleVersionItem {
   pr_id: string | null;
   created_by_name: string | null;
   created_at: string;
+}
+
+export interface AutopilotRunPayload {
+  company_id: string;
+  paused: boolean;
+  dq_frozen: boolean;
+  checked: number;
+  executed: number;
+  escalated_impact_cap: number;
+  escalated_daily_cap: number;
+  skipped_disputed: number;
+  skipped_claimed: number;
+  failed: number;
+  executed_action_ids: string[];
+}
+
+export interface CrmSupplierItem {
+  id: string;
+  code: string;
+  name: string;
+  email: string | null;
+  lead_time_days: number;
+  source_system: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CrmProductItem {
+  id: string;
+  sku: string;
+  description: string;
+  category: string;
+  sell_price: Money;
+  cost?: Money;
+  gross_margin_12m?: number;
+  stock_qty: number;
+  reorder_point: number;
+  supplier_id: string | null;
+  supplier_name: string | null;
+  source_system: string;
+  created_at: string;
+  updated_at: string;
 }

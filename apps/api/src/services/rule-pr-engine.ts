@@ -449,6 +449,9 @@ export async function analyzeAndProposeRulePrs(
 
   const allOpen = await listRulePrs(d1, companyId, 'open');
   const createdPrs = allOpen.filter((p) => createdIds.includes(p.id));
+  const creditStats = computePlaybookTelemetry('credit_limit_breach');
+  const stockoutStats = computePlaybookTelemetry('stockout_risk');
+  const marginStats = computePlaybookTelemetry('margin_erosion');
 
   return {
     created_prs: createdPrs,
@@ -456,6 +459,9 @@ export async function analyzeAndProposeRulePrs(
     telemetry: {
       overdue_invoices: overdueStats.evidence,
       dormant_accounts: dormantStats.evidence,
+      credit_limit_breach: creditStats.evidence,
+      stockout_risk: stockoutStats.evidence,
+      margin_erosion: marginStats.evidence,
     },
   };
 }
@@ -707,6 +713,11 @@ export async function rollbackPlaybookRule(
       config: restoredConfig,
       subject_template: snapshot.subjectTemplate,
       body_template: snapshot.bodyTemplate,
+      autonomy_tier: (snapshot.autonomyTier === 0 || snapshot.autonomyTier === 1 || snapshot.autonomyTier === 2
+        ? snapshot.autonomyTier
+        : 1),
+      max_auto_impact_pence: snapshot.maxAutoImpactPence,
+      max_auto_daily: snapshot.maxAutoDaily,
     },
     userId,
     { changeSource: 'rollback', prId: null },

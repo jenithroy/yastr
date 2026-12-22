@@ -101,6 +101,7 @@ describe('@yastr/ontology', () => {
     expect(fnNames).not.toContain('gross_margin_12m');
     expect(creditMeta.action_types).toEqual([
       { playbook: 'overdue_invoices', action_type: 'send_email', can_approve: true },
+      { playbook: 'credit_limit_breach', action_type: 'send_email', can_approve: true },
     ]);
 
     const repMeta = getOntologyMetadataForRole('sales_rep');

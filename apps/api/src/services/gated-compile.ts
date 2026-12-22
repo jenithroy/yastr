@@ -43,6 +43,8 @@ export async function getLedgerChangedAt(d1: D1Database, companyId: string): Pro
          UNION ALL SELECT MAX(updated_at) FROM crm_customers WHERE company_id = ?1
          UNION ALL SELECT MAX(created_at) FROM crm_payments WHERE company_id = ?1
          UNION ALL SELECT MAX(created_at) FROM crm_orders WHERE company_id = ?1
+         UNION ALL SELECT MAX(updated_at) FROM crm_products WHERE company_id = ?1
+         UNION ALL SELECT MAX(updated_at) FROM crm_suppliers WHERE company_id = ?1
        )`,
     )
     .bind(companyId)

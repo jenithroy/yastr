@@ -17,6 +17,7 @@ export const companies = sqliteTable('companies', {
   r2Prefix: text('r2_prefix').notNull(),
   dailyEmailLimit: integer('daily_email_limit').notNull().default(50),
   dqConfigJson: text('dq_config_json'),
+  autopilotPaused: integer('autopilot_paused', { mode: 'boolean' }).notNull().default(true),
   createdAt: text('created_at').notNull(),
 });
 
@@ -105,7 +106,13 @@ export const actions = sqliteTable(
       .notNull()
       .references(() => companies.id),
     playbook: text('playbook', {
-      enum: ['overdue_invoices', 'dormant_accounts'],
+      enum: [
+        'overdue_invoices',
+        'dormant_accounts',
+        'credit_limit_breach',
+        'stockout_risk',
+        'margin_erosion',
+      ],
     }).notNull(),
     actionType: text('action_type', { enum: ['send_email'] }).notNull(),
     subjectType: text('subject_type').notNull().default('customer'),
@@ -470,7 +477,13 @@ export const playbookRules = sqliteTable(
       .notNull()
       .references(() => companies.id),
     playbook: text('playbook', {
-      enum: ['overdue_invoices', 'dormant_accounts'],
+      enum: [
+        'overdue_invoices',
+        'dormant_accounts',
+        'credit_limit_breach',
+        'stockout_risk',
+        'margin_erosion',
+      ],
     }).notNull(),
     enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
     configJson: text('config_json').notNull(),
@@ -479,6 +492,9 @@ export const playbookRules = sqliteTable(
     updatedBy: text('updated_by').references(() => users.id),
     updatedAt: text('updated_at').notNull(),
     version: integer('version').notNull().default(1),
+    autonomyTier: integer('autonomy_tier').notNull().default(1),
+    maxAutoImpactPence: integer('max_auto_impact_pence').notNull().default(100_000),
+    maxAutoDaily: integer('max_auto_daily').notNull().default(10),
   },
   (table) => [
     primaryKey({
@@ -495,7 +511,13 @@ export const ruleVersions = sqliteTable(
       .notNull()
       .references(() => companies.id),
     playbook: text('playbook', {
-      enum: ['overdue_invoices', 'dormant_accounts'],
+      enum: [
+        'overdue_invoices',
+        'dormant_accounts',
+        'credit_limit_breach',
+        'stockout_risk',
+        'margin_erosion',
+      ],
     }).notNull(),
     version: integer('version').notNull(),
     enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
@@ -508,6 +530,9 @@ export const ruleVersions = sqliteTable(
       .notNull()
       .default('manual_edit'),
     prId: text('pr_id'),
+    autonomyTier: integer('autonomy_tier').notNull().default(1),
+    maxAutoImpactPence: integer('max_auto_impact_pence').notNull().default(100_000),
+    maxAutoDaily: integer('max_auto_daily').notNull().default(10),
     createdBy: text('created_by').references(() => users.id),
     createdAt: text('created_at').notNull(),
   },
@@ -524,7 +549,13 @@ export const rulePullRequests = sqliteTable(
       .notNull()
       .references(() => companies.id),
     playbook: text('playbook', {
-      enum: ['overdue_invoices', 'dormant_accounts'],
+      enum: [
+        'overdue_invoices',
+        'dormant_accounts',
+        'credit_limit_breach',
+        'stockout_risk',
+        'margin_erosion',
+      ],
     }).notNull(),
     baseVersion: integer('base_version').notNull(),
     proposedVersion: integer('proposed_version').notNull(),
@@ -801,5 +832,49 @@ export const customerMetricSnapshots = sqliteTable(
   (table) => [
     primaryKey({ columns: [table.companyId, table.customerId, table.snapshotDate] }),
     index('idx_customer_metric_snapshots_date').on(table.companyId, table.snapshotDate),
+  ],
+);
+
+// Phase B4: Native CRM Suppliers & Products for stockout_risk and margin_erosion playbooks
+export const crmSuppliers = sqliteTable(
+  'crm_suppliers',
+  {
+    id: text('id').primaryKey(),
+    companyId: text('company_id')
+      .notNull()
+      .references(() => companies.id),
+    code: text('code').notNull(),
+    name: text('name').notNull(),
+    email: text('email'),
+    leadTimeDays: integer('lead_time_days').notNull().default(7),
+    sourceSystem: text('source_system').notNull().default('yastr'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [index('idx_crm_suppliers_company_code').on(table.companyId, table.code)],
+);
+
+export const crmProducts = sqliteTable(
+  'crm_products',
+  {
+    id: text('id').primaryKey(),
+    companyId: text('company_id')
+      .notNull()
+      .references(() => companies.id),
+    sku: text('sku').notNull(),
+    description: text('description').notNull(),
+    category: text('category').notNull().default(''),
+    sellPricePence: integer('sell_price_pence').notNull(),
+    costPence: integer('cost_pence').notNull(),
+    stockQty: integer('stock_qty').notNull().default(0),
+    reorderPoint: integer('reorder_point').notNull().default(10),
+    supplierId: text('supplier_id').references(() => crmSuppliers.id),
+    sourceSystem: text('source_system').notNull().default('yastr'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [
+    index('idx_crm_products_company_sku').on(table.companyId, table.sku),
+    index('idx_crm_products_company_supplier').on(table.companyId, table.supplierId),
   ],
 );

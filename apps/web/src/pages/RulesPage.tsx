@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Code2, Eye, Pencil, RefreshCw, Save, ShieldCheck, X } from 'lucide-react';
-import type { PlaybookName, Role } from '@yastr/ontology';
+import { Code2, Eye, PauseCircle, Pencil, PlayCircle, RefreshCw, Save, ShieldAlert, ShieldCheck, X, Zap } from 'lucide-react';
+import type { AutonomyTier, PlaybookName, Role } from '@yastr/ontology';
 import {
   api,
   ApiError,
@@ -9,6 +9,7 @@ import {
   type CrmRulesPayload,
 } from '../lib/api';
 import { formatDateTime, formatMoney } from '../lib/utils';
+import { CatalogPanel } from '../components/CatalogPanel';
 import { CrosswalkPanel } from '../components/CrosswalkPanel';
 import { CsvImporter } from '../components/CsvImporter';
 import { RulePrPanel } from '../components/RulePrPanel';
@@ -18,17 +19,43 @@ type RuleItem = CrmRulesPayload['rules'][number];
 
 interface RuleEditDraft {
   enabled: boolean;
+  autonomy_tier: AutonomyTier;
+  max_auto_impact_pence: number;
+  max_auto_daily: number;
   config: Record<string, number>;
   subject_template: string;
   body_template: string;
 }
 
+function autonomyLabel(tier: AutonomyTier): string {
+  if (tier === 0) return 'Tier 0 · Observe';
+  if (tier === 2) return 'Tier 2 · Bounded Auto-Pilot';
+  return 'Tier 1 · Draft & Approve';
+}
+
+function templateVariablesHint(playbook: PlaybookName): string {
+  switch (playbook) {
+    case 'overdue_invoices':
+      return 'Variables: {{contact_name}}, {{customer_name}}, {{invoice_number}}, {{due_date}}, {{days_overdue}}, {{amount_gbp}}';
+    case 'dormant_accounts':
+      return 'Variables: {{contact_name}}, {{customer_name}}, {{last_order_date}}, {{days_silent}}, {{avg_order_gbp}}';
+    case 'credit_limit_breach':
+      return 'Variables: {{contact_name}}, {{customer_name}}, {{credit_limit_gbp}}, {{exposure_gbp}}, {{utilization_pct}}';
+    case 'stockout_risk':
+      return 'Variables: {{supplier_name}}, {{sku}}, {{product_description}}, {{stock_qty}}, {{reorder_point}}, {{reorder_qty}}, {{lead_time_days}}';
+    case 'margin_erosion':
+      return 'Variables: {{contact_name}}, {{sku}}, {{product_description}}, {{sell_price_gbp}}, {{cost_gbp}}, {{margin_pct}}, {{min_margin_pct}}, {{suggested_price_gbp}}';
+  }
+}
+
 export function RulesPage({ role }: { role: Role }) {
   const canEdit = role === 'owner' || role === 'admin';
+  const isOwner = role === 'owner';
   const [data, setData] = useState<CrmRulesPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [compiling, setCompiling] = useState(false);
   const [previewing, setPreviewing] = useState(false);
+  const [autopilotBusy, setAutopilotBusy] = useState(false);
   const [previewItems, setPreviewItems] = useState<CompilePreviewItem[] | null>(null);
   const [editingPlaybook, setEditingPlaybook] = useState<PlaybookName | null>(null);
   const [editDraft, setEditDraft] = useState<RuleEditDraft | null>(null);
@@ -56,6 +83,9 @@ export function RulesPage({ role }: { role: Role }) {
     setEditingPlaybook(rule.id);
     setEditDraft({
       enabled: rule.enabled,
+      autonomy_tier: rule.autonomy_tier,
+      max_auto_impact_pence: rule.max_auto_impact_pence,
+      max_auto_daily: rule.max_auto_daily,
       config: { ...rule.config },
       subject_template: rule.subject_template,
       body_template: rule.body_template,
@@ -72,6 +102,9 @@ export function RulesPage({ role }: { role: Role }) {
     try {
       await api.updateCrmRule(playbook, {
         enabled: editDraft.enabled,
+        autonomy_tier: editDraft.autonomy_tier,
+        max_auto_impact_pence: editDraft.max_auto_impact_pence,
+        max_auto_daily: editDraft.max_auto_daily,
         config: editDraft.config,
         subject_template: editDraft.subject_template,
         body_template: editDraft.body_template,
@@ -84,6 +117,49 @@ export function RulesPage({ role }: { role: Role }) {
       setError(err instanceof ApiError ? err.message : 'Failed to save rule');
     } finally {
       setSavingRule(false);
+    }
+  }
+
+  async function handleToggleAutopilot(nextPaused: boolean) {
+    setAutopilotBusy(true);
+    setError(null);
+    setBanner(null);
+    try {
+      await api.toggleAutopilot(nextPaused);
+      await loadRules();
+      setBanner(
+        nextPaused
+          ? 'Bounded Auto-Pilot PAUSED globally. All actions will wait in the Human Inbox.'
+          : 'Bounded Auto-Pilot ARMED. Tier 2 playbooks within £ and daily caps will auto-execute on schedule (guarded by DQ gates & dispute pauses).',
+      );
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to toggle auto-pilot');
+    } finally {
+      setAutopilotBusy(false);
+    }
+  }
+
+  async function handleRunAutopilot() {
+    setAutopilotBusy(true);
+    setError(null);
+    setBanner(null);
+    try {
+      const res = await api.runAutopilot();
+      await loadRules();
+      const s = res.data;
+      if (s.paused) {
+        setBanner('Auto-pilot is currently paused globally; no actions executed.');
+      } else if (s.dq_frozen) {
+        setError('Auto-pilot blocked: Data Quality circuit breaker is tripped.');
+      } else {
+        setBanner(
+          `Auto-pilot tick complete: ${s.executed} auto-executed, ${s.escalated_impact_cap} escalated (above £ cap), ${s.escalated_daily_cap} escalated (daily cap), ${s.skipped_disputed} skipped (disputed).`,
+        );
+      }
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to run auto-pilot');
+    } finally {
+      setAutopilotBusy(false);
     }
   }
 
@@ -118,7 +194,7 @@ export function RulesPage({ role }: { role: Role }) {
         return;
       }
       setBanner(
-        `Compiled native playbooks: ${res.data.overdue_actions_upserted} overdue added (${res.data.overdue_actions_updated} refreshed), ${res.data.dormant_actions_upserted} dormant added, ${res.data.resolved_actions} resolved (${res.data.skipped_disputed} paused for dispute).`,
+        `Compiled native playbooks: ${res.data.overdue_actions_upserted} overdue, ${res.data.dormant_actions_upserted} dormant, ${res.data.credit_breach_actions_upserted ?? 0} credit breach, ${res.data.stockout_actions_upserted ?? 0} stockout, ${res.data.margin_erosion_actions_upserted ?? 0} margin erosion added; ${res.data.resolved_actions} resolved (${res.data.skipped_disputed} paused for dispute).`,
       );
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to compile playbooks');
@@ -137,6 +213,75 @@ export function RulesPage({ role }: { role: Role }) {
 
       {/* Governed Rule Pull Requests & Release History (SPEC 02) */}
       <RulePrPanel canManage={canEdit} onRuleChanged={() => void loadRules()} />
+
+      {/* Native Catalog & Inventory (Stockout + Margin Feed) */}
+      {(role === 'owner' || role === 'sales_rep') && (
+        <CatalogPanel role={role} onChanged={() => void loadRules()} />
+      )}
+
+      {/* Global Bounded Auto-Pilot Kill-Switch (SPEC 04) */}
+      {data && (
+        <Card
+          className={`p-4 flex flex-wrap items-center justify-between gap-3 ${
+            data.autopilot_paused
+              ? 'border-slate-200 bg-slate-50/70'
+              : 'border-amber-300 bg-amber-50/60'
+          }`}
+        >
+          <div className="flex items-start gap-2.5">
+            {data.autopilot_paused ? (
+              <ShieldCheck className="mt-0.5 h-4 w-4 text-slate-500" />
+            ) : (
+              <ShieldAlert className="mt-0.5 h-4 w-4 text-amber-600" />
+            )}
+            <div>
+              <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
+                <span>Bounded Auto-Pilot Global Kill-Switch</span>
+                <Badge variant={data.autopilot_paused ? 'muted' : 'medium'}>
+                  {data.autopilot_paused ? 'PAUSED (Human Inbox Only)' : 'ARMED (Tier 2 Active)'}
+                </Badge>
+              </div>
+              <p className="mt-0.5 text-[11px] text-slate-600">
+                Only Tier 2 playbooks within their £ impact cap, daily limit, clean DQ gate, and non-disputed status auto-execute. Higher-impact items always escalate to the Human Inbox.
+              </p>
+            </div>
+          </div>
+
+          {isOwner && (
+            <div className="flex items-center gap-2">
+              {!data.autopilot_paused && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={autopilotBusy}
+                  onClick={() => void handleRunAutopilot()}
+                >
+                  <Zap className="h-3.5 w-3.5" />
+                  Run Auto-Pilot Tick
+                </Button>
+              )}
+              <Button
+                variant={data.autopilot_paused ? 'default' : 'outline'}
+                size="sm"
+                disabled={autopilotBusy}
+                onClick={() => void handleToggleAutopilot(!data.autopilot_paused)}
+              >
+                {data.autopilot_paused ? (
+                  <>
+                    <PlayCircle className="h-3.5 w-3.5" />
+                    Arm Auto-Pilot
+                  </>
+                ) : (
+                  <>
+                    <PauseCircle className="h-3.5 w-3.5" />
+                    Emergency Pause
+                  </>
+                )}
+              </Button>
+            </div>
+          )}
+        </Card>
+      )}
 
       {/* Compiled Playbook Rules */}
       <div className="space-y-4">
@@ -238,9 +383,12 @@ export function RulesPage({ role }: { role: Role }) {
                           {rule.id} · {rule.version}
                         </div>
                       </div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <Badge variant={rule.enabled ? 'success' : 'muted'}>
                           {rule.enabled ? 'Active' : 'Paused'}
+                        </Badge>
+                        <Badge variant={rule.autonomy_tier === 2 ? 'medium' : 'info'}>
+                          {autonomyLabel(rule.autonomy_tier)}
                         </Badge>
                         {canEdit && !isEditing && (
                           <Button variant="outline" size="sm" onClick={() => startEdit(rule)}>
@@ -250,6 +398,12 @@ export function RulesPage({ role }: { role: Role }) {
                         )}
                       </div>
                     </div>
+
+                    {rule.autonomy_tier === 2 && (
+                      <div className="rounded-md border border-amber-200 bg-amber-50/60 px-3 py-1.5 font-mono text-[11px] text-amber-900">
+                        Guardrails: max £{(rule.max_auto_impact_pence / 100).toLocaleString('en-GB')} / action · max {rule.max_auto_daily} auto-sends / day
+                      </div>
+                    )}
 
                     <div className="rounded-md border border-slate-200 bg-slate-50 p-3 font-mono text-[11px] text-slate-700">
                       {rule.trigger}
@@ -266,6 +420,58 @@ export function RulesPage({ role }: { role: Role }) {
                           />
                           Playbook enabled
                         </label>
+
+                        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 border-t border-slate-200 pt-2.5">
+                          <div>
+                            <label className="block text-[11px] text-slate-500 mb-1">Autonomy tier</label>
+                            <select
+                              value={editDraft.autonomy_tier}
+                              onChange={(e) =>
+                                setEditDraft({
+                                  ...editDraft,
+                                  autonomy_tier: Number(e.target.value) as AutonomyTier,
+                                })
+                              }
+                              className="h-8 w-full rounded-md border border-slate-200 bg-white px-2 text-xs text-slate-700"
+                            >
+                              <option value={0}>0 · Observe only</option>
+                              <option value={1}>1 · Draft &amp; Approve</option>
+                              <option value={2} disabled={!isOwner}>
+                                2 · Bounded Auto-Pilot {!isOwner ? '(Owner only)' : ''}
+                              </option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-slate-500 mb-1">Max auto £ / action</label>
+                            <Input
+                              type="number"
+                              min={1}
+                              step="50"
+                              value={Math.round(editDraft.max_auto_impact_pence / 100)}
+                              onChange={(e) =>
+                                setEditDraft({
+                                  ...editDraft,
+                                  max_auto_impact_pence: Math.max(100, Math.round((Number(e.target.value) || 0) * 100)),
+                                })
+                              }
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-slate-500 mb-1">Max auto / day</label>
+                            <Input
+                              type="number"
+                              min={1}
+                              max={500}
+                              value={editDraft.max_auto_daily}
+                              onChange={(e) =>
+                                setEditDraft({
+                                  ...editDraft,
+                                  max_auto_daily: Math.max(1, Number(e.target.value) || 1),
+                                })
+                              }
+                            />
+                          </div>
+                        </div>
 
                         {rule.id === 'overdue_invoices' ? (
                           <div className="grid grid-cols-2 gap-2.5">
@@ -336,7 +542,7 @@ export function RulesPage({ role }: { role: Role }) {
                               />
                             </div>
                           </div>
-                        ) : (
+                        ) : rule.id === 'dormant_accounts' ? (
                           <div className="grid grid-cols-3 gap-2.5">
                             <div>
                               <label className="block text-[11px] text-slate-500 mb-1">Min days silent</label>
@@ -387,6 +593,153 @@ export function RulesPage({ role }: { role: Role }) {
                               />
                             </div>
                           </div>
+                        ) : rule.id === 'credit_limit_breach' ? (
+                          <div className="grid grid-cols-3 gap-2.5">
+                            <div>
+                              <label className="block text-[11px] text-slate-500 mb-1">Min utilisation (%)</label>
+                              <Input
+                                type="number"
+                                min={50}
+                                max={200}
+                                value={editDraft.config.min_utilization_pct ?? 90}
+                                onChange={(e) =>
+                                  setEditDraft({
+                                    ...editDraft,
+                                    config: { ...editDraft.config, min_utilization_pct: Number(e.target.value) || 90 },
+                                  })
+                                }
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] text-slate-500 mb-1">High urgency (%)</label>
+                              <Input
+                                type="number"
+                                min={50}
+                                max={300}
+                                value={editDraft.config.high_urgency_pct ?? 100}
+                                onChange={(e) =>
+                                  setEditDraft({
+                                    ...editDraft,
+                                    config: { ...editDraft.config, high_urgency_pct: Number(e.target.value) || 100 },
+                                  })
+                                }
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] text-slate-500 mb-1">Min exposure (£)</label>
+                              <Input
+                                type="number"
+                                min={0}
+                                step="50"
+                                value={Math.round((editDraft.config.min_exposure_pence ?? 50_000) / 100)}
+                                onChange={(e) =>
+                                  setEditDraft({
+                                    ...editDraft,
+                                    config: {
+                                      ...editDraft.config,
+                                      min_exposure_pence: Math.max(0, Math.round((Number(e.target.value) || 0) * 100)),
+                                    },
+                                  })
+                                }
+                              />
+                            </div>
+                          </div>
+                        ) : rule.id === 'stockout_risk' ? (
+                          <div className="grid grid-cols-3 gap-2.5">
+                            <div>
+                              <label className="block text-[11px] text-slate-500 mb-1">Min reorder gap</label>
+                              <Input
+                                type="number"
+                                min={0}
+                                value={editDraft.config.min_reorder_gap ?? 1}
+                                onChange={(e) =>
+                                  setEditDraft({
+                                    ...editDraft,
+                                    config: { ...editDraft.config, min_reorder_gap: Number(e.target.value) || 0 },
+                                  })
+                                }
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] text-slate-500 mb-1">High urgency qty</label>
+                              <Input
+                                type="number"
+                                min={0}
+                                value={editDraft.config.high_urgency_qty ?? 0}
+                                onChange={(e) =>
+                                  setEditDraft({
+                                    ...editDraft,
+                                    config: { ...editDraft.config, high_urgency_qty: Number(e.target.value) || 0 },
+                                  })
+                                }
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] text-slate-500 mb-1">PO multiplier (x)</label>
+                              <Input
+                                type="number"
+                                min={1}
+                                max={10}
+                                value={editDraft.config.reorder_multiplier ?? 2}
+                                onChange={(e) =>
+                                  setEditDraft({
+                                    ...editDraft,
+                                    config: { ...editDraft.config, reorder_multiplier: Math.max(1, Number(e.target.value) || 2) },
+                                  })
+                                }
+                              />
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="grid grid-cols-3 gap-2.5">
+                            <div>
+                              <label className="block text-[11px] text-slate-500 mb-1">Min margin (%)</label>
+                              <Input
+                                type="number"
+                                min={1}
+                                max={95}
+                                value={editDraft.config.min_margin_pct ?? 20}
+                                onChange={(e) =>
+                                  setEditDraft({
+                                    ...editDraft,
+                                    config: { ...editDraft.config, min_margin_pct: Number(e.target.value) || 20 },
+                                  })
+                                }
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] text-slate-500 mb-1">High urgency (%)</label>
+                              <Input
+                                type="number"
+                                min={0}
+                                max={90}
+                                value={editDraft.config.high_urgency_margin_pct ?? 10}
+                                onChange={(e) =>
+                                  setEditDraft({
+                                    ...editDraft,
+                                    config: { ...editDraft.config, high_urgency_margin_pct: Number(e.target.value) || 10 },
+                                  })
+                                }
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] text-slate-500 mb-1">Min sell price (£)</label>
+                              <Input
+                                type="number"
+                                min={1}
+                                value={Math.round((editDraft.config.min_sell_price_pence ?? 100) / 100)}
+                                onChange={(e) =>
+                                  setEditDraft({
+                                    ...editDraft,
+                                    config: {
+                                      ...editDraft.config,
+                                      min_sell_price_pence: Math.max(1, Math.round((Number(e.target.value) || 1) * 100)),
+                                    },
+                                  })
+                                }
+                              />
+                            </div>
+                          </div>
                         )}
 
                         <div>
@@ -405,9 +758,7 @@ export function RulesPage({ role }: { role: Role }) {
                             onChange={(e) => setEditDraft({ ...editDraft, body_template: e.target.value })}
                           />
                           <p className="mt-1 font-mono text-[10px] text-slate-400">
-                            {rule.id === 'overdue_invoices'
-                              ? 'Variables: {{contact_name}}, {{customer_name}}, {{invoice_number}}, {{due_date}}, {{days_overdue}}, {{amount_gbp}}'
-                              : 'Variables: {{contact_name}}, {{customer_name}}, {{last_order_date}}, {{days_silent}}, {{avg_order_gbp}}'}
+                            {templateVariablesHint(rule.id)}
                           </p>
                         </div>
 

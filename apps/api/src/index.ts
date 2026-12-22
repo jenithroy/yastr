@@ -4,6 +4,7 @@ import { syncAllAccountingConnections } from './services/accounting-sync.js';
 import { dispatchDueScheduledActions, MAX_SCHEDULED_RETRIES } from './services/action-dispatcher.js';
 import { pruneExpiredAuthRecords } from './services/auth-hygiene.js';
 import { deliverPendingAlertEmails, reconcileActionAlerts } from './services/alerts.js';
+import { runBoundedAutopilotAllCompanies } from './services/autonomy-engine.js';
 import { snapshotAllCompanies } from './services/customer-history.js';
 import { compileAllCompaniesWithLedgerGates } from './services/gated-compile.js';
 
@@ -57,6 +58,15 @@ export default {
           })
           .catch((err) => {
             console.error('Scheduled native compile failed:', err);
+          })
+          .then(() => runBoundedAutopilotAllCompanies(env))
+          .then((summary) => {
+            if (summary.companies_checked > 0 && (summary.total_executed > 0 || summary.total_escalated > 0)) {
+              console.log('Scheduled bounded auto-pilot summary:', JSON.stringify(summary));
+            }
+          })
+          .catch((err) => {
+            console.error('Scheduled bounded auto-pilot failed:', err);
           })
           .then(() => snapshotAllCompanies(env.DB))
           .then((summary) => {

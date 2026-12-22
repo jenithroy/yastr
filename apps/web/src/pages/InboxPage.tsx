@@ -244,8 +244,17 @@ export function InboxPage({
           >
             <option value="all">All allowed playbooks</option>
             <option value="overdue_invoices">Overdue Invoices</option>
+            {(role === 'owner' || role === 'credit_control') && (
+              <option value="credit_limit_breach">Credit Limit Breach</option>
+            )}
             {role !== 'credit_control' && (
               <option value="dormant_accounts">Dormant Accounts</option>
+            )}
+            {role !== 'credit_control' && (
+              <option value="stockout_risk">Stockout Risk</option>
+            )}
+            {role === 'owner' && (
+              <option value="margin_erosion">Margin Erosion</option>
             )}
           </select>
 
