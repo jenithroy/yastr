@@ -1299,4 +1299,102 @@ export const api = {
       body: JSON.stringify(payload),
     });
   },
+  analyzeRulePrs() {
+    return apiFetch<{
+      created_prs: RulePrItem[];
+      open_prs: RulePrItem[];
+      telemetry: Record<PlaybookName, RulePrEvidenceItem>;
+    }>('/crm/rules/analyze', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+  listRulePrs(status?: 'open' | 'promoted' | 'rejected' | 'superseded') {
+    const qs = status ? `?status=${status}` : '';
+    return apiFetch<{ items: RulePrItem[] }>(`/crm/rule-prs${qs}`);
+  },
+  promoteRulePr(id: string, note?: string) {
+    return apiFetch<{ pr_id: string; rule: { version: number; playbook: PlaybookName } }>(
+      `/crm/rule-prs/${encodeURIComponent(id)}/promote`,
+      {
+        method: 'POST',
+        body: JSON.stringify(note ? { note } : {}),
+      },
+    );
+  },
+  rejectRulePr(id: string, note?: string) {
+    return apiFetch<{ pr_id: string; status: 'rejected' }>(
+      `/crm/rule-prs/${encodeURIComponent(id)}/reject`,
+      {
+        method: 'POST',
+        body: JSON.stringify(note ? { note } : {}),
+      },
+    );
+  },
+  listRuleVersions(playbook: PlaybookName) {
+    return apiFetch<{ playbook: PlaybookName; items: RuleVersionItem[] }>(
+      `/crm/rules/${encodeURIComponent(playbook)}/versions`,
+    );
+  },
+  rollbackRuleVersion(playbook: PlaybookName, targetVersion: number) {
+    return apiFetch<{ restored_from_version: number; rule: { version: number } }>(
+      `/crm/rules/${encodeURIComponent(playbook)}/rollback`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ target_version: targetVersion }),
+      },
+    );
+  },
 };
+
+export interface RuleDiffEntryItem {
+  field: string;
+  before: string | number | boolean;
+  after: string | number | boolean;
+  unit?: string;
+}
+
+export interface RulePrEvidenceItem {
+  sample_size: number;
+  approved_count: number;
+  dismissed_count: number;
+  scheduled_count: number;
+  dismiss_rate_pct: number;
+  edit_rate_pct: number;
+  avg_schedule_delay_days: number;
+  recovered_gbp: number;
+  estimated_noise_reduction_pct: number;
+}
+
+export interface RulePrItem {
+  id: string;
+  playbook: PlaybookName;
+  base_version: number;
+  proposed_version: number;
+  status: 'open' | 'promoted' | 'rejected' | 'superseded';
+  title: string;
+  rationale: string;
+  diff: RuleDiffEntryItem[];
+  proposed_config: Record<string, unknown>;
+  proposed_subject_template: string | null;
+  proposed_body_template: string | null;
+  evidence: RulePrEvidenceItem;
+  created_at: string;
+  decided_by_name: string | null;
+  decided_at: string | null;
+  decision_note: string | null;
+}
+
+export interface RuleVersionItem {
+  id: string;
+  playbook: PlaybookName;
+  version: number;
+  enabled: boolean;
+  config: Record<string, unknown>;
+  subject_template: string;
+  body_template: string;
+  change_source: 'manual_edit' | 'rule_pr_promoted' | 'rollback';
+  pr_id: string | null;
+  created_by_name: string | null;
+  created_at: string;
+}

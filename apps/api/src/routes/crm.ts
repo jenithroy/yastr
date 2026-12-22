@@ -49,6 +49,22 @@ import {
   resolveNativePaymentOutcome,
   upsertPlaybookRule,
 } from '../services/native-compiler.js';
+import {
+  analyzeAndProposeRulePrs,
+  listRulePrs,
+  listRuleVersions,
+  promoteRulePr,
+  rejectRulePr,
+  rollbackPlaybookRule,
+} from '../services/rule-pr-engine.js';
+
+const RulePrDecisionSchema = z.object({
+  note: z.string().trim().max(400).optional(),
+});
+
+const RuleRollbackSchema = z.object({
+  target_version: z.number().int().min(1),
+});
 
 const ImportCustomerRowSchema = z.object({
   name: z.string().trim().min(1).max(160),
@@ -1761,4 +1777,150 @@ crmRoutes.post('/crm/compile', requireAuth, async (c) => {
     sourceLabel: 'manual_compile',
   });
   return sendGovernedJson(c, { ...compile, dq_gates: summarizeDqGates(dq) });
+});
+
+/**
+ * POST /api/v1/crm/rules/analyze (SPEC 02)
+ * Analyzes decision/edit/outcome telemetry and proposes diffable, backtested Rule PRs.
+ */
+crmRoutes.post('/crm/rules/analyze', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  if (!canAccessOps(principal.role)) {
+    return c.json({ error: 'Forbidden: analyzing rule telemetry requires owner or admin role' }, 403);
+  }
+
+  const result = await analyzeAndProposeRulePrs(c.env.DB, principal.company_id);
+  return sendGovernedJson(c, result);
+});
+
+/**
+ * GET /api/v1/crm/rule-prs
+ * Lists governed Rule Pull Requests for the workspace (optional ?status=open|promoted|rejected|superseded).
+ */
+crmRoutes.get('/crm/rule-prs', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  const statusParam = c.req.query('status');
+  const status =
+    statusParam === 'open' ||
+    statusParam === 'promoted' ||
+    statusParam === 'rejected' ||
+    statusParam === 'superseded'
+      ? statusParam
+      : undefined;
+
+  const items = await listRulePrs(c.env.DB, principal.company_id, status);
+  return sendGovernedJson(c, { items });
+});
+
+/**
+ * POST /api/v1/crm/rule-prs/:id/promote
+ * Promotes an open Rule PR into a new versioned playbook release (owner/admin only).
+ */
+crmRoutes.post('/crm/rule-prs/:id/promote', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  if (!canAccessOps(principal.role)) {
+    return c.json({ error: 'Forbidden: promoting Rule PRs requires owner or admin role' }, 403);
+  }
+
+  const body = await c.req.json().catch(() => ({}));
+  const parsed = RulePrDecisionSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid promote payload' }, 400);
+  }
+
+  const res = await promoteRulePr(
+    c.env.DB,
+    principal.company_id,
+    c.req.param('id'),
+    principal.user_id,
+    principal.role,
+    parsed.data.note,
+  );
+  if ('error' in res) {
+    return c.json({ error: res.error }, res.status);
+  }
+  return sendGovernedJson(c, { pr_id: res.pr_id, rule: res.rule });
+});
+
+/**
+ * POST /api/v1/crm/rule-prs/:id/reject
+ * Rejects an open Rule PR with an optional note (owner/admin only).
+ */
+crmRoutes.post('/crm/rule-prs/:id/reject', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  if (!canAccessOps(principal.role)) {
+    return c.json({ error: 'Forbidden: rejecting Rule PRs requires owner or admin role' }, 403);
+  }
+
+  const body = await c.req.json().catch(() => ({}));
+  const parsed = RulePrDecisionSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid reject payload' }, 400);
+  }
+
+  const res = await rejectRulePr(
+    c.env.DB,
+    principal.company_id,
+    c.req.param('id'),
+    principal.user_id,
+    principal.role,
+    parsed.data.note,
+  );
+  if ('error' in res) {
+    return c.json({ error: res.error }, res.status);
+  }
+  return sendGovernedJson(c, { pr_id: res.pr_id, status: res.pr_status });
+});
+
+/**
+ * GET /api/v1/crm/rules/:playbook/versions
+ * Returns immutable version release history for a playbook.
+ */
+crmRoutes.get('/crm/rules/:playbook/versions', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  const parsedPlaybook = PlaybookNameSchema.safeParse(c.req.param('playbook'));
+  if (!parsedPlaybook.success) {
+    return c.json({ error: 'Invalid playbook name' }, 400);
+  }
+
+  const items = await listRuleVersions(c.env.DB, principal.company_id, parsedPlaybook.data);
+  return sendGovernedJson(c, { playbook: parsedPlaybook.data, items });
+});
+
+/**
+ * POST /api/v1/crm/rules/:playbook/rollback
+ * Rolls a playbook back to any historical snapshot in rule_versions (owner/admin only).
+ */
+crmRoutes.post('/crm/rules/:playbook/rollback', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  if (!canAccessOps(principal.role)) {
+    return c.json({ error: 'Forbidden: rolling back playbook rules requires owner or admin role' }, 403);
+  }
+
+  const parsedPlaybook = PlaybookNameSchema.safeParse(c.req.param('playbook'));
+  if (!parsedPlaybook.success) {
+    return c.json({ error: 'Invalid playbook name' }, 400);
+  }
+
+  const body = await c.req.json().catch(() => null);
+  const parsed = RuleRollbackSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid rollback payload', details: parsed.error.flatten() }, 400);
+  }
+
+  const res = await rollbackPlaybookRule(
+    c.env.DB,
+    principal.company_id,
+    parsedPlaybook.data,
+    parsed.data.target_version,
+    principal.user_id,
+    principal.role,
+  );
+  if ('error' in res) {
+    return c.json({ error: res.error }, res.status);
+  }
+  return sendGovernedJson(c, {
+    restored_from_version: res.restored_from_version,
+    rule: res.rule,
+  });
 });

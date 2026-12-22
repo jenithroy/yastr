@@ -222,6 +222,10 @@ export async function upsertPlaybookRule(
     body_template?: string;
   },
   userId: string,
+  meta?: {
+    changeSource?: 'manual_edit' | 'rule_pr_promoted' | 'rollback';
+    prId?: string | null;
+  },
 ): Promise<EffectiveOverdueRule | EffectiveDormantRule> {
   const current = await getEffectivePlaybookRules(d1, companyId);
   const existing = current[playbook];
@@ -262,6 +266,29 @@ export async function upsertPlaybookRule(
     )
     .run();
 
+  const nextVersion = existing.version + 1;
+  await d1
+    .prepare(
+      `INSERT OR REPLACE INTO rule_versions
+       (id, company_id, playbook, version, enabled, config_json, subject_template, body_template, change_source, pr_id, created_by, created_at)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)`,
+    )
+    .bind(
+      randomId('rv'),
+      companyId,
+      playbook,
+      nextVersion,
+      enabled ? 1 : 0,
+      JSON.stringify(mergedConfig),
+      subjectTemplate,
+      bodyTemplate,
+      meta?.changeSource ?? 'manual_edit',
+      meta?.prId ?? null,
+      userId,
+      now,
+    )
+    .run();
+
   if (playbook === 'overdue_invoices') {
     return {
       playbook: 'overdue_invoices',
@@ -270,7 +297,7 @@ export async function upsertPlaybookRule(
       subject_template: subjectTemplate,
       body_template: bodyTemplate,
       updated_at: now,
-      version: existing.version + 1,
+      version: nextVersion,
     };
   }
   return {
@@ -280,7 +307,7 @@ export async function upsertPlaybookRule(
     subject_template: subjectTemplate,
     body_template: bodyTemplate,
     updated_at: now,
-    version: existing.version + 1,
+    version: nextVersion,
   };
 }
 

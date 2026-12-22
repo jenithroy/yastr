@@ -22,6 +22,7 @@ import { requireAuth } from '../middleware/auth.js';
 import { getPrincipal, sendGovernedJson } from '../middleware/policy.js';
 import { claimActionForSend, releaseClaimedAction } from '../services/action-dispatcher.js';
 import { DailySendLimitError, sendApprovedEmail } from '../services/mailer.js';
+import { computeDecisionEditDelta } from '../services/rule-pr-engine.js';
 import { buildProvenance, loadDqRuns } from '../services/provenance.js';
 
 export const actionRoutes = new Hono<AppContextEnv>();
@@ -301,6 +302,11 @@ actionRoutes.post('/actions/:id/approve', requireAuth, async (c) => {
   }
 
   const now = new Date().toISOString();
+  const editDelta = computeDecisionEditDelta({
+    originalDraft: storedDraft,
+    finalDraft,
+    nowIso: now,
+  });
 
   await db.insert(actionDecisions).values({
     id: decisionId,
@@ -309,6 +315,7 @@ actionRoutes.post('/actions/:id/approve', requireAuth, async (c) => {
     userId: principal.user_id,
     decision: 'approve',
     editedDraftJson: JSON.stringify(finalDraft),
+    editDeltaJson: JSON.stringify(editDelta),
     note: parsed.data.note ?? null,
     emailMessageId: delivery.message_id,
     deliveryMode: delivery.delivery_mode,
@@ -390,6 +397,10 @@ actionRoutes.post('/actions/:id/dismiss', requireAuth, async (c) => {
 
   const now = new Date().toISOString();
   const decisionId = randomId('dec');
+  const dismissDelta = computeDecisionEditDelta({
+    dismissReason: parsed.data.reason,
+    nowIso: now,
+  });
 
   await db.insert(actionDecisions).values({
     id: decisionId,
@@ -398,6 +409,7 @@ actionRoutes.post('/actions/:id/dismiss', requireAuth, async (c) => {
     userId: principal.user_id,
     decision: 'dismiss',
     editedDraftJson: null,
+    editDeltaJson: JSON.stringify(dismissDelta),
     note: parsed.data.reason,
     emailMessageId: null,
     deliveryMode: null,
@@ -457,6 +469,12 @@ actionRoutes.post('/actions/:id/schedule', requireAuth, async (c) => {
   const finalDraft = parsed.data.draft ? EmailDraftSchema.parse(parsed.data.draft) : storedDraft;
   const now = new Date().toISOString();
   const decisionId = randomId('dec');
+  const schedDelta = computeDecisionEditDelta({
+    originalDraft: storedDraft,
+    finalDraft,
+    scheduledFor: parsed.data.scheduled_for,
+    nowIso: now,
+  });
 
   await db.insert(actionDecisions).values({
     id: decisionId,
@@ -465,6 +483,7 @@ actionRoutes.post('/actions/:id/schedule', requireAuth, async (c) => {
     userId: principal.user_id,
     decision: 'schedule',
     editedDraftJson: JSON.stringify(finalDraft),
+    editDeltaJson: JSON.stringify(schedDelta),
     note: parsed.data.note ?? null,
     emailMessageId: null,
     deliveryMode: null,

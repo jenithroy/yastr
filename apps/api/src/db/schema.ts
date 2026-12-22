@@ -154,6 +154,7 @@ export const actionDecisions = sqliteTable(
       enum: ['approve', 'dismiss', 'schedule'],
     }).notNull(),
     editedDraftJson: text('edited_draft_json'),
+    editDeltaJson: text('edit_delta_json'),
     note: text('note'),
     emailMessageId: text('email_message_id'),
     deliveryMode: text('delivery_mode', { enum: ['dry_run', 'graph', 'gmail'] }),
@@ -483,6 +484,69 @@ export const playbookRules = sqliteTable(
     primaryKey({
       columns: [table.companyId, table.playbook],
     }),
+  ],
+);
+
+export const ruleVersions = sqliteTable(
+  'rule_versions',
+  {
+    id: text('id').primaryKey(),
+    companyId: text('company_id')
+      .notNull()
+      .references(() => companies.id),
+    playbook: text('playbook', {
+      enum: ['overdue_invoices', 'dormant_accounts'],
+    }).notNull(),
+    version: integer('version').notNull(),
+    enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
+    configJson: text('config_json').notNull(),
+    subjectTemplate: text('subject_template').notNull(),
+    bodyTemplate: text('body_template').notNull(),
+    changeSource: text('change_source', {
+      enum: ['manual_edit', 'rule_pr_promoted', 'rollback'],
+    })
+      .notNull()
+      .default('manual_edit'),
+    prId: text('pr_id'),
+    createdBy: text('created_by').references(() => users.id),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [
+    index('idx_rule_versions_company_playbook_ver').on(table.companyId, table.playbook, table.version),
+  ],
+);
+
+export const rulePullRequests = sqliteTable(
+  'rule_pull_requests',
+  {
+    id: text('id').primaryKey(),
+    companyId: text('company_id')
+      .notNull()
+      .references(() => companies.id),
+    playbook: text('playbook', {
+      enum: ['overdue_invoices', 'dormant_accounts'],
+    }).notNull(),
+    baseVersion: integer('base_version').notNull(),
+    proposedVersion: integer('proposed_version').notNull(),
+    status: text('status', {
+      enum: ['open', 'promoted', 'rejected', 'superseded'],
+    })
+      .notNull()
+      .default('open'),
+    title: text('title').notNull(),
+    rationale: text('rationale').notNull(),
+    diffJson: text('diff_json').notNull(),
+    proposedConfigJson: text('proposed_config_json').notNull(),
+    proposedSubjectTemplate: text('proposed_subject_template'),
+    proposedBodyTemplate: text('proposed_body_template'),
+    evidenceJson: text('evidence_json').notNull(),
+    createdAt: text('created_at').notNull(),
+    decidedBy: text('decided_by').references(() => users.id),
+    decidedAt: text('decided_at'),
+    decisionNote: text('decision_note'),
+  },
+  (table) => [
+    index('idx_rule_prs_company_status').on(table.companyId, table.status, table.createdAt),
   ],
 );
 

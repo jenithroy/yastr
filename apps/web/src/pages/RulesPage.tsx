@@ -11,6 +11,7 @@ import {
 import { formatDateTime, formatMoney } from '../lib/utils';
 import { CrosswalkPanel } from '../components/CrosswalkPanel';
 import { CsvImporter } from '../components/CsvImporter';
+import { RulePrPanel } from '../components/RulePrPanel';
 import { Badge, Button, Card, Input, Textarea } from '../components/ui';
 
 type RuleItem = CrmRulesPayload['rules'][number];
@@ -133,6 +134,9 @@ export function RulesPage({ role }: { role: Role }) {
 
       {/* Identity Crosswalk & DQ Circuit Breakers (SPEC 03) */}
       <CrosswalkPanel canManage={canEdit} canOverride={role === 'owner'} />
+
+      {/* Governed Rule Pull Requests & Release History (SPEC 02) */}
+      <RulePrPanel canManage={canEdit} onRuleChanged={() => void loadRules()} />
 
       {/* Compiled Playbook Rules */}
       <div className="space-y-4">
