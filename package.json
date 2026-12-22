@@ -14,6 +14,7 @@
     "sync:day1": "npm run generate:day1 --workspace=@yastr/sync-agent",
     "sync:day2": "npm run generate:day2 --workspace=@yastr/sync-agent",
     "sync:north": "npm run generate:north --workspace=@yastr/sync-agent",
+    "sync:push": "npm run push --workspace=@yastr/sync-agent --",
     "smoke:local": "node scripts/e2e-smoke.mjs",
     "db:generate": "npm run db:generate --workspace=@yastr/api",
     "db:migrate:local": "npm run db:migrate:local --workspace=@yastr/api",

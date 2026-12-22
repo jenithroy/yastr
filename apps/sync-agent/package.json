@@ -7,7 +7,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "generate:day1": "node --import tsx src/cli.ts generate --company comp_thames --wave day_1 --run-id run_thames_day1",
     "generate:day2": "node --import tsx src/cli.ts generate --company comp_thames --wave day_2 --run-id run_thames_day2",
-    "generate:north": "node --import tsx src/cli.ts generate --company comp_north --wave day_1 --run-id run_north_day1"
+    "generate:north": "node --import tsx src/cli.ts generate --company comp_north --wave day_1 --run-id run_north_day1",
+    "push": "node --import tsx src/cli.ts push"
   },
   "dependencies": {
     "@yastr/ontology": "*"

@@ -41,27 +41,42 @@ Built in TypeScript on Cloudflare (Workers, D1, R2, Containers + native DuckDB),
 | **Slice 7** | Live accounting/ERP connectors (**Xero**, **QuickBooks Online**, **Sage Business Cloud**) + Cron auto-sync | Live |
 | **Control Plane UI** | Editable Rules, Recovery Analytics, 6-tab Settings console, Accept Invite / Reset Password on `/login` | Live |
 | **Phase B1** | **Company Brain Command Surface** (`/api/v1/brain/pulse` + `BrainDashboardPage`) | Live |
-| **Phase B2 (SPEC 03)** | **Crosswalk Console & DQ Circuit Breakers** (`resolveGoldenCustomerId`, `runNativeDqGates`, `/ontology/merge`) | Live |
+| **Phase B2 (SPEC 03)** | **Crosswalk Console, DQ Circuit Breakers, Overrides & Alerts** (`resolveGoldenCustomerId`, `runNativeDqGates`, `/ontology/merge`, `/alerts`) | Live |
+| **Phase B3 (SPEC 02)** | **Customer Metric History, Payment Drift, Versioned Rule Releases & Governed Rule PRs** (`customer_metric_snapshots`, `rule_versions`, `rule_pull_requests`, `RulePrPanel`) | Live |
+| **Phase B4 (SPEC 01 & 04)** | **Multi-Domain Playbooks (`credit_limit_breach`, `stockout_risk`, `margin_erosion`) & Bounded Auto-Pilot Guardrails** (`autonomy-engine.ts`, global kill-switch, native Catalog) | Live |
+| **Sync-Agent Push CLI** | Outbound-only `sync-agent push` CLI uploading local ERP CSV/Parquet extracts via scoped `yst_...` Bearer keys | Live |
 
-## Future Plan
+## Production Cutover Checklist
 
-### **Phase B3 — Versioned Rule Releases, Edit Telemetry & Rule PRs (`SPEC 02`)**
-- Migration `0011_rule_versions_and_prs.sql` (`rule_versions`, `rule_pull_requests`, `rule_version` on `actions`, `edit_delta_json` on `action_decisions`).
-- Capture structured diffs whenever operators edit drafts, shift scheduled dates, or dismiss actions with reasons.
-- Rule PR engine (`rule-pr-engine.ts`) proposing **diffable, backtested Rule PRs** (`v1.4 → v1.5`) with zero silent mutation.
-- APIs & UI: `POST /crm/rules/analyze`, `GET /crm/rule-prs`, `promote`, `reject`, and 1-click `rollback` with monospace `- / +` diffs in **Rules & Imports**.
+Before onboarding live customer tenants onto `yastr.cloud`, set the required production Cloudflare Worker secrets (`--env free --config apps/api/wrangler.toml`):
 
-### **Phase B4 — Multi-Domain Compiled Playbooks & Bounded Auto-Pilot (`SPEC 01 & 04`)**
-- Migration `0012_multidomain_and_guardrails.sql`: native `crm_products` & `crm_suppliers` tables, per-rule autonomy tiers (`0=observe | 1=draft_approve | 2=bounded_autopilot`), hard £/daily caps, and global `autopilot_paused` kill-switch.
-- 3 new deterministic playbooks using the ontology's derived functions:
-  - `credit_limit_breach` (Cash)
-  - `stockout_risk` (Inventory)
-  - `margin_erosion` (Commercial — stripped from `sales_rep` at API boundary)
-- Bounded Auto-Pilot gatekeeper (`autonomy-engine.ts`) enforcing kill-switch, DQ gate pass, `dispute_paused == false`, £ cap, and daily send cap — escalating anything above limit to the Human Inbox.
+```bash
+# Required core security secrets
+npx wrangler secret put TOKEN_ENCRYPTION_KEY --env free --config apps/api/wrangler.toml   # 32-byte base64 AES-GCM key
+npx wrangler secret put ALLOWED_ORIGINS --env free --config apps/api/wrangler.toml        # https://yastr.cloud,https://www.yastr.cloud
+npx wrangler secret put TURNSTILE_SECRET_KEY --env free --config apps/api/wrangler.toml   # Already configured for waitlist
 
-### **Production Cutover & Tooling**
-- Set production Cloudflare secrets (`TOKEN_ENCRYPTION_KEY`, `ALLOWED_ORIGINS`, and Xero / QuickBooks / Sage / Microsoft Graph / Gmail OAuth credentials) via `wrangler secret put <NAME> --env free`.
-- Add `push` subcommand to `apps/sync-agent` CLI to upload local ERP snapshots via `yst_...` Bearer API keys to `/api/v1/sync/upload/:run_id/:table` and `/complete/:run_id`.
+# Optional OAuth integrations (set only the providers you enable)
+# Microsoft 365 (Graph): GRAPH_CLIENT_ID, GRAPH_CLIENT_SECRET
+# Google Workspace (Gmail): GMAIL_CLIENT_ID, GMAIL_CLIENT_SECRET
+# Accounting/ERP: XERO_CLIENT_ID, XERO_CLIENT_SECRET, QBO_CLIENT_ID, QBO_CLIENT_SECRET, SAGE_CLIENT_ID, SAGE_CLIENT_SECRET
+# Waitlist notifications: WAITLIST_WEBHOOK_URL
+```
+
+### Outbound ERP Sync (`sync-agent push`)
+
+Mint a `sync:write` API key in **Settings → Workspace & API Keys**, then push local CSV or Parquet extracts from any on-prem ERP server (zero inbound firewall ports required):
+
+```bash
+export YASTR_API_URL="https://yastr.cloud"
+export YASTR_API_KEY="yst_..."
+
+# Preview discovered tables first
+npm run sync:push -- --dir ./erp-extracts --as-of 2026-12-22 --dry-run
+
+# Upload all recognised ERP tables and trigger pipeline compilation
+npm run sync:push -- --dir ./erp-extracts --as-of 2026-12-22
+```
 
 ## Run Locally End-to-End
 
