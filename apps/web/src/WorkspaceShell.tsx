@@ -12,6 +12,7 @@ import {
   Inbox,
   LogOut,
   Menu,
+  Network,
   Plus,
   Search,
   Settings,
@@ -51,11 +52,15 @@ const AnalyticsPage = lazy(() =>
 const SettingsPage = lazy(() =>
   import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })),
 );
+const OntologyPage = lazy(() =>
+  import('./pages/OntologyPage').then((m) => ({ default: m.OntologyPage })),
+);
 
-type Screen = 'brain' | 'inbox' | 'accounts' | 'tasks' | 'rules' | 'analytics' | 'settings';
+type Screen = 'brain' | 'ontology' | 'inbox' | 'accounts' | 'tasks' | 'rules' | 'analytics' | 'settings';
 
 const SCREEN_META: Record<Screen, { label: string; railLabel: string }> = {
   brain: { label: 'Overview', railLabel: 'OVERVIEW' },
+  ontology: { label: 'Ontology Explorer', railLabel: 'ONTOLOGY' },
   inbox: { label: 'Action Inbox', railLabel: 'INBOX' },
   accounts: { label: 'Accounts', railLabel: 'ACCOUNTS' },
   tasks: { label: 'Tasks', railLabel: 'TASKS' },
@@ -417,6 +422,7 @@ export function WorkspaceShell() {
       ]
     : [
         { id: 'brain', label: 'Overview', hint: 'Brain pulse & KPIs', icon: Cpu },
+        { id: 'ontology', label: 'Ontology', hint: 'Schema graph & traversal', icon: Network },
         {
           id: 'inbox',
           label: 'Inbox',
@@ -728,6 +734,14 @@ export function WorkspaceShell() {
                       onOpenRules={() => selectScreen('rules')}
                       onOpenTasks={() => selectScreen('tasks')}
                       onOpenSettings={canManageSettings ? () => selectScreen('settings') : undefined}
+                    />
+                  ) : screen === 'ontology' ? (
+                    <OntologyPage
+                      role={me.principal.role}
+                      onOpenCustomer={(customerId) => {
+                        setSelectedCustomerId(customerId);
+                        selectScreen('accounts');
+                      }}
                     />
                   ) : screen === 'inbox' ? (
                     <InboxPage

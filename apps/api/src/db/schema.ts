@@ -878,3 +878,26 @@ export const crmProducts = sqliteTable(
     index('idx_crm_products_company_supplier').on(table.companyId, table.supplierId),
   ],
 );
+
+// Ontology Property-Graph Layer: explicit typed links between ontology objects
+export const ontologyLinks = sqliteTable(
+  'ontology_links',
+  {
+    id: text('id').primaryKey(),
+    companyId: text('company_id')
+      .notNull()
+      .references(() => companies.id),
+    fromType: text('from_type').notNull(),
+    fromId: text('from_id').notNull(),
+    linkType: text('link_type').notNull(),
+    toType: text('to_type').notNull(),
+    toId: text('to_id').notNull(),
+    metadataJson: text('metadata_json'),
+    createdBy: text('created_by').references(() => users.id),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [
+    index('idx_ontology_links_from').on(table.companyId, table.fromType, table.fromId),
+    index('idx_ontology_links_to').on(table.companyId, table.toType, table.toId),
+  ],
+);

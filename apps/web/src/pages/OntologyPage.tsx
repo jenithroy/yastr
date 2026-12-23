@@ -1,0 +1,954 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  ArrowRight,
+  Database,
+  GitBranch,
+  Link2,
+  Network,
+  Plus,
+  RefreshCw,
+  Shield,
+  Trash2,
+} from 'lucide-react';
+import type { Money, Role } from '@yastr/ontology';
+import {
+  api,
+  ApiError,
+  type OntologySchemaGraphPayload,
+  type OntologySelectableEntity,
+  type OntologyTraversalNode,
+  type OntologyTraversalPayload,
+} from '../lib/api';
+import { formatMoney } from '../lib/utils';
+import { useToast } from '../components/Toast';
+import { Badge, Button, Card, Input, PageHeader, Skeleton } from '../components/ui';
+
+type ExplorerMode = 'schema' | 'traverse';
+type TraversableType = 'customer' | 'product' | 'supplier';
+
+const DOMAIN_COLORS: Record<string, { dot: string; label: string }> = {
+  supply: { dot: 'bg-amber-400', label: 'Supply & Inventory' },
+  commercial: { dot: 'bg-blue-400', label: 'Commercial' },
+  financial: { dot: 'bg-emerald-400', label: 'Financial Ledger' },
+  execution: { dot: 'bg-rose-400', label: 'Executable Actions' },
+};
+
+function renderPropValue(val: unknown): string {
+  if (val === null || val === undefined || val === '') return '—';
+  if (typeof val === 'boolean') return val ? 'Yes' : 'No';
+  if (typeof val === 'object' && 'amount' in (val as Record<string, unknown>)) {
+    return formatMoney(val as Money);
+  }
+  return String(val);
+}
+
+function SchemaGraphCanvas({
+  graph,
+  selectedType,
+  onSelectType,
+}: {
+  graph: OntologySchemaGraphPayload;
+  selectedType: string | null;
+  onSelectType: (type: string) => void;
+}) {
+  const nodeMap = useMemo(() => new Map(graph.nodes.map((n) => [n.type, n])), [graph.nodes]);
+
+  return (
+    <div className="relative w-full overflow-x-auto">
+      <svg
+        viewBox="0 0 1000 500"
+        className="h-[460px] w-full min-w-[740px]"
+        role="img"
+        aria-label="Compiled business ontology schema graph"
+      >
+        <defs>
+          <marker
+            id="ontArrow"
+            viewBox="0 0 10 10"
+            refX="8"
+            refY="5"
+            markerWidth="6"
+            markerHeight="6"
+            orient="auto-start-reverse"
+          >
+            <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="rgba(255,255,255,0.28)" />
+          </marker>
+          <marker
+            id="ontArrowActive"
+            viewBox="0 0 10 10"
+            refX="8"
+            refY="5"
+            markerWidth="6"
+            markerHeight="6"
+            orient="auto-start-reverse"
+          >
+            <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#60a5fa" />
+          </marker>
+        </defs>
+
+        {/* Directional Schema Edges */}
+        {graph.edges.map((edge) => {
+          const from = nodeMap.get(edge.from);
+          const to = nodeMap.get(edge.to);
+          if (!from || !to) return null;
+          const isHighlighted = selectedType === edge.from || selectedType === edge.to;
+          const dx = to.x - from.x;
+          const dy = to.y - from.y;
+          const dist = Math.max(1, Math.hypot(dx, dy));
+          const sx = from.x + (dx / dist) * 66;
+          const sy = from.y + (dy / dist) * 26;
+          const tx = to.x - (dx / dist) * 68;
+          const ty = to.y - (dy / dist) * 28;
+          const mx = (sx + tx) / 2;
+          const my = (sy + ty) / 2 - 12;
+
+          return (
+            <g key={edge.id}>
+              <path
+                d={`M ${sx.toFixed(1)} ${sy.toFixed(1)} Q ${mx.toFixed(1)} ${my.toFixed(1)}, ${tx.toFixed(1)} ${ty.toFixed(1)}`}
+                fill="none"
+                stroke={isHighlighted ? '#60a5fa' : 'rgba(255, 255, 255, 0.14)'}
+                strokeWidth={isHighlighted ? 1.8 : 1.1}
+                strokeDasharray={isHighlighted ? '5 4' : undefined}
+                className={isHighlighted ? 'schematic-flow' : undefined}
+                markerEnd={isHighlighted ? 'url(#ontArrowActive)' : 'url(#ontArrow)'}
+              />
+              <text
+                x={mx}
+                y={my - 2}
+                textAnchor="middle"
+                fill={isHighlighted ? '#93c5fd' : '#71717a'}
+                fontSize="9"
+                fontFamily="ui-monospace, SFMono-Regular, monospace"
+              >
+                {edge.link_type}
+              </text>
+            </g>
+          );
+        })}
+
+        {/* Object Type Nodes */}
+        {graph.nodes.map((node) => {
+          const isSelected = selectedType === node.type;
+          const domainDotFill =
+            node.domain === 'supply'
+              ? '#fbbf24'
+              : node.domain === 'financial'
+                ? '#34d399'
+                : node.domain === 'execution'
+                  ? '#fb7185'
+                  : '#60a5fa';
+          return (
+            <g
+              key={node.type}
+              transform={`translate(${node.x - 74}, ${node.y - 28})`}
+              onClick={() => onSelectType(node.type)}
+              className="cursor-pointer"
+            >
+              <rect
+                width="148"
+                height="56"
+                rx="14"
+                fill={isSelected ? 'rgba(37, 99, 235, 0.22)' : 'rgba(14, 17, 24, 0.92)'}
+                stroke={isSelected ? '#60a5fa' : 'rgba(255, 255, 255, 0.14)'}
+                strokeWidth={isSelected ? 1.8 : 1}
+              />
+              <circle cx="16" cy="20" r="4" fill={domainDotFill} />
+              <text
+                x="28"
+                y="24"
+                fill="#ffffff"
+                fontSize="12"
+                fontWeight="600"
+                fontFamily="Inter, sans-serif"
+              >
+                {node.label}
+              </text>
+              <text
+                x="16"
+                y="43"
+                fill="#a1a1aa"
+                fontSize="10"
+                fontFamily="ui-monospace, SFMono-Regular, monospace"
+              >
+                {node.count} {node.count === 1 ? 'record' : 'records'}
+              </text>
+              {node.hidden_fields_count > 0 && (
+                <text
+                  x="136"
+                  y="43"
+                  textAnchor="end"
+                  fill="#fbbf24"
+                  fontSize="9"
+                  fontFamily="ui-monospace, SFMono-Regular, monospace"
+                >
+                  -{node.hidden_fields_count}f
+                </text>
+              )}
+            </g>
+          );
+        })}
+      </svg>
+    </div>
+  );
+}
+
+function EntityTraversalCanvas({
+  traversal,
+  selectedNodeId,
+  onSelectNode,
+}: {
+  traversal: OntologyTraversalPayload;
+  selectedNodeId: string;
+  onSelectNode: (node: OntologyTraversalNode) => void;
+}) {
+  const cx = 440;
+  const cy = 240;
+
+  const positionedNodes = useMemo(() => {
+    const outer = traversal.nodes.slice(0, 14);
+    const total = Math.max(1, outer.length);
+    return outer.map((node, i) => {
+      const angle = (i / total) * Math.PI * 2 - Math.PI / 2;
+      const rx = total > 8 ? 310 : 275;
+      const ry = total > 8 ? 175 : 158;
+      return {
+        node,
+        x: cx + Math.cos(angle) * rx,
+        y: cy + Math.sin(angle) * ry,
+      };
+    });
+  }, [traversal.nodes]);
+
+  const posMap = useMemo(() => {
+    const m = new Map<string, { x: number; y: number }>();
+    m.set(traversal.root.id, { x: cx, y: cy });
+    for (const p of positionedNodes) m.set(p.node.id, { x: p.x, y: p.y });
+    return m;
+  }, [traversal.root.id, positionedNodes]);
+
+  const typeAccent = (t: string) => {
+    if (t === 'invoice' || t === 'payment') return '#34d399';
+    if (t === 'action') return '#fb7185';
+    if (t === 'product' || t === 'supplier') return '#fbbf24';
+    if (t === 'account') return '#a78bfa';
+    return '#60a5fa';
+  };
+
+  return (
+    <div className="relative w-full overflow-x-auto">
+      <svg
+        viewBox="0 0 880 480"
+        className="h-[460px] w-full min-w-[680px]"
+        role="img"
+        aria-label={`Live entity graph centered on ${traversal.root.label}`}
+      >
+        {/* Edges */}
+        {traversal.edges.map((edge) => {
+          const a = posMap.get(edge.from_id);
+          const b = posMap.get(edge.to_id);
+          if (!a || !b) return null;
+          const isSelected = selectedNodeId === edge.from_id || selectedNodeId === edge.to_id;
+          const mx = (a.x + b.x) / 2;
+          const my = (a.y + b.y) / 2;
+          return (
+            <g key={edge.id}>
+              <line
+                x1={a.x}
+                y1={a.y}
+                x2={b.x}
+                y2={b.y}
+                stroke={
+                  edge.kind === 'custom'
+                    ? '#60a5fa'
+                    : isSelected
+                      ? 'rgba(255,255,255,0.45)'
+                      : 'rgba(255,255,255,0.14)'
+                }
+                strokeWidth={edge.kind === 'custom' || isSelected ? 1.8 : 1.1}
+                strokeDasharray={edge.kind === 'custom' ? '5 3' : undefined}
+              />
+              <text
+                x={mx}
+                y={my - 4}
+                textAnchor="middle"
+                fill={edge.kind === 'custom' ? '#93c5fd' : '#71717a'}
+                fontSize="8.5"
+                fontFamily="ui-monospace, SFMono-Regular, monospace"
+              >
+                {edge.link_type}
+              </text>
+            </g>
+          );
+        })}
+
+        {/* Orbiting Connected Nodes */}
+        {positionedNodes.map(({ node, x, y }) => {
+          const isSelected = selectedNodeId === node.id;
+          const shortLabel = node.label.length > 20 ? `${node.label.slice(0, 19)}…` : node.label;
+          return (
+            <g
+              key={node.id}
+              transform={`translate(${x - 74}, ${y - 24})`}
+              onClick={() => onSelectNode(node)}
+              className="cursor-pointer"
+            >
+              <rect
+                width="148"
+                height="48"
+                rx="12"
+                fill={isSelected ? 'rgba(37, 99, 235, 0.22)' : 'rgba(13, 16, 23, 0.94)'}
+                stroke={isSelected ? '#60a5fa' : 'rgba(255, 255, 255, 0.14)'}
+                strokeWidth={isSelected ? 1.7 : 1}
+              />
+              <circle cx="14" cy="17" r="3.5" fill={typeAccent(node.type)} />
+              <text
+                x="24"
+                y="20"
+                fill="#ffffff"
+                fontSize="10.5"
+                fontWeight="600"
+                fontFamily="Inter, sans-serif"
+              >
+                {shortLabel}
+              </text>
+              <text
+                x="14"
+                y="36"
+                fill="#a1a1aa"
+                fontSize="9"
+                fontFamily="ui-monospace, SFMono-Regular, monospace"
+              >
+                {node.type.toUpperCase()}
+                {node.status ? ` · ${node.status}` : ''}
+              </text>
+            </g>
+          );
+        })}
+
+        {/* Center Root Golden Entity */}
+        <g
+          transform={`translate(${cx - 94}, ${cy - 34})`}
+          onClick={() => onSelectNode(traversal.root)}
+          className="cursor-pointer"
+        >
+          <rect
+            width="188"
+            height="68"
+            rx="16"
+            fill="rgba(22, 34, 62, 0.95)"
+            stroke={selectedNodeId === traversal.root.id ? '#60a5fa' : 'rgba(96, 165, 250, 0.55)'}
+            strokeWidth="2"
+          />
+          <text
+            x="94"
+            y="22"
+            textAnchor="middle"
+            fill="#93c5fd"
+            fontSize="9"
+            fontWeight="600"
+            fontFamily="ui-monospace, SFMono-Regular, monospace"
+          >
+            {traversal.root.type.toUpperCase()} // ROOT
+          </text>
+          <text
+            x="94"
+            y="42"
+            textAnchor="middle"
+            fill="#ffffff"
+            fontSize="12.5"
+            fontWeight="600"
+            fontFamily="Inter, sans-serif"
+          >
+            {traversal.root.label.length > 22
+              ? `${traversal.root.label.slice(0, 21)}…`
+              : traversal.root.label}
+          </text>
+          <text
+            x="94"
+            y="57"
+            textAnchor="middle"
+            fill="#a1a1aa"
+            fontSize="9.5"
+            fontFamily="ui-monospace, SFMono-Regular, monospace"
+          >
+            {traversal.root.subtitle.slice(0, 28)}
+          </text>
+        </g>
+      </svg>
+    </div>
+  );
+}
+
+export function OntologyPage({
+  role,
+  onOpenCustomer,
+}: {
+  role: Role;
+  onOpenCustomer: (customerId: string) => void;
+}) {
+  const { pushToast } = useToast();
+  const canEditLinks = role === 'owner' || role === 'admin';
+  const [mode, setMode] = useState<ExplorerMode>('schema');
+  const [graph, setGraph] = useState<OntologySchemaGraphPayload | null>(null);
+  const [selectedSchemaType, setSelectedSchemaType] = useState<string>('customer');
+  const [loadingGraph, setLoadingGraph] = useState(true);
+
+  // Traversal state
+  const [entityType, setEntityType] = useState<TraversableType>('customer');
+  const [entities, setEntities] = useState<OntologySelectableEntity[]>([]);
+  const [selectedEntityId, setSelectedEntityId] = useState<string>('');
+  const [traversal, setTraversal] = useState<OntologyTraversalPayload | null>(null);
+  const [inspectedNode, setInspectedNode] = useState<OntologyTraversalNode | null>(null);
+  const [loadingTraversal, setLoadingTraversal] = useState(false);
+
+  // Custom link creation state
+  const [showLinkForm, setShowLinkForm] = useState(false);
+  const [linkLabel, setLinkLabel] = useState('RELATED_TO');
+  const [targetType, setTargetType] = useState<TraversableType>('customer');
+  const [targetEntities, setTargetEntities] = useState<OntologySelectableEntity[]>([]);
+  const [targetId, setTargetId] = useState('');
+  const [savingLink, setSavingLink] = useState(false);
+
+  const loadGraph = useCallback(async () => {
+    setLoadingGraph(true);
+    try {
+      const res = await api.getOntologyGraph();
+      setGraph(res.data);
+      if (res.data.nodes.length > 0 && !res.data.nodes.some((n) => n.type === selectedSchemaType)) {
+        setSelectedSchemaType(res.data.nodes[0]!.type);
+      }
+    } catch (err) {
+      pushToast('error', err instanceof ApiError ? err.message : 'Failed to load ontology graph');
+    } finally {
+      setLoadingGraph(false);
+    }
+  }, [pushToast, selectedSchemaType]);
+
+  useEffect(() => {
+    void loadGraph();
+  }, [loadGraph]);
+
+  const loadEntitiesForType = useCallback(
+    async (t: TraversableType, preferredId?: string) => {
+      try {
+        const res = await api.listOntologyEntities(t);
+        setEntities(res.data.items);
+        const nextId =
+          preferredId && res.data.items.some((i) => i.id === preferredId)
+            ? preferredId
+            : (res.data.items[0]?.id ?? '');
+        setSelectedEntityId(nextId);
+      } catch {
+        setEntities([]);
+        setSelectedEntityId('');
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (mode === 'traverse') {
+      void loadEntitiesForType(entityType);
+    }
+  }, [mode, entityType, loadEntitiesForType]);
+
+  const runTraversal = useCallback(
+    async (t: TraversableType, id: string) => {
+      if (!id) {
+        setTraversal(null);
+        setInspectedNode(null);
+        return;
+      }
+      setLoadingTraversal(true);
+      try {
+        const res = await api.traverseOntologyEntity(t, id);
+        setTraversal(res.data);
+        setInspectedNode(res.data.root);
+      } catch (err) {
+        setTraversal(null);
+        pushToast('error', err instanceof ApiError ? err.message : 'Unable to traverse entity');
+      } finally {
+        setLoadingTraversal(false);
+      }
+    },
+    [pushToast],
+  );
+
+  useEffect(() => {
+    if (mode === 'traverse' && selectedEntityId) {
+      void runTraversal(entityType, selectedEntityId);
+    }
+  }, [mode, entityType, selectedEntityId, runTraversal]);
+
+  useEffect(() => {
+    if (!showLinkForm) return;
+    api
+      .listOntologyEntities(targetType)
+      .then((res) => {
+        setTargetEntities(res.data.items);
+        setTargetId(res.data.items[0]?.id ?? '');
+      })
+      .catch(() => {
+        setTargetEntities([]);
+        setTargetId('');
+      });
+  }, [showLinkForm, targetType]);
+
+  async function handleCreateLink(e: React.FormEvent) {
+    e.preventDefault();
+    if (!traversal || !targetId || !linkLabel.trim()) return;
+    setSavingLink(true);
+    try {
+      await api.createOntologyLink({
+        from_type: entityType,
+        from_id: traversal.root.id,
+        link_type: linkLabel.trim(),
+        to_type: targetType,
+        to_id: targetId,
+      });
+      pushToast('success', `Linked ${traversal.root.label} —[${linkLabel.trim().toUpperCase()}]→ target.`);
+      setShowLinkForm(false);
+      await Promise.all([runTraversal(entityType, traversal.root.id), loadGraph()]);
+    } catch (err) {
+      pushToast('error', err instanceof ApiError ? err.message : 'Failed to create custom link');
+    } finally {
+      setSavingLink(false);
+    }
+  }
+
+  async function handleDeleteCustomLink(linkId: string) {
+    if (!traversal) return;
+    try {
+      await api.deleteOntologyLink(linkId);
+      pushToast('info', 'Custom ontology link removed.');
+      await Promise.all([runTraversal(entityType, traversal.root.id), loadGraph()]);
+    } catch (err) {
+      pushToast('error', err instanceof ApiError ? err.message : 'Failed to delete link');
+    }
+  }
+
+  const selectedSchemaNode =
+    graph?.nodes.find((n) => n.type === selectedSchemaType) ?? graph?.nodes[0] ?? null;
+
+  const allowedTraversableTypes: TraversableType[] = useMemo(() => {
+    const visible = new Set(graph?.nodes.map((n) => n.type) ?? []);
+    const all: TraversableType[] = ['customer', 'product', 'supplier'];
+    const filtered = all.filter((t) => visible.has(t));
+    return filtered.length > 0 ? filtered : ['customer'];
+  }, [graph]);
+
+  return (
+    <div className="space-y-5">
+      <PageHeader
+        eyebrow="SPEC 01 & 03 // COMPILED BUSINESS ONTOLOGY"
+        title="Ontology Explorer"
+        subtitle="Inspect typed objects, RBAC field masks, derived functions, and traverse live entity subgraphs backed by the D1 Property Graph."
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-full border border-white/10 bg-white/[0.03] p-1 text-xs">
+              <button
+                type="button"
+                onClick={() => setMode('schema')}
+                className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 font-medium transition-all duration-150 cursor-pointer ${
+                  mode === 'schema'
+                    ? 'yastr-light-surface bg-white text-zinc-950 font-semibold'
+                    : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                <Network className="h-3.5 w-3.5" />
+                Schema &amp; Lineage
+              </button>
+              <button
+                type="button"
+                onClick={() => setMode('traverse')}
+                className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 font-medium transition-all duration-150 cursor-pointer ${
+                  mode === 'traverse'
+                    ? 'yastr-light-surface bg-white text-zinc-950 font-semibold'
+                    : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                <GitBranch className="h-3.5 w-3.5" />
+                Entity Traversal
+              </button>
+            </div>
+            <Button variant="outline" size="sm" onClick={() => void loadGraph()}>
+              <RefreshCw className={`h-3.5 w-3.5 ${loadingGraph ? 'animate-spin' : ''}`} />
+              Refresh
+            </Button>
+          </div>
+        }
+      />
+
+      {loadingGraph || !graph ? (
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+          <Card className="lg:col-span-8 p-6">
+            <Skeleton className="h-[440px] w-full" />
+          </Card>
+          <Card className="lg:col-span-4 p-6 space-y-3">
+            <Skeleton className="h-5 w-36" />
+            <Skeleton className="h-24 w-full" />
+            <Skeleton className="h-32 w-full" />
+          </Card>
+        </div>
+      ) : mode === 'schema' ? (
+        <div key="mode-schema" className="yastr-screen-enter grid grid-cols-1 gap-5 lg:grid-cols-12">
+          {/* Left 8 cols: Interactive Schema Graph */}
+          <Card className="lg:col-span-8 p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-3 text-[11px] text-zinc-400">
+                {Object.entries(DOMAIN_COLORS).map(([k, v]) => (
+                  <span key={k} className="inline-flex items-center gap-1.5">
+                    <span className={`h-2 w-2 rounded-full ${v.dot}`} />
+                    {v.label}
+                  </span>
+                ))}
+              </div>
+              <div className="flex items-center gap-2 font-mono text-[10px] text-zinc-500">
+                <span>{graph.total_objects} live objects</span>
+                <span>·</span>
+                <span>{graph.custom_links_count} custom links</span>
+                <span>·</span>
+                <span>{graph.storage_engine}</span>
+              </div>
+            </div>
+
+            <SchemaGraphCanvas
+              graph={graph}
+              selectedType={selectedSchemaNode?.type ?? null}
+              onSelectType={setSelectedSchemaType}
+            />
+          </Card>
+
+          {/* Right 4 cols: Object Type Inspector */}
+          <Card className="lg:col-span-4 p-5 space-y-4">
+            {selectedSchemaNode ? (
+              <>
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="font-mono text-[10px] uppercase tracking-wider text-zinc-500">
+                      OBJECT TYPE // {selectedSchemaNode.domain}
+                    </div>
+                    <h2 className="mt-0.5 text-lg font-semibold text-white">
+                      {selectedSchemaNode.label}
+                    </h2>
+                  </div>
+                  <Badge variant="info">{selectedSchemaNode.count} live</Badge>
+                </div>
+
+                {/* RBAC Field Visibility */}
+                <div className="rounded-xl border border-white/[0.08] bg-white/[0.03] p-3 space-y-2">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="flex items-center gap-1.5 font-medium text-zinc-200">
+                      <Shield className="h-3.5 w-3.5 text-zinc-400" />
+                      Visible Properties ({graph.role})
+                    </span>
+                    {selectedSchemaNode.hidden_fields_count > 0 && (
+                      <Badge variant="medium">
+                        {selectedSchemaNode.hidden_fields_count} stripped
+                      </Badge>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {selectedSchemaNode.visible_fields.map((f) => (
+                      <span
+                        key={f}
+                        className="rounded-md border border-white/10 bg-white/[0.04] px-2 py-0.5 font-mono text-[10px] text-zinc-300"
+                      >
+                        {f}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Derived Functions */}
+                <div className="space-y-2">
+                  <div className="font-mono text-[10px] uppercase tracking-wider text-zinc-500">
+                    Derived Functions ({selectedSchemaNode.derived_functions.length})
+                  </div>
+                  {selectedSchemaNode.derived_functions.length === 0 ? (
+                    <p className="text-xs text-zinc-500">No derived metrics attached to this object.</p>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {selectedSchemaNode.derived_functions.map((fn) => (
+                        <div
+                          key={fn.name}
+                          className="rounded-xl border border-white/[0.07] bg-white/[0.025] px-3 py-2 text-xs"
+                        >
+                          <div className="font-mono font-medium text-blue-300">{fn.name}()</div>
+                          <div className="mt-0.5 text-[11px] text-zinc-400">{fn.description}</div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Bound Playbooks */}
+                {selectedSchemaNode.bound_playbooks.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="font-mono text-[10px] uppercase tracking-wider text-zinc-500">
+                      Bound Executable Playbooks
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {selectedSchemaNode.bound_playbooks.map((pb) => (
+                        <Badge key={pb} variant="default">
+                          {pb}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {selectedSchemaNode.traversable && (
+                  <Button
+                    variant="default"
+                    size="sm"
+                    className="w-full"
+                    onClick={() => {
+                      setEntityType(selectedSchemaNode.type as TraversableType);
+                      setMode('traverse');
+                    }}
+                  >
+                    Traverse Live {selectedSchemaNode.label}s
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </Button>
+                )}
+              </>
+            ) : (
+              <p className="text-xs text-zinc-500">Select any object node to inspect its schema.</p>
+            )}
+          </Card>
+        </div>
+      ) : (
+        <div key="mode-traverse" className="yastr-screen-enter space-y-4">
+          {/* Traversal Control Bar */}
+          <Card className="p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex rounded-full border border-white/10 bg-white/[0.03] p-1 text-xs">
+                {allowedTraversableTypes.map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    onClick={() => setEntityType(t)}
+                    className={`rounded-full px-3 py-1 capitalize font-medium transition cursor-pointer ${
+                      entityType === t
+                        ? 'yastr-accent-primary'
+                        : 'text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    {t}
+                  </button>
+                ))}
+              </div>
+
+              <select
+                aria-label="Select entity to traverse"
+                value={selectedEntityId}
+                onChange={(e) => setSelectedEntityId(e.target.value)}
+                className="h-9 min-w-[240px] rounded-xl border border-white/12 bg-white/[0.04] px-3 text-xs text-zinc-100"
+              >
+                {entities.length === 0 ? (
+                  <option value="">No live {entityType}s yet</option>
+                ) : (
+                  entities.map((ent) => (
+                    <option key={ent.id} value={ent.id}>
+                      {ent.label} {ent.subtitle ? `(${ent.subtitle})` : ''}
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+
+            {canEditLinks && traversal && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setShowLinkForm((v) => !v)}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Add Custom Link
+              </Button>
+            )}
+          </Card>
+
+          {/* Optional Custom Link Form */}
+          {showLinkForm && traversal && (
+            <Card className="p-4">
+              <form
+                onSubmit={(e) => void handleCreateLink(e)}
+                className="grid grid-cols-1 gap-2.5 sm:grid-cols-4 items-end text-xs"
+              >
+                <div>
+                  <label className="mb-1 block text-[11px] text-zinc-400">Link Type</label>
+                  <Input
+                    value={linkLabel}
+                    onChange={(e) => setLinkLabel(e.target.value)}
+                    placeholder="e.g. PARENT_ACCOUNT"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] text-zinc-400">Target Object Type</label>
+                  <select
+                    value={targetType}
+                    onChange={(e) => setTargetType(e.target.value as TraversableType)}
+                    className="h-9 w-full rounded-xl border border-white/12 bg-white/[0.04] px-3 text-xs text-zinc-100"
+                  >
+                    {allowedTraversableTypes.map((t) => (
+                      <option key={t} value={t}>
+                        {t}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] text-zinc-400">Target Entity</label>
+                  <select
+                    value={targetId}
+                    onChange={(e) => setTargetId(e.target.value)}
+                    className="h-9 w-full rounded-xl border border-white/12 bg-white/[0.04] px-3 text-xs text-zinc-100"
+                  >
+                    {targetEntities.map((te) => (
+                      <option key={te.id} value={te.id}>
+                        {te.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Button type="submit" size="sm" disabled={savingLink || !targetId}>
+                    <Link2 className="h-3.5 w-3.5" />
+                    {savingLink ? 'Linking...' : 'Create Link'}
+                  </Button>
+                  <Button type="button" variant="ghost" size="sm" onClick={() => setShowLinkForm(false)}>
+                    Cancel
+                  </Button>
+                </div>
+              </form>
+            </Card>
+          )}
+
+          {/* Live Traversal Canvas + Node Inspector */}
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+            <Card className="lg:col-span-8 p-5">
+              {loadingTraversal ? (
+                <Skeleton className="h-[460px] w-full" />
+              ) : !traversal ? (
+                <div className="flex h-[420px] flex-col items-center justify-center text-center">
+                  <Database className="h-6 w-6 text-zinc-500" />
+                  <p className="mt-2 text-xs font-medium text-zinc-200">
+                    No {entityType} entities available to traverse
+                  </p>
+                  <p className="mt-1 max-w-md text-[11px] text-zinc-500">
+                    Load the sample UK wholesale dataset from Overview or import a CSV to explore live entity relationships.
+                  </p>
+                </div>
+              ) : (
+                <>
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2 font-mono text-[10px] text-zinc-500">
+                    <span>
+                      {traversal.summary.connected_nodes} connected nodes · {traversal.summary.compiled_edges} compiled edges · {traversal.summary.custom_edges} custom links
+                    </span>
+                    <span>Click any node to inspect</span>
+                  </div>
+                  <EntityTraversalCanvas
+                    traversal={traversal}
+                    selectedNodeId={inspectedNode?.id ?? traversal.root.id}
+                    onSelectNode={setInspectedNode}
+                  />
+                </>
+              )}
+            </Card>
+
+            <Card className="lg:col-span-4 p-5 space-y-4">
+              {inspectedNode && traversal ? (
+                <>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-mono text-[10px] uppercase tracking-wider text-zinc-500">
+                        {inspectedNode.type}
+                      </div>
+                      <h3 className="mt-0.5 truncate text-base font-semibold text-white">
+                        {inspectedNode.label}
+                      </h3>
+                      <p className="text-xs text-zinc-400">{inspectedNode.subtitle}</p>
+                    </div>
+                    {inspectedNode.status && <Badge variant="muted">{inspectedNode.status}</Badge>}
+                  </div>
+
+                  {/* Real RBAC-governed properties */}
+                  <div className="rounded-xl border border-white/[0.08] bg-white/[0.025] divide-y divide-white/[0.06] text-xs">
+                    {Object.entries(inspectedNode.properties).map(([k, v]) => (
+                      <div key={k} className="flex items-center justify-between gap-2 px-3 py-2">
+                        <span className="font-mono text-[11px] text-zinc-500">{k}</span>
+                        <span className="font-mono text-zinc-200 truncate">{renderPropValue(v)}</span>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Quick Actions on Inspected Node */}
+                  <div className="flex flex-wrap gap-2">
+                    {inspectedNode.traversable && inspectedNode.id !== traversal.root.id && (
+                      <Button
+                        variant="default"
+                        size="sm"
+                        onClick={() => {
+                          const nextType = inspectedNode.type as TraversableType;
+                          setEntityType(nextType);
+                          void loadEntitiesForType(nextType, inspectedNode.id);
+                        }}
+                      >
+                        Traverse From Here
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </Button>
+                    )}
+                    {inspectedNode.type === 'customer' && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => onOpenCustomer(inspectedNode.id)}
+                      >
+                        Open Account Ledger
+                      </Button>
+                    )}
+                  </div>
+
+                  {/* Custom Edges List (with delete for owners/admins) */}
+                  {traversal.edges.some((e) => e.kind === 'custom') && (
+                    <div className="space-y-2 border-t border-white/[0.07] pt-3">
+                      <div className="font-mono text-[10px] uppercase tracking-wider text-zinc-500">
+                        Explicit Custom Links
+                      </div>
+                      {traversal.edges
+                        .filter((e) => e.kind === 'custom')
+                        .map((e) => (
+                          <div
+                            key={e.id}
+                            className="flex items-center justify-between gap-2 rounded-xl border border-blue-500/20 bg-blue-500/[0.06] px-3 py-2 text-[11px]"
+                          >
+                            <span className="font-mono text-blue-300 truncate">{e.link_type}</span>
+                            {canEditLinks && (
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteCustomLink(e.id)}
+                                className="text-zinc-400 hover:text-rose-300 cursor-pointer"
+                                title="Delete custom link"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                    </div>
+                  )}
+                </>
+              ) : (
+                <p className="text-xs text-zinc-500">Select an entity to inspect its live subgraph.</p>
+              )}
+            </Card>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

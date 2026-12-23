@@ -27,6 +27,30 @@ import {
   runNativeDqGates,
 } from '../services/dq-gates.js';
 import { rekeyLegacyCrosswalk } from '../services/identity-maintenance.js';
+import {
+  createD1OntologyGraphStore,
+  type TraversableEntityType,
+} from '../services/ontology-graph.js';
+
+const TraversableTypeSchema = z.enum(['customer', 'product', 'supplier']);
+
+const CreateCustomLinkSchema = z
+  .object({
+    from_type: TraversableTypeSchema,
+    from_id: z.string().trim().min(1).max(80),
+    link_type: z
+      .string()
+      .trim()
+      .min(2)
+      .max(48)
+      .regex(/^[a-zA-Z0-9_\s-]+$/),
+    to_type: TraversableTypeSchema,
+    to_id: z.string().trim().min(1).max(80),
+    metadata: z.record(z.unknown()).optional(),
+  })
+  .refine((d) => !(d.from_type === d.to_type && d.from_id === d.to_id), {
+    message: 'Self-referential links are not allowed',
+  });
 
 const DqOverrideSchema = z.object({
   reason: z.string().trim().min(10).max(500),
@@ -530,4 +554,123 @@ ontologyRoutes.post('/ontology/merge', requireAuth, async (c) => {
     },
     201,
   );
+});
+
+/**
+ * GET /api/v1/ontology/graph
+ * Role-scoped Ontology Schema Graph with live D1 object counts, derived functions,
+ * RBAC field-stripping telemetry, and typed directional edges.
+ */
+ontologyRoutes.get('/ontology/graph', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  const store = createD1OntologyGraphStore(c.env.DB);
+  const graph = await store.getSchemaGraph(principal);
+  return sendGovernedJson(c, graph);
+});
+
+/**
+ * GET /api/v1/ontology/entities/:type
+ * Lists selectable live entities (customer | product | supplier) scoped to the caller's role & rep_code.
+ */
+ontologyRoutes.get('/ontology/entities/:type', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  const parsedType = TraversableTypeSchema.safeParse(c.req.param('type'));
+  if (!parsedType.success) {
+    return c.json({ error: 'Invalid entity type; expected customer, product, or supplier' }, 400);
+  }
+  const search = c.req.query('search') ?? '';
+  const store = createD1OntologyGraphStore(c.env.DB);
+  const items = await store.listSelectableEntities(
+    principal,
+    parsedType.data as TraversableEntityType,
+    search,
+  );
+  return sendGovernedJson(c, { type: parsedType.data, items });
+});
+
+/**
+ * GET /api/v1/ontology/traverse/:type/:id
+ * Traverses all compiled relations + explicit custom ontology_links around an entity.
+ * Enforces company_id, rep_code, allowedPlaybooksRead, and API-boundary field stripping.
+ */
+ontologyRoutes.get('/ontology/traverse/:type/:id', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  const parsedType = TraversableTypeSchema.safeParse(c.req.param('type'));
+  if (!parsedType.success) {
+    return c.json({ error: 'Invalid entity type; expected customer, product, or supplier' }, 400);
+  }
+  const entityId = c.req.param('id');
+  const store = createD1OntologyGraphStore(c.env.DB);
+  const result = await store.traverseEntity(
+    principal,
+    parsedType.data as TraversableEntityType,
+    entityId,
+  );
+  if (!result) {
+    return c.json({ error: 'Entity not found or forbidden for your role' }, 404);
+  }
+  return sendGovernedJson(c, result);
+});
+
+/**
+ * POST /api/v1/ontology/links
+ * Creates an explicit custom property-graph edge between two ontology objects (owner/admin only).
+ */
+ontologyRoutes.post('/ontology/links', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  if (!canAccessOps(principal.role)) {
+    return c.json({ error: 'Forbidden: creating custom ontology links requires owner or admin role' }, 403);
+  }
+  const body = await c.req.json().catch(() => null);
+  const parsed = CreateCustomLinkSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid ontology link payload', details: parsed.error.flatten() }, 400);
+  }
+
+  const store = createD1OntologyGraphStore(c.env.DB);
+  try {
+    const created = await store.createCustomLink(principal, parsed.data);
+    await writeAuditEvent(c.env.DB, {
+      companyId: principal.company_id,
+      userId: principal.user_id,
+      role: principal.role,
+      eventType: 'ontology_link_created',
+      resourceType: 'ontology_link',
+      resourceId: created.id,
+      metadata: parsed.data,
+    });
+    return sendGovernedJson(c, { ...created, ...parsed.data }, 201);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.includes('UNIQUE')) {
+      return c.json({ error: 'That ontology link already exists' }, 409);
+    }
+    throw err;
+  }
+});
+
+/**
+ * DELETE /api/v1/ontology/links/:id
+ * Removes an explicit custom ontology link (owner/admin only).
+ */
+ontologyRoutes.delete('/ontology/links/:id', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  if (!canAccessOps(principal.role)) {
+    return c.json({ error: 'Forbidden: deleting custom ontology links requires owner or admin role' }, 403);
+  }
+  const linkId = c.req.param('id');
+  const store = createD1OntologyGraphStore(c.env.DB);
+  const deleted = await store.deleteCustomLink(principal, linkId);
+  if (!deleted) {
+    return c.json({ error: 'Ontology link not found' }, 404);
+  }
+  await writeAuditEvent(c.env.DB, {
+    companyId: principal.company_id,
+    userId: principal.user_id,
+    role: principal.role,
+    eventType: 'ontology_link_deleted',
+    resourceType: 'ontology_link',
+    resourceId: linkId,
+  });
+  return sendGovernedJson(c, { id: linkId, deleted: true });
 });

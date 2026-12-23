@@ -1383,6 +1383,37 @@ export const api = {
   getCrosswalk() {
     return apiFetch<CrosswalkPayload>('/ontology/crosswalk');
   },
+  getOntologyGraph() {
+    return apiFetch<OntologySchemaGraphPayload>('/ontology/graph');
+  },
+  listOntologyEntities(type: 'customer' | 'product' | 'supplier', search?: string) {
+    const qs = search ? `?search=${encodeURIComponent(search)}` : '';
+    return apiFetch<{ type: string; items: OntologySelectableEntity[] }>(
+      `/ontology/entities/${encodeURIComponent(type)}${qs}`,
+    );
+  },
+  traverseOntologyEntity(type: 'customer' | 'product' | 'supplier', id: string) {
+    return apiFetch<OntologyTraversalPayload>(
+      `/ontology/traverse/${encodeURIComponent(type)}/${encodeURIComponent(id)}`,
+    );
+  },
+  createOntologyLink(payload: {
+    from_type: 'customer' | 'product' | 'supplier';
+    from_id: string;
+    link_type: string;
+    to_type: 'customer' | 'product' | 'supplier';
+    to_id: string;
+  }) {
+    return apiFetch<{ id: string; created_at: string }>('/ontology/links', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteOntologyLink(id: string) {
+    return apiFetch<{ id: string; deleted: boolean }>(`/ontology/links/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
   runDqCheck() {
     return apiFetch<DqCheckResultPayload>('/ontology/dq-check', {
       method: 'POST',
@@ -1567,4 +1598,75 @@ export interface CrmProductItem {
   source_system: string;
   created_at: string;
   updated_at: string;
+}
+
+export interface OntologySchemaNode {
+  type: string;
+  label: string;
+  domain: 'commercial' | 'financial' | 'supply' | 'execution';
+  count: number;
+  visible_fields: string[];
+  hidden_fields_count: number;
+  derived_functions: Array<{ name: string; description: string }>;
+  bound_playbooks: PlaybookName[];
+  traversable: boolean;
+  x: number;
+  y: number;
+}
+
+export interface OntologySchemaEdge {
+  id: string;
+  from: string;
+  to: string;
+  link_type: string;
+  cardinality: '1:N' | 'N:1' | 'N:M';
+}
+
+export interface OntologySchemaGraphPayload {
+  storage_engine: 'd1_property_graph';
+  role: Role;
+  row_scoped_to_rep: boolean;
+  rep_code: string | null;
+  total_objects: number;
+  custom_links_count: number;
+  nodes: OntologySchemaNode[];
+  edges: OntologySchemaEdge[];
+}
+
+export interface OntologySelectableEntity {
+  id: string;
+  type: 'customer' | 'product' | 'supplier';
+  label: string;
+  subtitle: string;
+  badge?: string;
+}
+
+export interface OntologyTraversalNode {
+  id: string;
+  type: string;
+  label: string;
+  subtitle: string;
+  badge?: string;
+  status?: string;
+  traversable: boolean;
+  properties: Record<string, unknown>;
+}
+
+export interface OntologyTraversalEdge {
+  id: string;
+  from_id: string;
+  to_id: string;
+  link_type: string;
+  kind: 'compiled' | 'custom';
+}
+
+export interface OntologyTraversalPayload {
+  root: OntologyTraversalNode;
+  nodes: OntologyTraversalNode[];
+  edges: OntologyTraversalEdge[];
+  summary: {
+    connected_nodes: number;
+    compiled_edges: number;
+    custom_edges: number;
+  };
 }
