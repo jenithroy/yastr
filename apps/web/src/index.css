@@ -205,19 +205,29 @@
 }
 
 .yastr-sidebar-shell {
-  background: rgba(10, 12, 17, 0.88);
-  backdrop-filter: blur(22px);
-  -webkit-backdrop-filter: blur(22px);
-  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: linear-gradient(
+    165deg,
+    rgba(255, 255, 255, 0.075) 0%,
+    rgba(13, 18, 30, 0.56) 42%,
+    rgba(6, 9, 16, 0.72) 100%
+  );
+  backdrop-filter: blur(28px) saturate(140%);
+  -webkit-backdrop-filter: blur(28px) saturate(140%);
+  border: 1px solid rgba(255, 255, 255, 0.12);
   box-shadow:
-    0 24px 60px -18px rgba(0, 0, 0, 0.85),
-    inset 0 1px 0 rgba(255, 255, 255, 0.07);
+    0 24px 64px -18px rgba(0, 0, 0, 0.82),
+    inset 0 1px 0 rgba(255, 255, 255, 0.15);
 }
 
-.yastr-rail-light {
-  background: linear-gradient(180deg, #f7f8fa 0%, #eef1f5 100%);
-  color: #09090b;
-  box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.92);
+.yastr-rail-glass {
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.085) 0%,
+    rgba(255, 255, 255, 0.03) 55%,
+    rgba(255, 255, 255, 0.05) 100%
+  );
+  border-right: 1px solid rgba(255, 255, 255, 0.09);
+  box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.08);
 }
 
 /* Restrained 2% primary blue accent — crisp, zero neon haze */
