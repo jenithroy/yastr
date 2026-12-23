@@ -125,19 +125,19 @@ export function LoginPage({ onSignedIn }: { onSignedIn: (me: MePayload) => void 
 
   return (
     <div className="yastr-workspace flex min-h-screen items-center justify-center p-6">
-      <Card className="w-full max-w-md rounded-3xl p-7 border-sky-400/20">
+      <Card className="yastr-modal-panel w-full max-w-md rounded-3xl p-7 border-white/12">
         <div className="mb-6 flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-full yastr-blue-glow text-white">
+          <div className="flex h-10 w-10 items-center justify-center rounded-full border border-white/15 bg-white/[0.08] text-white">
             <ShieldCheck className="h-5 w-5" />
           </div>
           <div>
             <h1 className="font-editorial text-2xl leading-none text-white">yastr</h1>
-            <p className="mt-1 text-xs text-sky-200/70">Company Brain &amp; Governed Operations</p>
+            <p className="mt-1 text-xs text-zinc-400">Company Brain &amp; Governed Operations</p>
           </div>
         </div>
 
         {/* Mode Switcher */}
-        <div className="mb-5 grid grid-cols-3 gap-1 rounded-full border border-blue-400/20 bg-[#050c1f]/85 p-1 text-xs">
+        <div className="mb-5 grid grid-cols-3 gap-1 rounded-full border border-white/10 bg-white/[0.03] p-1 text-xs">
           {(
             [
               { id: 'login', label: 'Sign in' },
@@ -149,10 +149,10 @@ export function LoginPage({ onSignedIn }: { onSignedIn: (me: MePayload) => void 
               key={item.id}
               type="button"
               onClick={() => switchMode(item.id)}
-              className={`rounded-full px-2.5 py-1.5 font-medium transition cursor-pointer ${
+              className={`rounded-full px-2.5 py-1.5 font-medium transition-all duration-150 cursor-pointer ${
                 mode === item.id
-                  ? 'yastr-blue-glow text-white'
-                  : 'text-slate-400 hover:text-white'
+                  ? 'yastr-accent-primary'
+                  : 'text-zinc-400 hover:text-white'
               }`}
             >
               {item.label}

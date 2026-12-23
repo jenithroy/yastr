@@ -28,7 +28,8 @@ import {
   type PipelineRunItem,
 } from './lib/api';
 import { formatDateTime } from './lib/utils';
-import { Badge, Button, Card } from './components/ui';
+import { ToastProvider } from './components/Toast';
+import { Badge, Card } from './components/ui';
 import { AccountsPage } from './pages/AccountsPage';
 import { AnalyticsPage } from './pages/AnalyticsPage';
 import { BlogPage } from './pages/BlogPage';
@@ -48,7 +49,7 @@ const SCREEN_META: Record<Screen, { label: string; railLabel: string }> = {
   inbox: { label: 'Action Inbox', railLabel: 'INBOX' },
   accounts: { label: 'Accounts', railLabel: 'ACCOUNTS' },
   tasks: { label: 'Tasks', railLabel: 'TASKS' },
-  rules: { label: 'Rules & Imports', railLabel: 'RULES' },
+  rules: { label: 'Rules & Code', railLabel: 'RULES' },
   analytics: { label: 'Analytics', railLabel: 'ANALYTICS' },
   settings: { label: 'System Settings', railLabel: 'SYSTEM' },
 };
@@ -92,29 +93,29 @@ function AdminOpsReadOnly() {
     <div className="space-y-4">
       <Card className="p-5">
         <div className="flex items-center gap-2 text-sm font-semibold text-white">
-          <Activity className="h-4 w-4 text-sky-400" />
+          <Activity className="h-4 w-4 text-zinc-400" />
           Pipeline Health &amp; Data Quality Checks (Read-Only Ops View)
         </div>
-        <p className="mt-1 text-xs text-slate-400">
+        <p className="mt-1 text-xs text-zinc-400">
           Admin accounts are restricted to configuration and pipeline observability; operational customer data and approvals are hidden.
         </p>
 
         <div className="mt-4 space-y-2">
           {runs.length === 0 ? (
-            <p className="text-xs text-slate-400">No pipeline runs recorded yet.</p>
+            <p className="text-xs text-zinc-500">No pipeline runs recorded yet.</p>
           ) : (
             runs.map((r) => (
               <div
                 key={r.run_id}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-400/15 bg-blue-950/30 p-3 text-xs"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.08] bg-white/[0.03] p-3 text-xs"
               >
                 <div>
                   <span className="font-mono font-semibold text-white">{r.run_id}</span>
-                  <span className="ml-2 text-slate-400">v{r.transform_version}</span>
+                  <span className="ml-2 text-zinc-400">v{r.transform_version}</span>
                 </div>
                 <div className="flex items-center gap-2">
                   <Badge variant={r.status === 'succeeded' ? 'success' : 'high'}>{r.status}</Badge>
-                  <span className="text-slate-400">{formatDateTime(r.finished_at ?? r.started_at)}</span>
+                  <span className="text-zinc-500">{formatDateTime(r.finished_at ?? r.started_at)}</span>
                 </div>
               </div>
             ))
@@ -124,16 +125,16 @@ function AdminOpsReadOnly() {
 
       {checks.length > 0 && (
         <Card className="p-5">
-          <h3 className="mb-3 text-xs font-semibold uppercase tracking-wider text-sky-300/80">
+          <h3 className="mb-3 text-xs font-semibold uppercase tracking-wider text-zinc-400">
             Latest Data Quality Checks
           </h3>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             {checks.map((chk) => (
               <div
                 key={chk.id}
-                className="flex items-center justify-between rounded-xl border border-blue-400/15 bg-blue-950/30 px-3 py-2 text-xs"
+                className="flex items-center justify-between rounded-xl border border-white/[0.08] bg-white/[0.03] px-3 py-2 text-xs"
               >
-                <span className="font-mono text-slate-200">{chk.check_name}</span>
+                <span className="font-mono text-zinc-200">{chk.check_name}</span>
                 <Badge variant={chk.passed ? 'success' : 'high'}>
                   {chk.actual_value} ({chk.threshold})
                 </Badge>
@@ -188,26 +189,26 @@ function CommandPaletteModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/70 px-4 pt-20 backdrop-blur-sm"
+      className="yastr-modal-backdrop fixed inset-0 z-50 flex items-start justify-center bg-black/70 px-4 pt-20 backdrop-blur-sm"
       onClick={onClose}
     >
       <div
-        className="yastr-glass w-full max-w-lg overflow-hidden rounded-2xl border border-sky-400/25 shadow-2xl"
+        className="yastr-modal-panel yastr-glass w-full max-w-lg overflow-hidden rounded-2xl border border-white/14 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center gap-2.5 border-b border-blue-400/15 px-4 py-3">
-          <Search className="h-4 w-4 text-sky-400" />
+        <div className="flex items-center gap-2.5 border-b border-white/[0.08] px-4 py-3">
+          <Search className="h-4 w-4 text-zinc-400" />
           <input
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Jump to workspace view or search accounts..."
-            className="w-full bg-transparent text-sm text-white placeholder:text-slate-400 focus:outline-none"
+            className="w-full bg-transparent text-sm text-white placeholder:text-zinc-500 focus:outline-none"
           />
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1 text-slate-400 hover:bg-blue-500/15 hover:text-white cursor-pointer"
+            className="rounded-lg p-1 text-zinc-400 hover:bg-white/[0.08] hover:text-white cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>
@@ -216,7 +217,7 @@ function CommandPaletteModal({
         <div className="max-h-80 overflow-y-auto p-2.5 space-y-3">
           {filteredScreens.length > 0 && (
             <div>
-              <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-sky-300/70">
+              <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
                 Navigation
               </div>
               <div className="space-y-0.5">
@@ -228,10 +229,10 @@ function CommandPaletteModal({
                       onNavigate(s.id);
                       onClose();
                     }}
-                    className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-xs text-slate-200 hover:bg-blue-500/20 hover:text-white cursor-pointer"
+                    className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-xs text-zinc-200 transition-colors hover:bg-white/[0.08] hover:text-white cursor-pointer"
                   >
                     <span className="font-medium">{s.label}</span>
-                    <span className="text-[11px] text-slate-400">{s.hint}</span>
+                    <span className="text-[11px] text-zinc-500">{s.hint}</span>
                   </button>
                 ))}
               </div>
@@ -240,7 +241,7 @@ function CommandPaletteModal({
 
           {filteredAccounts.length > 0 && (
             <div>
-              <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-sky-300/70">
+              <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
                 Accounts
               </div>
               <div className="space-y-0.5">
@@ -252,10 +253,10 @@ function CommandPaletteModal({
                       onOpenAccount(acc.id);
                       onClose();
                     }}
-                    className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-xs text-slate-200 hover:bg-blue-500/20 hover:text-white cursor-pointer"
+                    className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-xs text-zinc-200 transition-colors hover:bg-white/[0.08] hover:text-white cursor-pointer"
                   >
                     <span className="font-medium">{acc.name}</span>
-                    <span className="font-mono text-[11px] text-slate-400">{acc.rep_code}</span>
+                    <span className="font-mono text-[11px] text-zinc-500">{acc.rep_code}</span>
                   </button>
                 ))}
               </div>
@@ -263,7 +264,7 @@ function CommandPaletteModal({
           )}
 
           {filteredScreens.length === 0 && filteredAccounts.length === 0 && (
-            <div className="py-6 text-center text-xs text-slate-400">
+            <div className="py-6 text-center text-xs text-zinc-500">
               No matching views or accounts.
             </div>
           )}
@@ -306,13 +307,11 @@ function MvpWorkspaceApp() {
       .finally(() => setCheckingAuth(false));
   }, []);
 
-  // Update clock pill every 30s
   useEffect(() => {
     const id = window.setInterval(() => setClockLabel(formatClockPill(new Date())), 30_000);
     return () => window.clearInterval(id);
   }, []);
 
-  // Global Ctrl+K / Cmd+K shortcut
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
@@ -362,9 +361,9 @@ function MvpWorkspaceApp() {
 
   if (checkingAuth) {
     return (
-      <div className="yastr-workspace flex min-h-screen items-center justify-center text-sm text-sky-200/80">
+      <div className="yastr-workspace flex min-h-screen items-center justify-center text-sm text-zinc-400">
         <div className="flex items-center gap-2.5">
-          <span className="h-2.5 w-2.5 rounded-full bg-sky-400 animate-pulse" />
+          <span className="h-2 w-2 rounded-full bg-blue-500 animate-pulse" />
           Initializing Company Brain...
         </div>
       </div>
@@ -426,47 +425,32 @@ function MvpWorkspaceApp() {
   }
 
   const sidebarContent = (
-    <div className="flex h-full w-[274px] overflow-hidden rounded-[26px] yastr-sidebar-shell">
-      {/* Main Dark Obsidian-Blue Navigation Column */}
+    <div className="flex h-full w-[268px] overflow-hidden rounded-[26px] yastr-sidebar-shell">
+      {/* Main Neutral Obsidian Navigation Column */}
       <div className="flex flex-1 flex-col justify-between py-4 pl-3.5 pr-2.5 min-w-0">
-        <div className="space-y-4">
+        <div className="space-y-5">
           {/* Brand Header */}
           <div className="flex items-center justify-between gap-2 px-1">
             <div className="flex items-center gap-2.5 min-w-0">
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full yastr-blue-glow text-white">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-white/15 bg-white/[0.08] text-white">
                 <ShieldCheck className="h-4.5 w-4.5" />
               </div>
               <div className="min-w-0">
                 <div className="truncate text-sm font-semibold tracking-tight text-white">yastr</div>
-                <div className="truncate text-[11px] text-sky-200/65">{me.company.name}</div>
+                <div className="truncate text-[11px] text-zinc-400">{me.company.name}</div>
               </div>
             </div>
             <button
               type="button"
               onClick={() => setMobileNavOpen(false)}
-              className="rounded-full border border-blue-400/20 bg-blue-950/50 p-1 text-slate-300 hover:text-white lg:hidden cursor-pointer"
+              className="rounded-full border border-white/12 bg-white/[0.05] p-1 text-zinc-400 hover:text-white lg:hidden cursor-pointer"
               aria-label="Close menu"
             >
               <X className="h-3.5 w-3.5" />
             </button>
           </div>
 
-          {/* Sidebar Quick Search Trigger */}
-          <button
-            type="button"
-            onClick={() => setCmdOpen(true)}
-            className="flex w-full items-center justify-between gap-2 rounded-full border border-blue-400/18 bg-[#050c1d]/75 px-3 py-2 text-xs text-slate-400 transition hover:border-sky-400/40 hover:text-slate-200 cursor-pointer"
-          >
-            <span className="flex items-center gap-2 truncate">
-              <Search className="h-3.5 w-3.5 text-sky-400/80 shrink-0" />
-              <span className="truncate">Search everything...</span>
-            </span>
-            <kbd className="rounded-md border border-blue-400/20 bg-blue-950/60 px-1.5 py-0.5 font-mono text-[10px] text-sky-200/80">
-              Ctrl K
-            </kbd>
-          </button>
-
-          {/* Navigation Items */}
+          {/* Navigation Items (clean spacing without duplicate search clutter) */}
           <nav className="space-y-1.5" aria-label="Primary">
             {navItems.map((item) => {
               const Icon = item.icon;
@@ -480,14 +464,14 @@ function MvpWorkspaceApp() {
                   onClick={() => selectScreen(item.id)}
                   className={
                     isActive
-                      ? 'yastr-light-surface relative z-10 -mr-3 flex w-[calc(100%+12px)] items-center justify-between rounded-l-full bg-[#f4f8ff] py-2.5 pl-3.5 pr-4 text-xs font-semibold text-slate-950 shadow-[0_6px_20px_rgba(56,189,248,0.22)] transition cursor-pointer'
-                      : 'flex w-full items-center justify-between rounded-full border border-blue-400/12 bg-white/[0.03] px-3.5 py-2.5 text-xs font-medium text-slate-300 transition hover:border-sky-400/30 hover:bg-blue-500/15 hover:text-white cursor-pointer'
+                      ? 'yastr-light-surface relative z-10 -mr-3 flex w-[calc(100%+12px)] items-center justify-between rounded-l-full bg-[#f5f6f9] py-2.5 pl-3.5 pr-4 text-xs font-semibold text-zinc-950 shadow-[0_6px_20px_rgba(0,0,0,0.35)] transition-all duration-150 cursor-pointer'
+                      : 'flex w-full items-center justify-between rounded-full border border-white/[0.06] bg-white/[0.025] px-3.5 py-2.5 text-xs font-medium text-zinc-400 transition-all duration-150 hover:border-white/14 hover:bg-white/[0.07] hover:text-white cursor-pointer'
                   }
                 >
                   <span className="flex items-center gap-2.5 truncate">
                     <Icon
-                      className={`h-4 w-4 shrink-0 ${
-                        isActive ? 'text-blue-600' : 'text-sky-300/75'
+                      className={`h-4 w-4 shrink-0 transition-colors ${
+                        isActive ? 'text-blue-600' : 'text-zinc-500'
                       }`}
                     />
                     <span className="truncate">{item.label}</span>
@@ -496,8 +480,8 @@ function MvpWorkspaceApp() {
                     <span
                       className={
                         isActive
-                          ? 'rounded-full bg-blue-600 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white'
-                          : 'rounded-full bg-amber-400/90 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-950'
+                          ? 'rounded-full bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white'
+                          : 'rounded-full bg-amber-400/90 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-zinc-950'
                       }
                     >
                       {item.badge}
@@ -510,18 +494,18 @@ function MvpWorkspaceApp() {
         </div>
 
         {/* Bottom Workspace Pill + User Profile */}
-        <div className="space-y-3 pt-4">
-          <div className="rounded-2xl border border-blue-400/18 bg-gradient-to-br from-blue-600/15 via-blue-950/40 to-slate-950/70 p-3">
+        <div className="space-y-2.5 pt-4">
+          <div className="rounded-2xl border border-white/[0.08] bg-white/[0.03] p-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
-                <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-sky-400/15 text-sky-300 border border-sky-400/30">
+                <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-white/12 bg-white/[0.06] text-zinc-300">
                   <Sparkles className="h-3.5 w-3.5" />
                 </div>
                 <div className="min-w-0">
                   <div className="truncate text-xs font-semibold text-white">
                     {navCounts.autopilotPaused ? 'Human Inbox' : `Auto-Pilot (${navCounts.tier2Playbooks})`}
                   </div>
-                  <div className="truncate text-[10px] text-sky-200/70 capitalize">
+                  <div className="truncate text-[10px] text-zinc-400 capitalize">
                     {me.principal.role.replace('_', ' ')}
                     {me.principal.rep_code ? ` · ${me.principal.rep_code}` : ''}
                   </div>
@@ -530,8 +514,8 @@ function MvpWorkspaceApp() {
               <span
                 className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
                   navCounts.pipelineStatus === 'healthy'
-                    ? 'bg-emerald-400/90 text-slate-950'
-                    : 'bg-rose-400/90 text-slate-950'
+                    ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-400/25'
+                    : 'bg-rose-500/15 text-rose-300 border border-rose-400/25'
                 }`}
               >
                 {navCounts.pipelineStatus === 'healthy' ? 'Live' : 'Frozen'}
@@ -539,22 +523,22 @@ function MvpWorkspaceApp() {
             </div>
           </div>
 
-          <div className="flex items-center justify-between gap-2 rounded-2xl border border-blue-400/14 bg-white/[0.03] px-2.5 py-2">
+          <div className="flex items-center justify-between gap-2 rounded-2xl border border-white/[0.07] bg-white/[0.025] px-2.5 py-2">
             <div className="flex items-center gap-2.5 min-w-0">
-              <div className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-sky-400 to-blue-600 text-xs font-semibold text-white">
+              <div className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-zinc-800 border border-white/15 text-xs font-semibold text-white">
                 {initials}
-                <span className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-[#071127] bg-emerald-400" />
+                <span className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-[#0a0c11] bg-emerald-400" />
               </div>
               <div className="min-w-0">
                 <div className="truncate text-xs font-semibold text-white">{me.principal.name}</div>
-                <div className="truncate text-[10px] text-slate-400">{me.principal.email}</div>
+                <div className="truncate text-[10px] text-zinc-500">{me.principal.email}</div>
               </div>
             </div>
             <button
               type="button"
               onClick={() => void handleLogout()}
               title="Sign out"
-              className="rounded-lg p-1.5 text-slate-400 transition hover:bg-rose-500/20 hover:text-rose-300 cursor-pointer"
+              className="rounded-lg p-1.5 text-zinc-500 transition hover:bg-rose-500/15 hover:text-rose-300 cursor-pointer"
             >
               <LogOut className="h-3.5 w-3.5" />
             </button>
@@ -562,14 +546,14 @@ function MvpWorkspaceApp() {
         </div>
       </div>
 
-      {/* Signature Luminous White-Ice Vertical Utility Rail (inspired by codexrui v40) */}
+      {/* Signature Alabaster Vertical Utility Rail */}
       <div className="yastr-light-surface yastr-rail-light flex w-11 shrink-0 flex-col items-center justify-between py-4">
         <div className="flex flex-col items-center gap-3">
           <button
             type="button"
             onClick={() => selectScreen(isAdmin ? 'inbox' : 'brain')}
             title="Company Brain Overview"
-            className="flex h-8 w-8 items-center justify-center rounded-full yastr-blue-glow text-white transition hover:scale-105 cursor-pointer"
+            className="flex h-8 w-8 items-center justify-center rounded-full bg-zinc-950 text-white shadow-sm transition hover:scale-105 cursor-pointer"
           >
             <Cpu className="h-4 w-4" />
           </button>
@@ -580,7 +564,7 @@ function MvpWorkspaceApp() {
                 type="button"
                 onClick={() => selectScreen('accounts')}
                 title="Add / inspect accounts"
-                className="flex h-7 w-7 items-center justify-center rounded-full text-slate-600 transition hover:bg-blue-100 hover:text-blue-700 cursor-pointer"
+                className="flex h-7 w-7 items-center justify-center rounded-full text-zinc-500 transition hover:bg-zinc-200/80 hover:text-zinc-950 cursor-pointer"
               >
                 <Plus className="h-4 w-4" />
               </button>
@@ -588,7 +572,7 @@ function MvpWorkspaceApp() {
                 type="button"
                 onClick={() => selectScreen('rules')}
                 title="Compiled Rules & Auto-Pilot"
-                className="flex h-7 w-7 items-center justify-center rounded-full text-slate-600 transition hover:bg-blue-100 hover:text-blue-700 cursor-pointer"
+                className="flex h-7 w-7 items-center justify-center rounded-full text-zinc-500 transition hover:bg-zinc-200/80 hover:text-zinc-950 cursor-pointer"
               >
                 <Zap className="h-3.5 w-3.5" />
               </button>
@@ -596,7 +580,7 @@ function MvpWorkspaceApp() {
                 type="button"
                 onClick={() => selectScreen('analytics')}
                 title="Verified £ Recovery Analytics"
-                className="flex h-7 w-7 items-center justify-center rounded-full text-slate-600 transition hover:bg-blue-100 hover:text-blue-700 cursor-pointer"
+                className="flex h-7 w-7 items-center justify-center rounded-full text-zinc-500 transition hover:bg-zinc-200/80 hover:text-zinc-950 cursor-pointer"
               >
                 <Download className="h-3.5 w-3.5" />
               </button>
@@ -605,7 +589,7 @@ function MvpWorkspaceApp() {
         </div>
 
         <div
-          className="select-none font-mono text-[10px] font-semibold tracking-[0.22em] text-blue-900/50"
+          className="select-none font-mono text-[10px] font-semibold tracking-[0.22em] text-zinc-400"
           style={{ writingMode: 'vertical-rl', transform: 'rotate(180deg)' }}
         >
           {activeScreenMeta.railLabel}
@@ -615,174 +599,178 @@ function MvpWorkspaceApp() {
   );
 
   return (
-    <div className="yastr-workspace min-h-screen w-full">
-      <div className="mx-auto flex min-h-screen max-w-[1600px] gap-4 p-3 sm:p-4 lg:gap-6 lg:p-5">
-        {/* Desktop Floating Glass Sidebar */}
-        <aside className="hidden lg:block lg:sticky lg:top-5 lg:h-[calc(100vh-2.5rem)] lg:shrink-0">
-          {sidebarContent}
-        </aside>
+    <ToastProvider>
+      <div className="yastr-workspace min-h-screen w-full">
+        <div className="mx-auto flex min-h-screen max-w-[1580px] gap-4 p-3 sm:p-4 lg:gap-6 lg:p-5">
+          {/* Desktop Floating Glass Sidebar */}
+          <aside className="hidden lg:block lg:sticky lg:top-5 lg:h-[calc(100vh-2.5rem)] lg:shrink-0">
+            {sidebarContent}
+          </aside>
 
-        {/* Mobile / Tablet Slide-Over Drawer */}
-        {mobileNavOpen && (
-          <div
-            className="fixed inset-0 z-40 flex bg-black/70 p-3 backdrop-blur-sm lg:hidden"
-            onClick={() => setMobileNavOpen(false)}
-          >
-            <div className="h-full" onClick={(e) => e.stopPropagation()}>
-              {sidebarContent}
-            </div>
-          </div>
-        )}
-
-        {/* Right Main Content Column */}
-        <div className="flex min-w-0 flex-1 flex-col">
-          {/* Top Glass Command Bar */}
-          <header className="mb-5 flex flex-wrap items-center justify-between gap-3">
-            {/* Left Breadcrumb + Mobile Toggle */}
-            <div className="flex items-center gap-2.5 text-xs">
-              <button
-                type="button"
-                onClick={() => setMobileNavOpen(true)}
-                className="flex h-9 w-9 items-center justify-center rounded-full border border-blue-400/20 bg-blue-950/45 text-sky-200 hover:bg-blue-900/50 lg:hidden cursor-pointer"
-                aria-label="Open navigation"
-              >
-                <Menu className="h-4 w-4" />
-              </button>
-              <span className="font-medium text-sky-300/75">yastr</span>
-              <ChevronRight className="h-3.5 w-3.5 text-slate-500" />
-              <span className="font-semibold text-white">{activeScreenMeta.label}</span>
-            </div>
-
-            {/* Center Global Search Pill */}
-            <button
-              type="button"
-              onClick={() => setCmdOpen(true)}
-              className="hidden md:flex w-full max-w-md items-center justify-between gap-3 rounded-full border border-blue-400/18 bg-[#07122a]/70 px-4 py-2 text-xs text-slate-400 backdrop-blur-md transition hover:border-sky-400/40 hover:text-slate-200 cursor-pointer"
+          {/* Mobile / Tablet Slide-Over Drawer */}
+          {mobileNavOpen && (
+            <div
+              className="yastr-modal-backdrop fixed inset-0 z-40 flex bg-black/70 p-3 backdrop-blur-sm lg:hidden"
+              onClick={() => setMobileNavOpen(false)}
             >
-              <span className="flex items-center gap-2 truncate">
-                <Search className="h-3.5 w-3.5 text-sky-400" />
-                <span>Search accounts, playbooks, actions...</span>
-              </span>
-              <kbd className="rounded-md border border-blue-400/20 bg-blue-950/70 px-1.5 py-0.5 font-mono text-[10px] text-sky-200">
-                Ctrl K
-              </kbd>
-            </button>
-
-            {/* Right Status Pill + Alerts + Avatar */}
-            <div className="flex items-center gap-2">
-              <div className="hidden xl:flex items-center gap-2 rounded-full border border-blue-400/18 bg-[#07122a]/70 px-3.5 py-1.5 text-[11px] text-slate-300 backdrop-blur-md">
-                <span className="h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]" />
-                <span className="font-medium text-slate-200">{clockLabel}</span>
+              <div className="yastr-drawer-enter h-full" onClick={(e) => e.stopPropagation()}>
+                {sidebarContent}
               </div>
+            </div>
+          )}
 
-              {!isAdmin && (
+          {/* Right Main Content Column */}
+          <div className="flex min-w-0 flex-1 flex-col">
+            {/* Top Glass Command Bar */}
+            <header className="mb-6 flex flex-wrap items-center justify-between gap-3">
+              {/* Left Breadcrumb + Mobile Toggle */}
+              <div className="flex items-center gap-2 text-xs">
                 <button
                   type="button"
-                  onClick={() => selectScreen('brain')}
-                  title="Alerts & Pulse"
-                  className="relative flex h-9 w-9 items-center justify-center rounded-full border border-blue-400/20 bg-[#07122a]/75 text-sky-200 transition hover:border-sky-400/45 hover:text-white cursor-pointer"
+                  onClick={() => setMobileNavOpen(true)}
+                  className="flex h-9 w-9 items-center justify-center rounded-full border border-white/12 bg-white/[0.04] text-zinc-300 hover:bg-white/[0.08] hover:text-white lg:hidden cursor-pointer"
+                  aria-label="Open navigation"
                 >
-                  <Bell className="h-4 w-4" />
-                  {navCounts.openAlerts > 0 && (
-                    <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-500 px-1 font-mono text-[9px] font-bold text-white">
-                      {navCounts.openAlerts}
-                    </span>
-                  )}
+                  <Menu className="h-4 w-4" />
                 </button>
-              )}
+                <span className="font-medium text-zinc-400">yastr</span>
+                <ChevronRight className="h-3.5 w-3.5 text-zinc-600" />
+                <span className="font-semibold text-white">{activeScreenMeta.label}</span>
+              </div>
 
+              {/* Single Prominent Global Search Pill */}
               <button
                 type="button"
-                onClick={() => selectScreen(canManageSettings ? 'settings' : 'brain')}
-                title={`${me.principal.name} (${me.principal.role})`}
-                className="flex h-9 w-9 items-center justify-center rounded-full yastr-blue-glow text-xs font-semibold text-white transition hover:brightness-110 cursor-pointer"
+                onClick={() => setCmdOpen(true)}
+                className="flex flex-1 sm:flex-none sm:w-full max-w-md items-center justify-between gap-3 rounded-full border border-white/10 bg-white/[0.04] px-4 py-2 text-xs text-zinc-400 backdrop-blur-md transition-all duration-150 hover:border-white/20 hover:bg-white/[0.06] hover:text-zinc-200 cursor-pointer"
               >
-                {initials}
+                <span className="flex items-center gap-2 truncate">
+                  <Search className="h-3.5 w-3.5 text-zinc-500 shrink-0" />
+                  <span className="truncate">Search accounts, playbooks, actions...</span>
+                </span>
+                <kbd className="hidden sm:inline rounded-md border border-white/12 bg-white/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
+                  Ctrl K
+                </kbd>
               </button>
-            </div>
-          </header>
 
-          {/* Active Workspace Screen */}
-          <main className="flex-1 pb-8">
-            {isAdmin ? (
-              screen === 'settings' ? (
-                <SettingsPage
-                  currentUserId={me.principal.user_id}
-                  onCompanyNameChanged={(name) =>
-                    setMe((prev) => (prev ? { ...prev, company: { ...prev.company, name } } : prev))
-                  }
-                />
-              ) : (
-                <AdminOpsReadOnly />
-              )
-            ) : screen === 'brain' ? (
-              <BrainDashboardPage
-                role={me.principal.role}
-                userName={me.principal.name}
-                onDataChanged={() => void refreshNavCounts(me.principal.role)}
-                onOpenInbox={() => selectScreen('inbox')}
-                onOpenCustomer={(customerId) => {
-                  setSelectedCustomerId(customerId);
-                  selectScreen('accounts');
-                }}
-                onOpenRules={() => selectScreen('rules')}
-                onOpenTasks={() => selectScreen('tasks')}
-              />
-            ) : screen === 'inbox' ? (
-              <InboxPage
-                role={me.principal.role}
-                onOpenCustomer={(customerId) => {
-                  setSelectedCustomerId(customerId);
-                  selectScreen('accounts');
-                }}
-              />
-            ) : screen === 'accounts' ? (
-              <AccountsPage
-                initialAccountId={selectedCustomerId}
-                onSelectAccountId={(id) => setSelectedCustomerId(id)}
-              />
-            ) : screen === 'tasks' ? (
-              <TasksPage
-                onOpenAccount={(accountId) => {
-                  setSelectedCustomerId(accountId);
-                  selectScreen('accounts');
-                }}
-              />
-            ) : screen === 'rules' ? (
-              <RulesPage role={me.principal.role} />
-            ) : screen === 'analytics' ? (
-              <AnalyticsPage />
-            ) : canManageSettings ? (
-              <SettingsPage
-                currentUserId={me.principal.user_id}
-                onCompanyNameChanged={(name) =>
-                  setMe((prev) => (prev ? { ...prev, company: { ...prev.company, name } } : prev))
-                }
-              />
-            ) : (
-              <InboxPage
-                role={me.principal.role}
-                onOpenCustomer={(customerId) => {
-                  setSelectedCustomerId(customerId);
-                  selectScreen('accounts');
-                }}
-              />
-            )}
-          </main>
+              {/* Right Status Pill + Alerts + Avatar */}
+              <div className="flex items-center gap-2">
+                <div className="hidden xl:flex items-center gap-2 rounded-full border border-white/10 bg-white/[0.04] px-3.5 py-1.5 text-[11px] text-zinc-300 backdrop-blur-md">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                  <span className="font-medium text-zinc-300">{clockLabel}</span>
+                </div>
+
+                {!isAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => selectScreen('brain')}
+                    title="Alerts & Pulse"
+                    className="relative flex h-9 w-9 items-center justify-center rounded-full border border-white/10 bg-white/[0.04] text-zinc-300 transition hover:border-white/20 hover:text-white cursor-pointer"
+                  >
+                    <Bell className="h-4 w-4" />
+                    {navCounts.openAlerts > 0 && (
+                      <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-500 px-1 font-mono text-[9px] font-bold text-white">
+                        {navCounts.openAlerts}
+                      </span>
+                    )}
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => selectScreen(canManageSettings ? 'settings' : 'brain')}
+                  title={`${me.principal.name} (${me.principal.role})`}
+                  className="flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-white/[0.08] text-xs font-semibold text-white transition hover:bg-white/[0.14] cursor-pointer"
+                >
+                  {initials}
+                </button>
+              </div>
+            </header>
+
+            {/* Active Workspace Screen with smooth GPU entrance transition */}
+            <main className="flex-1 pb-8">
+              <div key={screen} className="yastr-screen-enter">
+                {isAdmin ? (
+                  screen === 'settings' ? (
+                    <SettingsPage
+                      currentUserId={me.principal.user_id}
+                      onCompanyNameChanged={(name) =>
+                        setMe((prev) => (prev ? { ...prev, company: { ...prev.company, name } } : prev))
+                      }
+                    />
+                  ) : (
+                    <AdminOpsReadOnly />
+                  )
+                ) : screen === 'brain' ? (
+                  <BrainDashboardPage
+                    role={me.principal.role}
+                    userName={me.principal.name}
+                    onDataChanged={() => void refreshNavCounts(me.principal.role)}
+                    onOpenInbox={() => selectScreen('inbox')}
+                    onOpenCustomer={(customerId) => {
+                      setSelectedCustomerId(customerId);
+                      selectScreen('accounts');
+                    }}
+                    onOpenRules={() => selectScreen('rules')}
+                    onOpenTasks={() => selectScreen('tasks')}
+                  />
+                ) : screen === 'inbox' ? (
+                  <InboxPage
+                    role={me.principal.role}
+                    onOpenCustomer={(customerId) => {
+                      setSelectedCustomerId(customerId);
+                      selectScreen('accounts');
+                    }}
+                  />
+                ) : screen === 'accounts' ? (
+                  <AccountsPage
+                    initialAccountId={selectedCustomerId}
+                    onSelectAccountId={(id) => setSelectedCustomerId(id)}
+                  />
+                ) : screen === 'tasks' ? (
+                  <TasksPage
+                    onOpenAccount={(accountId) => {
+                      setSelectedCustomerId(accountId);
+                      selectScreen('accounts');
+                    }}
+                  />
+                ) : screen === 'rules' ? (
+                  <RulesPage role={me.principal.role} />
+                ) : screen === 'analytics' ? (
+                  <AnalyticsPage />
+                ) : canManageSettings ? (
+                  <SettingsPage
+                    currentUserId={me.principal.user_id}
+                    onCompanyNameChanged={(name) =>
+                      setMe((prev) => (prev ? { ...prev, company: { ...prev.company, name } } : prev))
+                    }
+                  />
+                ) : (
+                  <InboxPage
+                    role={me.principal.role}
+                    onOpenCustomer={(customerId) => {
+                      setSelectedCustomerId(customerId);
+                      selectScreen('accounts');
+                    }}
+                  />
+                )}
+              </div>
+            </main>
+          </div>
         </div>
-      </div>
 
-      <CommandPaletteModal
-        open={cmdOpen}
-        onClose={() => setCmdOpen(false)}
-        screens={navItems.map(({ id, label, hint }) => ({ id, label, hint }))}
-        onNavigate={selectScreen}
-        onOpenAccount={(id) => {
-          setSelectedCustomerId(id);
-          selectScreen('accounts');
-        }}
-      />
-    </div>
+        <CommandPaletteModal
+          open={cmdOpen}
+          onClose={() => setCmdOpen(false)}
+          screens={navItems.map(({ id, label, hint }) => ({ id, label, hint }))}
+          onNavigate={selectScreen}
+          onOpenAccount={(id) => {
+            setSelectedCustomerId(id);
+            selectScreen('accounts');
+          }}
+        />
+      </div>
+    </ToastProvider>
   );
 }
 

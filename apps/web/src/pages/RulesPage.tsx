@@ -13,7 +13,9 @@ import { CatalogPanel } from '../components/CatalogPanel';
 import { CrosswalkPanel } from '../components/CrosswalkPanel';
 import { CsvImporter } from '../components/CsvImporter';
 import { RulePrPanel } from '../components/RulePrPanel';
-import { Badge, Button, Card, Input, Textarea } from '../components/ui';
+import { Badge, Button, Card, Input, PageHeader, Skeleton, Textarea } from '../components/ui';
+
+type RulesTab = 'playbooks' | 'prs' | 'catalog' | 'ingest';
 
 type RuleItem = CrmRulesPayload['rules'][number];
 
@@ -51,6 +53,8 @@ function templateVariablesHint(playbook: PlaybookName): string {
 export function RulesPage({ role }: { role: Role }) {
   const canEdit = role === 'owner' || role === 'admin';
   const isOwner = role === 'owner';
+  const canSeeCatalog = role === 'owner' || role === 'sales_rep';
+  const [activeTab, setActiveTab] = useState<RulesTab>('playbooks');
   const [data, setData] = useState<CrmRulesPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [compiling, setCompiling] = useState(false);
@@ -203,29 +207,67 @@ export function RulesPage({ role }: { role: Role }) {
     }
   }
 
+  const tabs: Array<{ id: RulesTab; label: string }> = [
+    { id: 'playbooks', label: 'Playbooks & Auto-Pilot' },
+    { id: 'prs', label: 'Rule PRs & History' },
+    ...(canSeeCatalog ? [{ id: 'catalog' as const, label: 'Catalog & Inventory' }] : []),
+    { id: 'ingest', label: 'CSV & Crosswalk' },
+  ];
+
   return (
     <div className="space-y-6">
-      {/* CSV Importer */}
-      <CsvImporter onImported={() => void loadRules()} />
+      <PageHeader
+        eyebrow="SPEC 01–04 // OPERATIONS COMPILER"
+        title="Rules & Data Governance"
+        subtitle="Configure compiled playbooks, review governed Rule PRs, manage inventory catalog, and run CSV/Crosswalk DQ gates."
+        actions={
+          <div className="inline-flex flex-wrap items-center gap-1 rounded-full border border-white/10 bg-white/[0.03] p-1 text-xs">
+            {tabs.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setActiveTab(t.id)}
+                className={`rounded-full px-3.5 py-1.5 font-medium transition-all duration-150 cursor-pointer ${
+                  activeTab === t.id
+                    ? 'yastr-light-surface bg-white text-zinc-950 font-semibold'
+                    : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+        }
+      />
 
-      {/* Identity Crosswalk & DQ Circuit Breakers (SPEC 03) */}
-      <CrosswalkPanel canManage={canEdit} canOverride={role === 'owner'} />
-
-      {/* Governed Rule Pull Requests & Release History (SPEC 02) */}
-      <RulePrPanel canManage={canEdit} onRuleChanged={() => void loadRules()} />
-
-      {/* Native Catalog & Inventory (Stockout + Margin Feed) */}
-      {(role === 'owner' || role === 'sales_rep') && (
-        <CatalogPanel role={role} onChanged={() => void loadRules()} />
+      {activeTab === 'ingest' && (
+        <div key="tab-ingest" className="yastr-screen-enter space-y-6">
+          <CsvImporter onImported={() => void loadRules()} />
+          <CrosswalkPanel canManage={canEdit} canOverride={role === 'owner'} />
+        </div>
       )}
 
+      {activeTab === 'prs' && (
+        <div key="tab-prs" className="yastr-screen-enter">
+          <RulePrPanel canManage={canEdit} onRuleChanged={() => void loadRules()} />
+        </div>
+      )}
+
+      {activeTab === 'catalog' && canSeeCatalog && (
+        <div key="tab-catalog" className="yastr-screen-enter">
+          <CatalogPanel role={role} onChanged={() => void loadRules()} />
+        </div>
+      )}
+
+      {activeTab === 'playbooks' && (
+        <div key="tab-playbooks" className="yastr-screen-enter space-y-5">
       {/* Global Bounded Auto-Pilot Kill-Switch (SPEC 04) */}
       {data && (
         <Card
           className={`p-4 flex flex-wrap items-center justify-between gap-3 ${
             data.autopilot_paused
-              ? 'border-slate-200 bg-slate-50/70'
-              : 'border-amber-300 bg-amber-50/60'
+              ? 'border-white/10'
+              : 'border-amber-400/30 bg-amber-500/[0.06]'
           }`}
         >
           <div className="flex items-start gap-2.5">
@@ -365,7 +407,18 @@ export function RulesPage({ role }: { role: Role }) {
         )}
 
         {loading || !data ? (
-          <Card className="p-8 text-center text-xs text-slate-500">Loading compiled rules...</Card>
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <Card className="p-5 space-y-3">
+              <Skeleton className="h-4 w-40" />
+              <Skeleton className="h-10 w-full" />
+              <Skeleton className="h-12 w-full" />
+            </Card>
+            <Card className="p-5 space-y-3">
+              <Skeleton className="h-4 w-40" />
+              <Skeleton className="h-10 w-full" />
+              <Skeleton className="h-12 w-full" />
+            </Card>
+          </div>
         ) : (
           <>
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -826,6 +879,8 @@ export function RulesPage({ role }: { role: Role }) {
           </>
         )}
       </div>
+        </div>
+      )}
     </div>
   );
 }

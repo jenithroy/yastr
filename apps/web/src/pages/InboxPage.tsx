@@ -13,6 +13,7 @@ import type { EmailDraft, Money, Role } from '@yastr/ontology';
 import { api, ApiError, type ActionItem, type ActionsListPayload } from '../lib/api';
 import { formatDateTime, formatMoney } from '../lib/utils';
 import { Badge, Button, Card, Input, Textarea } from '../components/ui';
+import { useToast } from '../components/Toast';
 
 const STATUS_TABS = ['all', 'open', 'scheduled', 'done', 'resolved', 'dismissed'] as const;
 
@@ -45,6 +46,7 @@ export function InboxPage({
   role: Role;
   onOpenCustomer: (customerId: string) => void;
 }) {
+  const { pushToast } = useToast();
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [playbookFilter, setPlaybookFilter] = useState<string>('all');
   const [data, setData] = useState<ActionsListPayload | null>(null);
@@ -93,6 +95,29 @@ export function InboxPage({
 
   const selected = data?.items.find((i) => i.id === selectedId) ?? null;
 
+  // Keyboard ergonomics: J/K to step through actions (when not typing in a field)
+  useEffect(() => {
+    const items = data?.items ?? [];
+    if (items.length === 0) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const idx = items.findIndex((i) => i.id === selectedId);
+      if (e.key === 'j' || e.key === 'ArrowDown') {
+        e.preventDefault();
+        const next = items[Math.min(items.length - 1, Math.max(0, idx + 1))];
+        if (next) setSelectedId(next.id);
+      } else if (e.key === 'k' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        const prev = items[Math.max(0, idx - 1)];
+        if (prev) setSelectedId(prev.id);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [data?.items, selectedId]);
+
   useEffect(() => {
     if (selected) {
       setDraft({ ...selected.draft });
@@ -115,9 +140,9 @@ export function InboxPage({
         draft,
         note: note.trim() || undefined,
       });
-      setBanner(
-        `Approved & sent via ${res.data.delivery.delivery_mode} to ${res.data.delivery.to} (ref: ${res.data.delivery.message_id})`,
-      );
+      const msg = `Approved & sent via ${res.data.delivery.delivery_mode} to ${res.data.delivery.to} (ref: ${res.data.delivery.message_id})`;
+      setBanner(msg);
+      pushToast('success', msg);
       await loadInbox();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to approve action');
@@ -133,7 +158,9 @@ export function InboxPage({
     setBanner(null);
     try {
       await api.dismissAction(selected.id, dismissReason.trim());
-      setBanner(`Dismissed action for ${selected.subject_name}`);
+      const msg = `Dismissed action for ${selected.subject_name}`;
+      setBanner(msg);
+      pushToast('info', msg);
       setDismissMode(false);
       await loadInbox();
     } catch (err) {
@@ -155,7 +182,9 @@ export function InboxPage({
         draft,
         note: note.trim() || undefined,
       });
-      setBanner(`Scheduled action for ${formatDateTime(iso)}`);
+      const msg = `Scheduled action for ${formatDateTime(iso)}`;
+      setBanner(msg);
+      pushToast('success', msg);
       setScheduleMode(false);
       await loadInbox();
     } catch (err) {

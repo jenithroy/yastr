@@ -14,8 +14,10 @@ import {
 } from 'lucide-react';
 import type { Role } from '@yastr/ontology';
 import { api, ApiError, describeFrozenCompile, type AlertItem, type BrainPulsePayload } from '../lib/api';
+import { useAnimatedNumber } from '../hooks/useAnimatedNumber';
 import { formatDateTime, formatMoney } from '../lib/utils';
-import { Badge, Button, Card } from '../components/ui';
+import { useToast } from '../components/Toast';
+import { Badge, Button, Card, Skeleton } from '../components/ui';
 import { PaymentDriftCard } from '../components/BrainHistory';
 
 function getGreetingPrefix(): string {
@@ -54,7 +56,8 @@ function buildSmoothSplinePath(pts: Array<{ x: number; y: number }>): string {
 }
 
 /**
- * Real dated time-series spline chart — ONLY renders when >= 2 real DB data points exist.
+ * Real dated time-series spline chart with 60fps SVG path draw-on.
+ * ONLY renders when >= 2 real DB data points exist.
  */
 function RealTimeSeriesSpline({
   series,
@@ -67,7 +70,7 @@ function RealTimeSeriesSpline({
 }) {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const width = 680;
-  const height = 210;
+  const height = 204;
   const padLeft = 52;
   const padRight = 18;
   const padTop = 22;
@@ -117,28 +120,15 @@ function RealTimeSeriesSpline({
     <div className="relative w-full">
       <svg
         viewBox={`0 0 ${width} ${height}`}
-        className="h-[210px] w-full overflow-visible"
+        className="h-[204px] w-full overflow-visible"
         role="img"
         aria-label="Live operational time series"
       >
         <defs>
-          <linearGradient id="yastrBlueArea" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#38bdf8" stopOpacity="0.34" />
-            <stop offset="55%" stopColor="#2563eb" stopOpacity="0.12" />
-            <stop offset="100%" stopColor="#020617" stopOpacity="0" />
+          <linearGradient id="yastrCalmArea" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#3b82f6" stopOpacity="0.22" />
+            <stop offset="100%" stopColor="#09090b" stopOpacity="0" />
           </linearGradient>
-          <linearGradient id="yastrBlueStroke" x1="0" y1="0" x2="1" y2="0">
-            <stop offset="0%" stopColor="#3b82f6" />
-            <stop offset="55%" stopColor="#38bdf8" />
-            <stop offset="100%" stopColor="#7dd3fc" />
-          </linearGradient>
-          <filter id="yastrBlueGlow" x="-20%" y="-20%" width="140%" height="140%">
-            <feGaussianBlur stdDeviation="3.5" result="blur" />
-            <feMerge>
-              <feMergeNode in="blur" />
-              <feMergeNode in="SourceGraphic" />
-            </feMerge>
-          </filter>
         </defs>
 
         {yTicks.map((t, i) => (
@@ -148,14 +138,14 @@ function RealTimeSeriesSpline({
               x2={width - padRight}
               y1={t.y}
               y2={t.y}
-              stroke="rgba(148, 163, 184, 0.12)"
+              stroke="rgba(255, 255, 255, 0.06)"
               strokeWidth="1"
             />
             <text
               x={padLeft - 8}
               y={t.y + 3.5}
               textAnchor="end"
-              fill="#64748b"
+              fill="#71717a"
               fontSize="10"
               fontFamily="ui-monospace, SFMono-Regular, monospace"
             >
@@ -171,33 +161,33 @@ function RealTimeSeriesSpline({
               x2={width - padRight}
               y1={refY}
               y2={refY}
-              stroke="#38bdf8"
-              strokeOpacity="0.5"
-              strokeWidth="1.2"
+              stroke="rgba(255, 255, 255, 0.22)"
+              strokeWidth="1"
               strokeDasharray="4 4"
             />
             <text
               x={width - padRight}
               y={refY - 6}
               textAnchor="end"
-              fill="#7dd3fc"
+              fill="#a1a1aa"
               fontSize="10"
-              fontWeight="600"
+              fontWeight="500"
             >
               {referenceLabel}
             </text>
           </g>
         )}
 
-        {areaPath && <path d={areaPath} fill="url(#yastrBlueArea)" />}
+        {areaPath && <path d={areaPath} fill="url(#yastrCalmArea)" className="yastr-chart-area" />}
         {linePath && (
           <path
             d={linePath}
+            pathLength={1}
             fill="none"
-            stroke="url(#yastrBlueStroke)"
-            strokeWidth="2.6"
+            stroke="#60a5fa"
+            strokeWidth="2.2"
             strokeLinecap="round"
-            filter="url(#yastrBlueGlow)"
+            className="yastr-chart-line"
           />
         )}
 
@@ -215,7 +205,7 @@ function RealTimeSeriesSpline({
                   x={pt.x}
                   y={height - 6}
                   textAnchor="middle"
-                  fill="#64748b"
+                  fill="#71717a"
                   fontSize="10"
                   fontFamily="ui-monospace, SFMono-Regular, monospace"
                 >
@@ -224,13 +214,13 @@ function RealTimeSeriesSpline({
               )}
               {isActive && (
                 <>
-                  <circle cx={pt.x} cy={pt.y} r="9" fill="#38bdf8" fillOpacity="0.22" />
+                  <circle cx={pt.x} cy={pt.y} r="7" fill="#3b82f6" fillOpacity="0.20" />
                   <circle
                     cx={pt.x}
                     cy={pt.y}
-                    r="4.2"
-                    fill="#e0f2fe"
-                    stroke="#0284c7"
+                    r="3.8"
+                    fill="#ffffff"
+                    stroke="#2563eb"
                     strokeWidth="2"
                   />
                 </>
@@ -251,7 +241,7 @@ function RealTimeSeriesSpline({
       </svg>
 
       {active && (
-        <div className="pointer-events-none absolute right-2 top-0 rounded-full border border-sky-400/25 bg-[#061028]/90 px-2.5 py-1 font-mono text-[10px] text-sky-200 backdrop-blur">
+        <div className="pointer-events-none absolute right-2 top-0 rounded-full border border-white/12 bg-[#0b0d12]/90 px-2.5 py-1 font-mono text-[10px] text-zinc-200 backdrop-blur">
           {active.label}: {formatMoney({ amount: active.value, currency: 'GBP' })}
           {active.detail ? ` · ${active.detail}` : ''}
         </div>
@@ -262,7 +252,6 @@ function RealTimeSeriesSpline({
 
 /**
  * Real data-backed interactive exposure breakdown by live open actions/subjects.
- * Used when viewing live open queue by account or before multi-day snapshots exist.
  */
 function LiveExposureBreakdown({
   decisions,
@@ -273,10 +262,10 @@ function LiveExposureBreakdown({
 }) {
   if (decisions.length === 0) {
     return (
-      <div className="flex h-[210px] flex-col items-center justify-center rounded-xl border border-dashed border-blue-400/20 bg-blue-950/20 px-6 text-center">
-        <Database className="h-5 w-5 text-sky-400/60" />
-        <p className="mt-2 text-xs font-medium text-slate-200">No open £ exposure in this view</p>
-        <p className="mt-0.5 text-[11px] text-slate-400">
+      <div className="flex h-[204px] flex-col items-center justify-center rounded-xl border border-dashed border-white/10 bg-white/[0.02] px-6 text-center">
+        <Database className="h-5 w-5 text-zinc-500" />
+        <p className="mt-2 text-xs font-medium text-zinc-200">No open £ exposure in this view</p>
+        <p className="mt-0.5 text-[11px] text-zinc-500">
           Import invoices, connect Xero/QuickBooks/Sage, or add SKUs in Rules &amp; Code to populate live decisions.
         </p>
       </div>
@@ -287,26 +276,26 @@ function LiveExposureBreakdown({
 
   return (
     <div className="space-y-2.5 pt-1">
-      <div className="flex items-center justify-between text-[10px] font-mono uppercase tracking-wider text-sky-300/70">
+      <div className="flex items-center justify-between text-[10px] font-mono uppercase tracking-wider text-zinc-500">
         <span>Live Open £ at Stake by Account (Top {decisions.length})</span>
-        <span>Click any bar to inspect</span>
+        <span>Click any row to inspect</span>
       </div>
       <div className="space-y-2">
-        {decisions.slice(0, 6).map((item) => {
+        {decisions.slice(0, 6).map((item, idx) => {
           const pct = Math.max(4, Math.round((item.impact.amount / maxImpact) * 100));
           return (
             <button
               key={item.id}
               type="button"
               onClick={() => onSelectSubject(item.subject_id)}
-              className="group block w-full rounded-xl border border-blue-400/10 bg-[#050d21]/65 px-3 py-2 text-left transition hover:border-sky-400/35 hover:bg-blue-950/55 cursor-pointer"
+              className="group block w-full rounded-xl border border-white/[0.06] bg-white/[0.025] px-3 py-2 text-left transition-all duration-150 hover:border-white/16 hover:bg-white/[0.05] cursor-pointer"
             >
               <div className="flex items-center justify-between gap-2 text-xs">
                 <div className="flex min-w-0 items-center gap-2">
-                  <span className="truncate font-medium text-slate-100 group-hover:text-white">
+                  <span className="truncate font-medium text-zinc-200 group-hover:text-white">
                     {item.subject_name}
                   </span>
-                  <span className="hidden rounded-full border border-blue-400/20 bg-blue-500/10 px-2 py-0.5 font-mono text-[10px] text-sky-300 sm:inline">
+                  <span className="hidden rounded-full border border-white/10 bg-white/[0.04] px-2 py-0.5 font-mono text-[10px] text-zinc-400 sm:inline">
                     {item.playbook}
                   </span>
                 </div>
@@ -314,14 +303,13 @@ function LiveExposureBreakdown({
                   {formatMoney(item.impact)}
                 </span>
               </div>
-              <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-blue-950/80">
+              <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-white/[0.06]">
                 <div
-                  className={`h-full rounded-full transition-all duration-300 ${
-                    item.urgency === 'high'
-                      ? 'bg-gradient-to-r from-blue-600 via-sky-400 to-cyan-300 shadow-[0_0_12px_rgba(56,189,248,0.45)]'
-                      : 'bg-gradient-to-r from-blue-700 to-sky-500'
-                  }`}
-                  style={{ width: `${pct}%` }}
+                  className="yastr-bar-grow h-full rounded-full bg-gradient-to-r from-blue-600 to-blue-400"
+                  style={{
+                    width: `${pct}%`,
+                    animationDelay: `${idx * 40}ms`,
+                  }}
                 />
               </div>
             </button>
@@ -333,7 +321,8 @@ function LiveExposureBreakdown({
 }
 
 function RecoveryArcGauge({ percent }: { percent: number }) {
-  const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+  const animatedPct = useAnimatedNumber(percent, 620);
+  const clamped = Math.max(0, Math.min(100, animatedPct));
   const cx = 130;
   const cy = 116;
   const r = 82;
@@ -359,12 +348,11 @@ function RecoveryArcGauge({ percent }: { percent: number }) {
   });
 
   return (
-    <svg viewBox="0 0 260 142" className="mx-auto w-full max-w-[260px]" aria-label={`Recovery rate ${clamped}%`}>
+    <svg viewBox="0 0 260 142" className="mx-auto w-full max-w-[260px]" aria-label={`Recovery rate ${Math.round(clamped)}%`}>
       <defs>
-        <linearGradient id="yastrGaugeGrad" x1="0" y1="0" x2="1" y2="0">
+        <linearGradient id="yastrNeutralGaugeGrad" x1="0" y1="0" x2="1" y2="0">
           <stop offset="0%" stopColor="#1d4ed8" />
-          <stop offset="55%" stopColor="#0ea5e9" />
-          <stop offset="100%" stopColor="#7dd3fc" />
+          <stop offset="100%" stopColor="#60a5fa" />
         </linearGradient>
       </defs>
 
@@ -375,8 +363,8 @@ function RecoveryArcGauge({ percent }: { percent: number }) {
           y1={t.p1.y}
           x2={t.p2.x}
           y2={t.p2.y}
-          stroke={t.major ? 'rgba(125, 211, 252, 0.45)' : 'rgba(148, 163, 184, 0.2)'}
-          strokeWidth={t.major ? '1.6' : '1'}
+          stroke={t.major ? 'rgba(255, 255, 255, 0.25)' : 'rgba(255, 255, 255, 0.09)'}
+          strokeWidth={t.major ? '1.4' : '1'}
           strokeLinecap="round"
         />
       ))}
@@ -384,17 +372,17 @@ function RecoveryArcGauge({ percent }: { percent: number }) {
       <path
         d={`M ${trackStart.x} ${trackStart.y} A ${r} ${r} 0 0 1 ${trackEnd.x} ${trackEnd.y}`}
         fill="none"
-        stroke="rgba(30, 58, 138, 0.35)"
-        strokeWidth="12"
+        stroke="rgba(255, 255, 255, 0.08)"
+        strokeWidth="11"
         strokeLinecap="round"
       />
 
-      {clamped > 0 && (
+      {clamped > 0.5 && (
         <path
           d={`M ${trackStart.x} ${trackStart.y} A ${r} ${r} 0 0 1 ${valEnd.x.toFixed(1)} ${valEnd.y.toFixed(1)}`}
           fill="none"
-          stroke="url(#yastrGaugeGrad)"
-          strokeWidth="12"
+          stroke="url(#yastrNeutralGaugeGrad)"
+          strokeWidth="11"
           strokeLinecap="round"
         />
       )}
@@ -404,11 +392,11 @@ function RecoveryArcGauge({ percent }: { percent: number }) {
         y1={cy}
         x2={needleTip.x}
         y2={needleTip.y}
-        stroke="#bae6fd"
-        strokeWidth="2.2"
+        stroke="#e4e4e7"
+        strokeWidth="2"
         strokeLinecap="round"
       />
-      <circle cx={cx} cy={cy} r="5.5" fill="#e0f2fe" stroke="#0284c7" strokeWidth="2.5" />
+      <circle cx={cx} cy={cy} r="5" fill="#ffffff" stroke="#2563eb" strokeWidth="2.5" />
 
       <text
         x={cx}
@@ -419,9 +407,54 @@ function RecoveryArcGauge({ percent }: { percent: number }) {
         fontWeight="600"
         fontFamily="Inter, sans-serif"
       >
-        {clamped}%
+        {Math.round(clamped)}%
       </text>
     </svg>
+  );
+}
+
+function BrainSkeleton() {
+  return (
+    <div className="space-y-5">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+        <Card className="lg:col-span-8 p-6 space-y-4">
+          <Skeleton className="h-3 w-44" />
+          <Skeleton className="h-10 w-52" />
+          <div className="flex gap-2">
+            <Skeleton className="h-6 w-16 rounded-full" />
+            <Skeleton className="h-6 w-20 rounded-full" />
+            <Skeleton className="h-6 w-20 rounded-full" />
+          </div>
+          <Skeleton className="h-[190px] w-full" />
+        </Card>
+        <Card className="lg:col-span-4 p-6 space-y-4">
+          <Skeleton className="h-4 w-36" />
+          <Skeleton className="mx-auto h-36 w-52 rounded-full" />
+          <div className="grid grid-cols-3 gap-2">
+            <Skeleton className="h-14 w-full" />
+            <Skeleton className="h-14 w-full" />
+            <Skeleton className="h-14 w-full" />
+          </div>
+        </Card>
+      </div>
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+        <Card className="p-5 space-y-3">
+          <Skeleton className="h-4 w-28" />
+          <Skeleton className="h-8 w-20" />
+          <Skeleton className="h-2 w-full rounded-full" />
+        </Card>
+        <Card className="p-5 space-y-3">
+          <Skeleton className="h-4 w-28" />
+          <Skeleton className="h-8 w-20" />
+          <Skeleton className="h-2 w-full rounded-full" />
+        </Card>
+        <Card className="p-5 space-y-3">
+          <Skeleton className="h-4 w-28" />
+          <Skeleton className="h-8 w-20" />
+          <Skeleton className="h-2 w-full rounded-full" />
+        </Card>
+      </div>
+    </div>
   );
 }
 
@@ -442,12 +475,12 @@ export function BrainDashboardPage({
   onOpenRules: () => void;
   onOpenTasks: () => void;
 }) {
+  const { pushToast } = useToast();
   const [data, setData] = useState<BrainPulsePayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [compiling, setCompiling] = useState(false);
   const [rebuildingHistory, setRebuildingHistory] = useState(false);
   const [approvingId, setApprovingId] = useState<string | null>(null);
-  const [banner, setBanner] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [alerts, setAlerts] = useState<AlertItem[]>([]);
   const [chartMode, setChartMode] = useState<'exposure' | 'recovery'>('exposure');
@@ -482,14 +515,14 @@ export function BrainDashboardPage({
       await api.acknowledgeAlert(id);
       setAlerts((prev) => prev.map((a) => (a.id === id ? { ...a, status: 'acknowledged' } : a)));
       onDataChanged?.();
+      pushToast('info', 'Alert acknowledged.');
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to acknowledge alert');
+      pushToast('error', err instanceof ApiError ? err.message : 'Failed to acknowledge alert');
     }
   }
 
   async function handleRecompile() {
     setCompiling(true);
-    setBanner(null);
     setError(null);
     try {
       const res = await api.compileNativePlaybooks();
@@ -497,14 +530,21 @@ export function BrainDashboardPage({
       onDataChanged?.();
       const frozenMsg = describeFrozenCompile(res.data);
       if (frozenMsg) {
-        setError(frozenMsg);
+        pushToast('error', frozenMsg);
         return;
       }
-      setBanner(
-        `Compiler run complete: ${res.data.overdue_actions_upserted} overdue, ${res.data.dormant_actions_upserted} dormant, ${res.data.credit_breach_actions_upserted ?? 0} credit, ${res.data.stockout_actions_upserted ?? 0} stockout, ${res.data.margin_erosion_actions_upserted ?? 0} margin actions added; ${res.data.resolved_actions} resolved.`,
+      const totalAdded =
+        res.data.overdue_actions_upserted +
+        res.data.dormant_actions_upserted +
+        (res.data.credit_breach_actions_upserted ?? 0) +
+        (res.data.stockout_actions_upserted ?? 0) +
+        (res.data.margin_erosion_actions_upserted ?? 0);
+      pushToast(
+        'success',
+        `Compiler complete: ${totalAdded} added, ${res.data.resolved_actions} resolved.`,
       );
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to compile playbooks');
+      pushToast('error', err instanceof ApiError ? err.message : 'Failed to compile playbooks');
     } finally {
       setCompiling(false);
     }
@@ -512,16 +552,15 @@ export function BrainDashboardPage({
 
   async function handleRebuildHistory() {
     setRebuildingHistory(true);
-    setBanner(null);
-    setError(null);
     try {
       const res = await api.rebuildBrainHistory(26);
       await loadPulse();
-      setBanner(
-        `History rebuilt from ledger: ${res.data.customers} customers, ${res.data.daily_rows} daily + ${res.data.backfill_rows} weekly snapshots.`,
+      pushToast(
+        'success',
+        `History rebuilt: ${res.data.customers} accounts, ${res.data.backfill_rows} weekly snapshots.`,
       );
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to rebuild history');
+      pushToast('error', err instanceof ApiError ? err.message : 'Failed to rebuild history');
     } finally {
       setRebuildingHistory(false);
     }
@@ -529,17 +568,16 @@ export function BrainDashboardPage({
 
   async function handleQuickApprove(actionId: string, title: string) {
     setApprovingId(actionId);
-    setBanner(null);
-    setError(null);
     try {
       const res = await api.approveAction(actionId, { note: 'Approved from Company Brain cockpit' });
       await loadPulse();
       onDataChanged?.();
-      setBanner(
-        `Executed "${title}" via ${res.data.delivery.delivery_mode} (msg: ${res.data.delivery.message_id}).`,
+      pushToast(
+        'success',
+        `Executed "${title}" (${res.data.delivery.delivery_mode})`,
       );
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to execute action');
+      pushToast('error', err instanceof ApiError ? err.message : 'Failed to execute action');
     } finally {
       setApprovingId(null);
     }
@@ -556,7 +594,6 @@ export function BrainDashboardPage({
     return data.priority_decisions.filter((d) => d.playbook === selectedLoopFilter);
   }, [data, selectedLoopFilter]);
 
-  // 100% real data series — zero synthetic arrays
   const realHistorySeries = useMemo(() => {
     const pts = data?.trends?.points ?? [];
     if (pts.length < 2) return [];
@@ -592,6 +629,8 @@ export function BrainDashboardPage({
     return selectedLoop ? selectedLoop.open_impact : data.pulse.total_open_impact;
   }, [data, chartMode, selectedLoop]);
 
+  const animatedHeadlineAmount = useAnimatedNumber(headlineMoney.amount, 420);
+
   const headlineSubtitle = useMemo(() => {
     if (!data) return '';
     if (chartMode === 'recovery') {
@@ -610,15 +649,9 @@ export function BrainDashboardPage({
     realHistorySeries.length >= 2 &&
     exposureView !== 'accounts';
 
-  // Real Recovery Efficiency % = verified_recovered / (verified_recovered + total_open_impact)
   const gaugeMetrics = useMemo(() => {
     if (!data) {
-      return {
-        pct: 0,
-        addressable: 0,
-        executedCount: 0,
-        resolvedCount: 0,
-      };
+      return { pct: 0, addressable: 0, executedCount: 0, resolvedCount: 0 };
     }
     const recovered = data.pulse.verified_recovered_total.amount;
     const openImpact = data.pulse.total_open_impact.amount;
@@ -629,41 +662,40 @@ export function BrainDashboardPage({
     return { pct, addressable, executedCount, resolvedCount };
   }, [data]);
 
-  // Real status counts for Card 1 mini-bar
   const statusRows = useMemo(() => {
     const counts = data?.pulse.counts_by_status ?? {};
     const rows = [
-      { key: 'open', label: 'Open', count: counts.open ?? 0, color: 'bg-sky-400' },
+      { key: 'open', label: 'Open', count: counts.open ?? 0, color: 'bg-blue-500' },
       { key: 'scheduled', label: 'Scheduled', count: counts.scheduled ?? 0, color: 'bg-amber-400' },
-      { key: 'done', label: 'Sent', count: counts.done ?? 0, color: 'bg-blue-500' },
+      { key: 'done', label: 'Sent', count: counts.done ?? 0, color: 'bg-zinc-400' },
       { key: 'resolved', label: 'Resolved', count: counts.resolved ?? 0, color: 'bg-emerald-400' },
-      { key: 'dismissed', label: 'Dismissed', count: counts.dismissed ?? 0, color: 'bg-slate-500' },
+      { key: 'dismissed', label: 'Dismissed', count: counts.dismissed ?? 0, color: 'bg-zinc-600' },
     ];
     const total = rows.reduce((s, r) => s + r.count, 0);
     return { rows, total };
   }, [data]);
 
-  const loopColors = ['bg-blue-500', 'bg-sky-400', 'bg-indigo-400', 'bg-cyan-400', 'bg-emerald-400'];
+  const loopColors = ['bg-blue-500', 'bg-zinc-300', 'bg-indigo-400', 'bg-amber-400', 'bg-emerald-400'];
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* Editorial Greeting Header */}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <div className="font-mono text-[11px] font-semibold tracking-[0.16em] text-sky-400/90">
+          <div className="font-mono text-[10px] font-semibold tracking-[0.16em] text-zinc-500">
             {formatEyebrowDate()}
           </div>
           <h1 className="font-editorial mt-1 text-4xl leading-none text-white sm:text-5xl">
             {getGreetingPrefix()}, {firstName}
           </h1>
-          <p className="mt-2 text-xs text-slate-400">
+          <p className="mt-2 text-xs text-zinc-400">
             {data
               ? `${data.pulse.open_actions_count} open decision${data.pulse.open_actions_count === 1 ? '' : 's'} (${formatMoney(data.pulse.total_open_impact)}) · ${data.pulse.open_tasks_count} open tasks · ${formatMoney(data.pulse.verified_recovered_total)} verified recovered.`
               : 'Loading live ontology state and £ recovery telemetry...'}
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           <Button variant="outline" size="sm" disabled={loading} onClick={() => void loadPulse()}>
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
             Refresh
@@ -682,20 +714,14 @@ export function BrainDashboardPage({
         </div>
       </div>
 
-      {banner && (
-        <div className="rounded-xl border border-emerald-400/30 bg-emerald-500/12 px-4 py-2.5 text-xs text-emerald-200">
-          {banner}
-        </div>
-      )}
-
       {error && (
-        <div className="rounded-xl border border-rose-400/30 bg-rose-500/12 px-4 py-3 text-xs text-rose-200">
+        <div className="rounded-xl border border-rose-400/25 bg-rose-500/10 px-4 py-3 text-xs text-rose-200">
           {error}
         </div>
       )}
 
       {alerts.length > 0 && (
-        <Card className="divide-y divide-blue-400/10 p-0 overflow-hidden border-amber-400/25">
+        <Card className="divide-y divide-white/[0.06] p-0 overflow-hidden border-amber-400/20">
           {alerts.slice(0, 5).map((al) => (
             <div key={al.id} className="flex flex-wrap items-start justify-between gap-3 px-4 py-3">
               <div className="flex min-w-0 items-start gap-2.5">
@@ -706,11 +732,11 @@ export function BrainDashboardPage({
                   <div className="text-xs font-semibold text-white">
                     {al.title}
                     {al.occurrences > 1 && (
-                      <span className="ml-1 font-normal text-slate-400">×{al.occurrences}</span>
+                      <span className="ml-1 font-normal text-zinc-500">×{al.occurrences}</span>
                     )}
                   </div>
-                  <div className="text-[11px] text-slate-300">{al.detail}</div>
-                  <div className="mt-0.5 font-mono text-[10px] text-slate-400">
+                  <div className="text-[11px] text-zinc-400">{al.detail}</div>
+                  <div className="mt-0.5 font-mono text-[10px] text-zinc-500">
                     {formatDateTime(al.last_seen_at)} · email {al.email_status}
                   </div>
                 </div>
@@ -728,43 +754,41 @@ export function BrainDashboardPage({
       )}
 
       {loading || !data ? (
-        <Card className="p-10 text-center text-xs text-sky-200/70">
-          Compiling live operational pulse...
-        </Card>
+        <BrainSkeleton />
       ) : (
         <>
-          {/* HERO 2-COLUMN BENTO (8 Cols Real Data Chart + 4 Cols Real Recovery Arc Gauge) */}
-          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+          {/* HERO 2-COLUMN BENTO */}
+          <div className="yastr-stagger grid grid-cols-1 gap-5 lg:grid-cols-12">
             {/* Left 8 cols: Real Exposure & Verified Recovery Card */}
             <Card className="lg:col-span-8 p-5 sm:p-6 space-y-4">
               <div className="flex flex-wrap items-start justify-between gap-4">
                 <div>
-                  <div className="font-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-sky-300/80">
+                  <div className="font-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-zinc-500">
                     {chartMode === 'exposure'
                       ? 'OPEN £ EXPOSURE — LIVE LEDGER QUEUE'
                       : 'VERIFIED £ RECOVERED — CLOSED LOOP'}
                   </div>
                   <div className="mt-1.5 flex flex-wrap items-baseline gap-2.5">
                     <span className="font-editorial text-4xl font-normal tracking-tight text-white sm:text-5xl tabular-nums">
-                      {formatMoney(headlineMoney)}
+                      {formatMoney({ amount: animatedHeadlineAmount, currency: 'GBP' })}
                     </span>
                     <Badge variant={data.compiler_pipeline.status === 'healthy' ? 'success' : 'high'}>
-                      {data.compiler_pipeline.status === 'healthy' ? 'Compiler Healthy' : 'DQ Gate Alert'}
+                      {data.compiler_pipeline.status === 'healthy' ? 'Healthy' : 'DQ Alert'}
                     </Badge>
                   </div>
-                  <div className="mt-1 text-xs text-slate-400">{headlineSubtitle}</div>
+                  <div className="mt-1 text-xs text-zinc-400">{headlineSubtitle}</div>
                 </div>
 
-                {/* Metric Toggle + Quick Action CTA */}
+                {/* Metric Toggle + Secondary Inbox CTA */}
                 <div className="flex flex-wrap items-center gap-2">
-                  <div className="inline-flex rounded-full border border-blue-400/20 bg-[#050d21]/80 p-1 text-xs">
+                  <div className="inline-flex rounded-full border border-white/10 bg-white/[0.03] p-1 text-xs">
                     <button
                       type="button"
                       onClick={() => setChartMode('exposure')}
-                      className={`rounded-full px-3 py-1 font-medium transition cursor-pointer ${
+                      className={`rounded-full px-3 py-1 font-medium transition-all duration-150 cursor-pointer ${
                         chartMode === 'exposure'
-                          ? 'yastr-blue-glow text-white'
-                          : 'text-slate-400 hover:text-white'
+                          ? 'yastr-accent-primary'
+                          : 'text-zinc-400 hover:text-white'
                       }`}
                     >
                       Exposure
@@ -772,32 +796,32 @@ export function BrainDashboardPage({
                     <button
                       type="button"
                       onClick={() => setChartMode('recovery')}
-                      className={`rounded-full px-3 py-1 font-medium transition cursor-pointer ${
+                      className={`rounded-full px-3 py-1 font-medium transition-all duration-150 cursor-pointer ${
                         chartMode === 'recovery'
-                          ? 'yastr-blue-glow text-white'
-                          : 'text-slate-400 hover:text-white'
+                          ? 'yastr-accent-primary'
+                          : 'text-zinc-400 hover:text-white'
                       }`}
                     >
                       Recovery
                     </button>
                   </div>
 
-                  <Button variant="default" size="sm" onClick={onOpenInbox}>
-                    + Review Inbox
+                  <Button variant="outline" size="sm" onClick={onOpenInbox}>
+                    Review Inbox
                   </Button>
                 </div>
               </div>
 
-              {/* Real Playbook Filter Pills (using short_label + live open_count) */}
+              {/* Playbook Filter Pills (neutral when inactive, white pill when active) */}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
                     onClick={() => setSelectedLoopFilter('all')}
-                    className={`rounded-full px-3 py-1 text-[11px] font-medium transition cursor-pointer ${
+                    className={`rounded-full px-3 py-1 text-[11px] font-medium transition-all duration-150 cursor-pointer ${
                       selectedLoopFilter === 'all'
-                        ? 'yastr-blue-glow text-white'
-                        : 'border border-blue-400/15 bg-blue-950/35 text-slate-300 hover:border-sky-400/35 hover:text-white'
+                        ? 'yastr-light-surface bg-white text-zinc-950 font-semibold'
+                        : 'border border-white/10 bg-white/[0.03] text-zinc-400 hover:border-white/20 hover:text-white'
                     }`}
                   >
                     All ({data.pulse.open_actions_count})
@@ -807,10 +831,10 @@ export function BrainDashboardPage({
                       key={loop.id}
                       type="button"
                       onClick={() => setSelectedLoopFilter(loop.id)}
-                      className={`rounded-full px-3 py-1 text-[11px] font-medium transition cursor-pointer ${
+                      className={`rounded-full px-3 py-1 text-[11px] font-medium transition-all duration-150 cursor-pointer ${
                         selectedLoopFilter === loop.id
-                          ? 'yastr-blue-glow text-white'
-                          : 'border border-blue-400/15 bg-blue-950/35 text-slate-300 hover:border-sky-400/35 hover:text-white'
+                          ? 'yastr-light-surface bg-white text-zinc-950 font-semibold'
+                          : 'border border-white/10 bg-white/[0.03] text-zinc-400 hover:border-white/20 hover:text-white'
                       }`}
                     >
                       {loop.short_label ?? loop.name.split(' ')[0]}
@@ -819,14 +843,13 @@ export function BrainDashboardPage({
                   ))}
                 </div>
 
-                {/* Toggle between History Spline & Account Breakdown when history exists */}
                 {chartMode === 'exposure' && selectedLoopFilter === 'all' && realHistorySeries.length >= 2 && (
-                  <div className="inline-flex rounded-full border border-blue-400/15 bg-[#050d21]/70 p-0.5 text-[10px]">
+                  <div className="inline-flex rounded-full border border-white/10 bg-white/[0.03] p-0.5 text-[10px]">
                     <button
                       type="button"
                       onClick={() => setExposureView('history')}
                       className={`rounded-full px-2.5 py-0.5 cursor-pointer ${
-                        showHistorySpline ? 'bg-blue-500/30 text-sky-200' : 'text-slate-400 hover:text-white'
+                        showHistorySpline ? 'bg-white/15 text-white' : 'text-zinc-500 hover:text-white'
                       }`}
                     >
                       History ({realHistorySeries.length}d)
@@ -835,7 +858,7 @@ export function BrainDashboardPage({
                       type="button"
                       onClick={() => setExposureView('accounts')}
                       className={`rounded-full px-2.5 py-0.5 cursor-pointer ${
-                        !showHistorySpline ? 'bg-blue-500/30 text-sky-200' : 'text-slate-400 hover:text-white'
+                        !showHistorySpline ? 'bg-white/15 text-white' : 'text-zinc-500 hover:text-white'
                       }`}
                     >
                       By Account
@@ -848,18 +871,18 @@ export function BrainDashboardPage({
                     type="button"
                     disabled={rebuildingHistory}
                     onClick={() => void handleRebuildHistory()}
-                    className="text-[11px] font-medium text-sky-300/85 hover:text-sky-200 underline underline-offset-2 disabled:opacity-50 cursor-pointer"
+                    className="text-[11px] font-medium text-zinc-400 hover:text-white underline underline-offset-2 disabled:opacity-50 cursor-pointer"
                   >
-                    {rebuildingHistory ? 'Rebuilding history...' : 'Build history snapshots'}
+                    {rebuildingHistory ? 'Rebuilding...' : 'Build history snapshots'}
                   </button>
                 )}
               </div>
 
-              {/* 100% Real Data Visualization */}
               <div className="pt-1">
                 {chartMode === 'exposure' ? (
                   showHistorySpline ? (
                     <RealTimeSeriesSpline
+                      key={`hist-${realHistorySeries.length}`}
                       series={realHistorySeries}
                       referenceValue={data.pulse.cash_at_risk.amount}
                       referenceLabel={`Live Overdue ${formatMoney(data.pulse.cash_at_risk)}`}
@@ -872,30 +895,31 @@ export function BrainDashboardPage({
                   )
                 ) : realRecoverySeries.length >= 2 ? (
                   <RealTimeSeriesSpline
+                    key={`rec-${selectedLoopFilter}-${realRecoverySeries.length}`}
                     series={realRecoverySeries}
                     referenceValue={gaugeMetrics.addressable}
                     referenceLabel={`Total Addressable ${formatMoney({ amount: gaugeMetrics.addressable, currency: 'GBP' })}`}
                   />
                 ) : realRecoverySeries.length === 1 ? (
-                  <div className="flex h-[210px] flex-col items-center justify-center rounded-xl border border-emerald-400/20 bg-emerald-500/8 px-6 text-center">
+                  <div className="flex h-[204px] flex-col items-center justify-center rounded-xl border border-emerald-400/20 bg-emerald-500/[0.06] px-6 text-center">
                     <div className="font-mono text-[11px] uppercase tracking-wider text-emerald-300">
                       Week of {realRecoverySeries[0]!.label}
                     </div>
                     <div className="font-editorial mt-1 text-4xl text-white">
                       {formatMoney({ amount: realRecoverySeries[0]!.value, currency: 'GBP' })}
                     </div>
-                    <p className="mt-1 text-xs text-slate-300">
-                      {realRecoverySeries[0]!.detail} verified so far. Multi-week trend line appears automatically once 2+ weeks have verified outcomes.
+                    <p className="mt-1 text-xs text-zinc-400">
+                      {realRecoverySeries[0]!.detail} verified so far. Multi-week trend appears once 2+ weeks have outcomes.
                     </p>
                   </div>
                 ) : (
-                  <div className="flex h-[210px] flex-col items-center justify-center rounded-xl border border-dashed border-blue-400/20 bg-blue-950/20 px-6 text-center">
-                    <TrendingUp className="h-5 w-5 text-sky-400/60" />
-                    <p className="mt-2 text-xs font-medium text-slate-200">
+                  <div className="flex h-[204px] flex-col items-center justify-center rounded-xl border border-dashed border-white/10 bg-white/[0.02] px-6 text-center">
+                    <TrendingUp className="h-5 w-5 text-zinc-500" />
+                    <p className="mt-2 text-xs font-medium text-zinc-200">
                       No verified £ recoveries recorded yet
                     </p>
-                    <p className="mt-1 max-w-md text-[11px] text-slate-400">
-                      Approve an action in Inbox, then record a payment or run an accounting sync to verify real recovered cash on this timeline.
+                    <p className="mt-1 max-w-md text-[11px] text-zinc-500">
+                      Approve an action in Inbox, then record a payment or run an accounting sync to verify real recovered cash.
                     </p>
                     <Button variant="outline" size="sm" className="mt-3" onClick={onOpenInbox}>
                       Go to Action Inbox
@@ -911,11 +935,11 @@ export function BrainDashboardPage({
                 <div className="flex items-center justify-between">
                   <div>
                     <h2 className="text-sm font-semibold text-white">Recovery Efficiency</h2>
-                    <p className="text-[11px] text-slate-400">
+                    <p className="text-[11px] text-zinc-400">
                       Verified £ recovered vs addressable queue
                     </p>
                   </div>
-                  <Badge variant={data.autopilot?.paused === false ? 'medium' : 'info'}>
+                  <Badge variant={data.autopilot?.paused === false ? 'medium' : 'muted'}>
                     {data.autopilot?.paused === false ? 'Auto-Pilot' : 'Human Inbox'}
                   </Badge>
                 </div>
@@ -925,58 +949,57 @@ export function BrainDashboardPage({
                 </div>
 
                 <div className="mt-2 flex justify-center">
-                  <span className="inline-flex items-center gap-1.5 rounded-full border border-sky-400/25 bg-blue-500/12 px-3 py-1 text-[11px] font-medium text-sky-200">
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1 text-[11px] font-medium text-zinc-300">
                     <TrendingUp className="h-3 w-3 text-emerald-400" />
                     {gaugeMetrics.executedCount} executed · {gaugeMetrics.resolvedCount} resolved
                   </span>
                 </div>
               </div>
 
-              {/* 3 Real Sub-Metric Tiles */}
               <div className="mt-5 grid grid-cols-3 gap-2">
                 <div className="yastr-glass-soft rounded-xl p-2.5 text-center">
                   <div className="font-mono text-xs font-semibold text-white">
                     {formatMoney(data.pulse.cash_at_risk)}
                   </div>
-                  <div className="mt-0.5 text-[10px] text-slate-400">Overdue</div>
+                  <div className="mt-0.5 text-[10px] text-zinc-500">Overdue</div>
                 </div>
                 <div className="yastr-glass-soft rounded-xl p-2.5 text-center">
                   <div className="font-mono text-xs font-semibold text-emerald-300">
                     {formatMoney(data.pulse.verified_recovered_total)}
                   </div>
-                  <div className="mt-0.5 text-[10px] text-slate-400">Recovered</div>
+                  <div className="mt-0.5 text-[10px] text-zinc-500">Recovered</div>
                 </div>
                 <div className="yastr-glass-soft rounded-xl p-2.5 text-center">
-                  <div className="font-mono text-xs font-semibold text-sky-300">
+                  <div className="font-mono text-xs font-semibold text-zinc-200">
                     {formatMoney(data.pulse.dormant_at_risk)}
                   </div>
-                  <div className="mt-0.5 text-[10px] text-slate-400">Dormant</div>
+                  <div className="mt-0.5 text-[10px] text-zinc-500">Dormant</div>
                 </div>
               </div>
             </Card>
           </div>
 
-          {/* 3-COLUMN BENTO KPI STRIP (100% Real D1 Aggregates) */}
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-            {/* KPI 1: Open Decisions + Real Status Distribution Bar */}
+          {/* 3-COLUMN BENTO KPI STRIP */}
+          <div className="yastr-stagger grid grid-cols-1 gap-4 md:grid-cols-3">
+            {/* KPI 1: Open Decisions */}
             <Card className="p-5 flex flex-col justify-between space-y-3">
               <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2 text-xs font-medium text-slate-300">
-                  <CheckCircle2 className="h-4 w-4 text-sky-400" />
+                <div className="flex items-center gap-2 text-xs font-medium text-zinc-400">
+                  <CheckCircle2 className="h-4 w-4 text-zinc-500" />
                   <span>Open decisions</span>
                 </div>
-                <Badge variant="info">{data.pulse.open_tasks_count} tasks</Badge>
+                <Badge variant="muted">{data.pulse.open_tasks_count} tasks</Badge>
               </div>
               <div className="flex items-baseline gap-2">
                 <span className="font-editorial text-3xl text-white tabular-nums">
                   {data.pulse.open_actions_count}
                 </span>
-                <span className="font-mono text-[11px] text-slate-400">
+                <span className="font-mono text-[11px] text-zinc-500">
                   of {statusRows.total} total actions
                 </span>
               </div>
               <div className="space-y-1.5">
-                <div className="flex h-2 w-full gap-1 overflow-hidden rounded-full bg-blue-950/70">
+                <div className="flex h-1.5 w-full gap-1 overflow-hidden rounded-full bg-white/[0.06]">
                   {statusRows.total > 0 ? (
                     statusRows.rows
                       .filter((r) => r.count > 0)
@@ -984,15 +1007,15 @@ export function BrainDashboardPage({
                         <div
                           key={r.key}
                           title={`${r.label}: ${r.count}`}
-                          className={`h-full rounded-full ${r.color}`}
+                          className={`yastr-bar-grow h-full rounded-full ${r.color}`}
                           style={{ width: `${(r.count / statusRows.total) * 100}%` }}
                         />
                       ))
                   ) : (
-                    <div className="h-full w-full bg-blue-950/60" />
+                    <div className="h-full w-full bg-white/[0.04]" />
                   )}
                 </div>
-                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-[10px] text-slate-400">
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-[10px] text-zinc-500">
                   {statusRows.rows
                     .filter((r) => r.count > 0)
                     .map((r) => (
@@ -1003,26 +1026,26 @@ export function BrainDashboardPage({
                   {statusRows.total === 0 && <span>No actions compiled yet</span>}
                 </div>
               </div>
-              <div className="flex items-center justify-between text-[11px] text-slate-400">
+              <div className="flex items-center justify-between text-[11px] text-zinc-500">
                 <span>Ranked by £ impact</span>
                 <button
                   type="button"
                   onClick={onOpenInbox}
-                  className="font-medium text-sky-300 hover:text-sky-200 cursor-pointer"
+                  className="font-medium text-zinc-300 hover:text-white cursor-pointer"
                 >
                   Open Inbox →
                 </button>
               </div>
             </Card>
 
-            {/* KPI 2: Real Operator Approval Rate */}
+            {/* KPI 2: Operator Approval Rate */}
             <Card className="p-5 flex flex-col justify-between space-y-3">
               <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2 text-xs font-medium text-slate-300">
-                  <TrendingUp className="h-4 w-4 text-sky-400" />
+                <div className="flex items-center gap-2 text-xs font-medium text-zinc-400">
+                  <TrendingUp className="h-4 w-4 text-zinc-500" />
                   <span>Approval rate</span>
                 </div>
-                <Badge variant="success">SPEC 02</Badge>
+                <Badge variant="muted">SPEC 02</Badge>
               </div>
               <div className="flex items-baseline gap-2">
                 <span className="font-editorial text-3xl text-white tabular-nums">
@@ -1031,15 +1054,15 @@ export function BrainDashboardPage({
                     ? `${Math.round(data.pulse.overall_approval_rate * 100)}%`
                     : '—'}
                 </span>
-                <span className="font-mono text-[11px] text-slate-400">
+                <span className="font-mono text-[11px] text-zinc-500">
                   {data.pulse.decided_count
                     ? `${data.pulse.approved_count ?? 0} approved / ${data.pulse.dismissed_count ?? 0} dismissed`
                     : 'No decisions yet'}
                 </span>
               </div>
-              <div className="h-2 w-full overflow-hidden rounded-full bg-blue-950/70">
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.06]">
                 <div
-                  className="h-full rounded-full yastr-blue-glow transition-all duration-500"
+                  className="yastr-bar-grow h-full rounded-full bg-blue-500 transition-all duration-500"
                   style={{
                     width: `${
                       data.pulse.overall_approval_rate !== null &&
@@ -1050,23 +1073,23 @@ export function BrainDashboardPage({
                   }}
                 />
               </div>
-              <div className="flex items-center justify-between text-[11px] text-slate-400">
-                <span>Edit &amp; dismiss telemetry feeds Rule PRs</span>
+              <div className="flex items-center justify-between text-[11px] text-zinc-500">
+                <span>Edit telemetry feeds Rule PRs</span>
                 <button
                   type="button"
                   onClick={onOpenRules}
-                  className="font-medium text-sky-300 hover:text-sky-200 cursor-pointer"
+                  className="font-medium text-zinc-300 hover:text-white cursor-pointer"
                 >
                   Rule PRs →
                 </button>
               </div>
             </Card>
 
-            {/* KPI 3: Real Compiled Playbook £ Mix */}
+            {/* KPI 3: Compiled Playbook £ Mix */}
             <Card className="p-5 flex flex-col justify-between space-y-3">
               <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2 text-xs font-medium text-slate-300">
-                  <Layers className="h-4 w-4 text-sky-400" />
+                <div className="flex items-center gap-2 text-xs font-medium text-zinc-400">
+                  <Layers className="h-4 w-4 text-zinc-500" />
                   <span>Compiled playbooks</span>
                 </div>
                 <Badge variant="muted">
@@ -1077,15 +1100,15 @@ export function BrainDashboardPage({
                 <span className="font-editorial text-3xl text-white tabular-nums">
                   {data.loops.length}
                 </span>
-                <span className="font-mono text-[11px] text-slate-400">
+                <span className="font-mono text-[11px] text-zinc-500">
                   {data.loops.filter((l) => l.open_count > 0).length} with live queue
                 </span>
               </div>
-              <div className="flex h-2 w-full gap-1 overflow-hidden rounded-full bg-blue-950/70">
+              <div className="flex h-1.5 w-full gap-1 overflow-hidden rounded-full bg-white/[0.06]">
                 {(() => {
                   const totalImpact = data.loops.reduce((s, l) => s + l.open_impact.amount, 0);
                   if (totalImpact <= 0) {
-                    return <div className="h-full w-full bg-blue-950/60" />;
+                    return <div className="h-full w-full bg-white/[0.04]" />;
                   }
                   return data.loops
                     .filter((l) => l.open_impact.amount > 0)
@@ -1093,20 +1116,20 @@ export function BrainDashboardPage({
                       <div
                         key={loop.id}
                         title={`${loop.name}: ${formatMoney(loop.open_impact)} (${loop.open_count} open)`}
-                        className={`h-full rounded-full ${loopColors[idx % loopColors.length]}`}
+                        className={`yastr-bar-grow h-full rounded-full ${loopColors[idx % loopColors.length]}`}
                         style={{ width: `${(loop.open_impact.amount / totalImpact) * 100}%` }}
                       />
                     ));
                 })()}
               </div>
-              <div className="flex items-center justify-between text-[11px] text-slate-400">
+              <div className="flex items-center justify-between text-[11px] text-zinc-500">
                 <span className="truncate">
                   {data.loops.map((l) => l.short_label ?? l.name.split(' ')[0]).join(' · ')}
                 </span>
                 <button
                   type="button"
                   onClick={onOpenTasks}
-                  className="shrink-0 font-medium text-sky-300 hover:text-sky-200 cursor-pointer"
+                  className="shrink-0 font-medium text-zinc-300 hover:text-white cursor-pointer"
                 >
                   Tasks →
                 </button>
@@ -1114,39 +1137,36 @@ export function BrainDashboardPage({
             </Card>
           </div>
 
-          {/* 5-Stage Compiler Pipeline Schematic */}
-          <Card className="p-4 sm:p-5">
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 font-mono text-[10px] uppercase tracking-[0.16em] text-sky-300/75">
-              <span>Operations Compiler Pipeline (SPEC 01–04)</span>
-              <span>Deterministic · Idempotent · Auditable</span>
-            </div>
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-5">
-              {data.compiler_pipeline.stages.map((st, idx) => (
-                <div
-                  key={st.id}
-                  className="yastr-glass-soft relative flex flex-col justify-between rounded-xl px-3.5 py-3"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono text-[10px] text-sky-300/60">{st.code} //</span>
-                    <span
-                      className={`h-2 w-2 rounded-full ${
-                        st.status === 'ok'
-                          ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]'
-                          : st.status === 'error'
-                            ? 'bg-rose-400 shadow-[0_0_8px_rgba(251,113,133,0.8)]'
-                            : st.status === 'warn'
-                              ? 'bg-amber-400'
-                              : 'bg-slate-500'
-                      }`}
-                    />
+          {/* Compact Single-Row Compiler Pipeline Strip */}
+          <Card className="px-4 py-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-zinc-500">
+                Pipeline
+              </span>
+              <div className="flex flex-1 flex-wrap items-center gap-2 sm:justify-end">
+                {data.compiler_pipeline.stages.map((st, idx) => (
+                  <div key={st.id} className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 rounded-full border border-white/[0.08] bg-white/[0.03] px-3 py-1 text-[11px]">
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          st.status === 'ok'
+                            ? 'bg-emerald-400'
+                            : st.status === 'error'
+                              ? 'bg-rose-400'
+                              : st.status === 'warn'
+                                ? 'bg-amber-400'
+                                : 'bg-zinc-500'
+                        }`}
+                      />
+                      <span className="font-medium text-zinc-200">{st.label}</span>
+                      <span className="font-mono text-[10px] text-zinc-500">{st.metric}</span>
+                    </div>
+                    {idx < data.compiler_pipeline.stages.length - 1 && (
+                      <ArrowRight className="hidden h-3 w-3 text-zinc-600 md:block" />
+                    )}
                   </div>
-                  <div className="mt-1.5 text-xs font-semibold text-white">{st.label}</div>
-                  <div className="mt-0.5 truncate font-mono text-[11px] text-slate-300">{st.metric}</div>
-                  {idx < data.compiler_pipeline.stages.length - 1 && (
-                    <ArrowRight className="pointer-events-none absolute -right-2.5 top-1/2 hidden h-3.5 w-3.5 -translate-y-1/2 text-sky-400/50 sm:block" />
-                  )}
-                </div>
-              ))}
+                ))}
+              </div>
             </div>
           </Card>
 
@@ -1157,7 +1177,7 @@ export function BrainDashboardPage({
               <div className="flex items-center justify-between">
                 <div>
                   <h2 className="text-sm font-semibold text-white">Priority Decision Stream</h2>
-                  <p className="text-xs text-slate-400">
+                  <p className="text-xs text-zinc-400">
                     Deterministic actions ranked by £ impact with traceable source evidence.
                   </p>
                 </div>
@@ -1168,40 +1188,40 @@ export function BrainDashboardPage({
               </div>
 
               {filteredDecisions.length === 0 ? (
-                <Card className="p-8 text-center text-xs text-slate-400">
+                <Card className="p-8 text-center text-xs text-zinc-500">
                   No open decisions match this filter. Sync an accounting provider, import a CSV, or click Compile Playbooks.
                 </Card>
               ) : (
-                <div className="space-y-3">
+                <div className="space-y-2.5">
                   {filteredDecisions.map((item) => (
-                    <Card key={item.id} className="p-4 space-y-3 transition hover:border-sky-400/35">
+                    <Card key={item.id} interactive className="p-4 space-y-2.5">
                       <div className="flex flex-wrap items-start justify-between gap-2">
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <Badge variant={item.urgency}>{item.urgency}</Badge>
-                            <Badge variant="info">{item.playbook}</Badge>
-                            <span className="font-mono text-[11px] text-slate-400">{item.rep_code}</span>
+                            <Badge variant="muted">{item.playbook}</Badge>
+                            <span className="font-mono text-[11px] text-zinc-500">{item.rep_code}</span>
                           </div>
                           <div className="mt-1.5 text-sm font-semibold text-white">{item.title}</div>
                           <button
                             type="button"
                             onClick={() => onOpenCustomer(item.subject_id)}
-                            className="mt-0.5 text-xs text-sky-300/85 hover:text-sky-200 underline underline-offset-2 cursor-pointer"
+                            className="mt-0.5 text-xs text-zinc-400 hover:text-white underline underline-offset-2 cursor-pointer"
                           >
                             {item.subject_name}
                           </button>
                         </div>
 
                         <div className="text-right">
-                          <div className="font-mono text-base font-semibold text-white">
+                          <div className="font-mono text-base font-semibold text-white tabular-nums">
                             {formatMoney(item.impact)}
                           </div>
-                          <div className="font-mono text-[10px] text-slate-400">{item.status}</div>
+                          <div className="font-mono text-[10px] text-zinc-500">{item.status}</div>
                         </div>
                       </div>
 
                       {item.provenance && (
-                        <div className="text-[11px] text-slate-400" title={item.provenance.dq_run_id ?? undefined}>
+                        <div className="text-[11px] text-zinc-500" title={item.provenance.dq_run_id ?? undefined}>
                           {item.provenance.summary}
                         </div>
                       )}
@@ -1222,22 +1242,22 @@ export function BrainDashboardPage({
                             return (
                               <span
                                 key={`${item.id}-ev-${i}`}
-                                className="rounded-lg border border-blue-400/15 bg-blue-950/45 px-2.5 py-0.5 text-[11px] text-slate-200"
+                                className="rounded-lg border border-white/[0.08] bg-white/[0.03] px-2 py-0.5 text-[11px] text-zinc-300"
                               >
-                                <span className="text-sky-300/70">{ev.label}:</span> {displayVal}
+                                <span className="text-zinc-500">{ev.label}:</span> {displayVal}
                               </span>
                             );
                           })}
                         </div>
                       )}
 
-                      <div className="flex flex-wrap items-center justify-end gap-2 border-t border-blue-400/10 pt-3">
+                      <div className="flex flex-wrap items-center justify-end gap-2 border-t border-white/[0.06] pt-2.5">
                         <Button
-                          variant="outline"
+                          variant="ghost"
                           size="sm"
                           onClick={() => onOpenCustomer(item.subject_id)}
                         >
-                          Inspect Account
+                          Inspect
                         </Button>
                         <Button variant="outline" size="sm" onClick={onOpenInbox}>
                           Review Draft
@@ -1273,18 +1293,18 @@ export function BrainDashboardPage({
                   <button
                     type="button"
                     onClick={onOpenRules}
-                    className="text-xs font-medium text-sky-300 hover:text-sky-200 underline underline-offset-2 cursor-pointer"
+                    className="text-xs font-medium text-zinc-400 hover:text-white underline underline-offset-2 cursor-pointer"
                   >
                     Configure Rules
                   </button>
                 </div>
 
                 {data.loops.map((loop) => (
-                  <Card key={loop.id} className="p-4 space-y-3">
+                  <Card key={loop.id} className="p-4 space-y-2.5">
                     <div className="flex items-start justify-between gap-2">
                       <div>
                         <div className="text-xs font-semibold text-white">{loop.name}</div>
-                        <div className="font-mono text-[10px] text-sky-300/65">
+                        <div className="font-mono text-[10px] text-zinc-500">
                           {loop.id} · {loop.version}
                           {loop.autonomy_tier === 2 ? ' · Tier 2 Auto-Pilot' : ''}
                         </div>
@@ -1294,29 +1314,29 @@ export function BrainDashboardPage({
                       </Badge>
                     </div>
 
-                    <div className="rounded-xl border border-blue-400/15 bg-[#050d20]/80 px-3 py-2 font-mono text-[10px] text-sky-200/85">
+                    <div className="rounded-xl border border-white/[0.07] bg-white/[0.025] px-3 py-1.5 font-mono text-[10px] text-zinc-400">
                       {loop.trigger}
                     </div>
 
                     <div className="grid grid-cols-4 gap-2 text-xs">
                       <div>
-                        <div className="text-[10px] text-slate-400">Open</div>
+                        <div className="text-[10px] text-zinc-500">Open</div>
                         <div className="font-mono font-semibold text-white">{loop.open_count}</div>
                       </div>
                       <div>
-                        <div className="text-[10px] text-slate-400">Resolved</div>
+                        <div className="text-[10px] text-zinc-500">Resolved</div>
                         <div className="font-mono font-semibold text-white">{loop.resolved_count}</div>
                       </div>
                       <div>
-                        <div className="text-[10px] text-slate-400">Approval</div>
-                        <div className="font-mono font-semibold text-sky-300">
+                        <div className="text-[10px] text-zinc-500">Approval</div>
+                        <div className="font-mono font-semibold text-zinc-200">
                           {(loop.approved_count ?? 0) + (loop.dismissed_count ?? 0) > 0
                             ? `${Math.round(loop.approval_rate * 100)}%`
                             : '—'}
                         </div>
                       </div>
                       <div>
-                        <div className="text-[10px] text-slate-400">Verified £</div>
+                        <div className="text-[10px] text-zinc-500">Verified £</div>
                         <div className="font-mono font-semibold text-emerald-300">
                           {formatMoney(loop.verified_recovered)}
                         </div>
@@ -1330,11 +1350,11 @@ export function BrainDashboardPage({
               <Card className="p-4 space-y-3">
                 <div className="flex items-center justify-between">
                   <h2 className="text-sm font-semibold text-white">Operational Lineage Feed</h2>
-                  <Mail className="h-3.5 w-3.5 text-sky-400/80" />
+                  <Mail className="h-3.5 w-3.5 text-zinc-500" />
                 </div>
 
                 {data.operational_feed.length === 0 ? (
-                  <p className="text-xs text-slate-400">
+                  <p className="text-xs text-zinc-500">
                     No operational events recorded yet. Sync accounting data or approve an action to populate live lineage.
                   </p>
                 ) : (
@@ -1342,24 +1362,24 @@ export function BrainDashboardPage({
                     {data.operational_feed.map((ev) => (
                       <div
                         key={ev.id}
-                        className="flex items-start justify-between gap-2 border-b border-blue-400/10 pb-2.5 last:border-b-0 last:pb-0 text-xs"
+                        className="flex items-start justify-between gap-2 border-b border-white/[0.06] pb-2.5 last:border-b-0 last:pb-0 text-xs"
                       >
                         <div className="min-w-0">
                           <div className="flex items-center gap-2">
                             <span
                               className={`h-1.5 w-1.5 rounded-full shrink-0 ${
                                 ev.status === 'success'
-                                  ? 'bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.7)]'
+                                  ? 'bg-emerald-400'
                                   : ev.status === 'error'
                                     ? 'bg-rose-400'
-                                    : 'bg-sky-400'
+                                    : 'bg-zinc-400'
                               }`}
                             />
-                            <span className="font-medium text-slate-100 truncate">{ev.title}</span>
+                            <span className="font-medium text-zinc-200 truncate">{ev.title}</span>
                           </div>
-                          <div className="ml-3.5 truncate text-[11px] text-slate-400">{ev.detail}</div>
+                          <div className="ml-3.5 truncate text-[11px] text-zinc-500">{ev.detail}</div>
                         </div>
-                        <span className="shrink-0 font-mono text-[10px] text-slate-400">
+                        <span className="shrink-0 font-mono text-[10px] text-zinc-500">
                           {formatDateTime(ev.timestamp)}
                         </span>
                       </div>
