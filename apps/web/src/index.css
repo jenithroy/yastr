@@ -11,7 +11,7 @@
 
 @layer base {
   :root {
-    --radius: 0.5rem;
+    --radius: 0.75rem;
     --bg-obsidian: #050505;
     --bg-surface: #0A0A0A;
     --border-hairline: #262626;
@@ -163,4 +163,149 @@
   outline: none;
   border-color: #FFFFFF;
   background-color: #0F0F0F;
+}
+
+/* ==================== WORKSPACE: OBSIDIAN & ELECTRIC BLUE GRADIENT THEME ==================== */
+.yastr-workspace {
+  color-scheme: dark;
+  color: #e6eefb;
+  background-color: #030712;
+  background-image:
+    radial-gradient(ellipse 72% 48% at 54% -6%, rgba(37, 99, 235, 0.36), transparent 64%),
+    radial-gradient(ellipse 46% 38% at 10% 18%, rgba(14, 165, 233, 0.16), transparent 58%),
+    radial-gradient(ellipse 48% 44% at 92% 88%, rgba(29, 78, 216, 0.22), transparent 62%),
+    radial-gradient(rgba(147, 197, 253, 0.08) 1px, transparent 1px),
+    linear-gradient(155deg, #02050d 0%, #050d22 48%, #02050e 100%);
+  background-size: 100% 100%, 100% 100%, 100% 100%, 34px 34px, 100% 100%;
+  background-attachment: fixed;
+}
+
+.font-editorial {
+  font-family: 'Instrument Serif', Georgia, 'Times New Roman', serif;
+  letter-spacing: -0.015em;
+}
+
+.yastr-glass {
+  background: linear-gradient(162deg, rgba(13, 24, 52, 0.72) 0%, rgba(6, 11, 26, 0.88) 100%);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(96, 165, 250, 0.15);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 18px 42px -22px rgba(0, 0, 0, 0.85);
+}
+
+.yastr-glass-soft {
+  background: linear-gradient(165deg, rgba(15, 29, 62, 0.52) 0%, rgba(7, 13, 30, 0.74) 100%);
+  border: 1px solid rgba(96, 165, 250, 0.13);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+.yastr-sidebar-shell {
+  background: linear-gradient(175deg, rgba(12, 23, 52, 0.88) 0%, rgba(5, 10, 24, 0.94) 55%, rgba(4, 9, 22, 0.96) 100%);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+  border: 1px solid rgba(96, 165, 250, 0.18);
+  box-shadow:
+    0 24px 60px -16px rgba(0, 0, 0, 0.85),
+    inset 0 1px 0 rgba(191, 219, 254, 0.12);
+}
+
+.yastr-rail-light {
+  background: linear-gradient(180deg, #f8fbff 0%, #edf4ff 55%, #e2eeff 100%);
+  color: #0b132b;
+  box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.9);
+}
+
+.yastr-blue-glow {
+  background: linear-gradient(135deg, #2563eb 0%, #0ea5e9 55%, #38bdf8 100%);
+  box-shadow:
+    0 0 24px rgba(56, 189, 248, 0.34),
+    inset 0 1px 0 rgba(255, 255, 255, 0.32);
+}
+
+/* Harmonize legacy light utility classes inside authenticated workspace subpages
+   (while excluding .yastr-light-surface elements such as the white utility rail & active tab) */
+.yastr-workspace :where(.text-slate-900, .text-slate-800):not(.yastr-light-surface):not(.yastr-light-surface *) {
+  color: #f1f5ff;
+}
+.yastr-workspace :where(.text-slate-700):not(.yastr-light-surface):not(.yastr-light-surface *) {
+  color: #cbd5e1;
+}
+.yastr-workspace :where(.text-slate-600, .text-slate-500):not(.yastr-light-surface):not(.yastr-light-surface *) {
+  color: #93a7c8;
+}
+.yastr-workspace :where(.text-slate-400):not(.yastr-light-surface):not(.yastr-light-surface *) {
+  color: #6b81a6;
+}
+.yastr-workspace :where(.border-slate-200, .border-slate-300):not(.yastr-light-surface):not(.yastr-light-surface *) {
+  border-color: rgba(96, 165, 250, 0.16);
+}
+.yastr-workspace :where(.border-slate-100):not(.yastr-light-surface):not(.yastr-light-surface *) {
+  border-color: rgba(96, 165, 250, 0.10);
+}
+.yastr-workspace :where(.divide-slate-100 > :not(:first-child), .divide-slate-200 > :not(:first-child)):not(.yastr-light-surface *) {
+  border-color: rgba(96, 165, 250, 0.10);
+}
+.yastr-workspace :where(.bg-white):not(.yastr-light-surface):not(.yastr-light-surface *) {
+  background-color: rgba(11, 21, 46, 0.72);
+}
+.yastr-workspace :where(.bg-slate-50, .bg-slate-50\/70, .bg-slate-50\/80, .bg-slate-100):not(.yastr-light-surface):not(.yastr-light-surface *) {
+  background-color: rgba(15, 29, 62, 0.50);
+}
+.yastr-workspace :where(.hover\:bg-slate-50:hover, .hover\:bg-slate-100:hover):not(.yastr-light-surface):not(.yastr-light-surface *) {
+  background-color: rgba(37, 99, 235, 0.16);
+}
+.yastr-workspace :where(.bg-slate-900):not(.yastr-light-surface):not(.yastr-light-surface *) {
+  background-image: linear-gradient(135deg, #2563eb 0%, #0ea5e9 100%);
+  color: #ffffff;
+}
+.yastr-workspace :where(.bg-emerald-50, .bg-emerald-50\/40, .bg-emerald-50\/50) {
+  background-color: rgba(16, 185, 129, 0.12);
+  border-color: rgba(52, 211, 153, 0.25);
+}
+.yastr-workspace :where(.text-emerald-900, .text-emerald-800, .text-emerald-700, .text-emerald-700\/80) {
+  color: #6ee7b7;
+}
+.yastr-workspace :where(.bg-rose-50, .bg-rose-50\/60) {
+  background-color: rgba(244, 63, 94, 0.12);
+  border-color: rgba(251, 113, 133, 0.28);
+}
+.yastr-workspace :where(.text-rose-800, .text-rose-700, .text-rose-600) {
+  color: #fda4af;
+}
+.yastr-workspace :where(.bg-amber-50, .bg-amber-50\/60) {
+  background-color: rgba(245, 158, 11, 0.12);
+  border-color: rgba(251, 191, 36, 0.28);
+}
+.yastr-workspace :where(.text-amber-900, .text-amber-800, .text-amber-700) {
+  color: #fcd34d;
+}
+.yastr-workspace :where(.bg-indigo-50, .bg-indigo-50\/30) {
+  background-color: rgba(59, 130, 246, 0.12);
+  border-color: rgba(96, 165, 250, 0.28);
+}
+.yastr-workspace :where(.text-indigo-700, .text-indigo-800) {
+  color: #93c5fd;
+}
+.yastr-workspace select,
+.yastr-workspace option {
+  background-color: #081228;
+  color: #e6eefb;
+}
+
+/* Subtle custom dark scrollbar inside workspace */
+.yastr-workspace ::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.yastr-workspace ::-webkit-scrollbar-track {
+  background: transparent;
+}
+.yastr-workspace ::-webkit-scrollbar-thumb {
+  background: rgba(96, 165, 250, 0.22);
+  border-radius: 9999px;
+}
+.yastr-workspace ::-webkit-scrollbar-thumb:hover {
+  background: rgba(96, 165, 250, 0.40);
 }

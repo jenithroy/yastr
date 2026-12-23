@@ -124,20 +124,20 @@ export function LoginPage({ onSignedIn }: { onSignedIn: (me: MePayload) => void 
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-slate-50 p-6 text-slate-900">
-      <Card className="w-full max-w-md p-6">
-        <div className="mb-5 flex items-center gap-2.5">
-          <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-slate-900 text-white">
+    <div className="yastr-workspace flex min-h-screen items-center justify-center p-6">
+      <Card className="w-full max-w-md rounded-3xl p-7 border-sky-400/20">
+        <div className="mb-6 flex items-center gap-3">
+          <div className="flex h-10 w-10 items-center justify-center rounded-full yastr-blue-glow text-white">
             <ShieldCheck className="h-5 w-5" />
           </div>
           <div>
-            <h1 className="text-lg font-semibold tracking-tight text-slate-900">yastr</h1>
-            <p className="text-xs text-slate-500">Governed Operations &amp; £ Recovery Inbox</p>
+            <h1 className="font-editorial text-2xl leading-none text-white">yastr</h1>
+            <p className="mt-1 text-xs text-sky-200/70">Company Brain &amp; Governed Operations</p>
           </div>
         </div>
 
         {/* Mode Switcher */}
-        <div className="mb-5 grid grid-cols-3 gap-1 rounded-md border border-slate-200 bg-slate-50 p-1 text-xs">
+        <div className="mb-5 grid grid-cols-3 gap-1 rounded-full border border-blue-400/20 bg-[#050c1f]/85 p-1 text-xs">
           {(
             [
               { id: 'login', label: 'Sign in' },
@@ -149,10 +149,10 @@ export function LoginPage({ onSignedIn }: { onSignedIn: (me: MePayload) => void 
               key={item.id}
               type="button"
               onClick={() => switchMode(item.id)}
-              className={`rounded px-2 py-1.5 font-medium transition cursor-pointer ${
+              className={`rounded-full px-2.5 py-1.5 font-medium transition cursor-pointer ${
                 mode === item.id
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-500 hover:text-slate-800'
+                  ? 'yastr-blue-glow text-white'
+                  : 'text-slate-400 hover:text-white'
               }`}
             >
               {item.label}
