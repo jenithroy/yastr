@@ -684,6 +684,10 @@ export interface DqCheckResultPayload {
 }
 
 export interface BrainPulsePayload {
+  autopilot?: {
+    paused: boolean;
+    tier2_playbooks: number;
+  };
   compiler_pipeline: {
     status: 'healthy' | 'degraded';
     frozen: boolean;
@@ -701,22 +705,42 @@ export interface BrainPulsePayload {
   pulse: {
     cash_at_risk: Money;
     dormant_at_risk: Money;
+    credit_breach_at_risk?: Money;
+    stockout_at_risk?: Money;
+    margin_at_risk?: Money;
     total_open_impact: Money;
     verified_recovered_total: Money;
     verified_recovered_30d: Money;
     open_actions_count: number;
     open_tasks_count: number;
     failed_scheduled_actions: number;
+    counts_by_status?: Record<string, number>;
+    decided_count?: number;
+    approved_count?: number;
+    dismissed_count?: number;
+    overall_approval_rate?: number | null;
   };
+  recovery_by_week?: Array<{
+    week_start: string;
+    recovered: Money;
+    outcomes_count: number;
+    by_playbook: Partial<Record<PlaybookName, Money>>;
+  }>;
   loops: Array<{
     id: PlaybookName;
     name: string;
+    short_label?: string;
     version: string;
     enabled: boolean;
+    autonomy_tier?: AutonomyTier;
+    max_auto_impact_pence?: number;
+    max_auto_daily?: number;
     trigger: string;
     open_count: number;
     executed_count: number;
     resolved_count: number;
+    approved_count?: number;
+    dismissed_count?: number;
     approval_rate: number;
     dismiss_rate: number;
     open_impact: Money;
@@ -1324,6 +1348,16 @@ export const api = {
   },
   getBrainPulse() {
     return apiFetch<BrainPulsePayload>('/brain/pulse');
+  },
+  rebuildBrainHistory(backfillWeeks = 26) {
+    return apiFetch<{
+      customers: number;
+      daily_rows: number;
+      backfill_rows: number;
+    }>('/brain/history/rebuild', {
+      method: 'POST',
+      body: JSON.stringify({ backfill_weeks: backfillWeeks }),
+    });
   },
   getCrosswalk() {
     return apiFetch<CrosswalkPayload>('/ontology/crosswalk');

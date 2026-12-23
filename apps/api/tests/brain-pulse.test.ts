@@ -76,19 +76,24 @@ describe('Phase B1: Unified Company Brain Pulse Endpoint', () => {
     expect(res.status).toBe(200);
     const body = (await res.json()) as {
       data: {
-        compiler_pipeline: { status: string; stages: Array<{ id: string }> };
+        autopilot: { paused: boolean; tier2_playbooks: number };
+        compiler_pipeline: { status: string; stages: Array<{ id: string; metric: string }> };
         pulse: {
           cash_at_risk: { amount: number };
           dormant_at_risk: { amount: number };
+          total_open_impact: { amount: number };
           verified_recovered_total: { amount: number };
           open_actions_count: number;
+          counts_by_status: Record<string, number>;
         };
-        loops: Array<{ id: string; verified_recovered: { amount: number } }>;
+        recovery_by_week: Array<{ week_start: string; recovered: { amount: number }; outcomes_count: number }>;
+        loops: Array<{ id: string; name: string; short_label: string; verified_recovered: { amount: number } }>;
         priority_decisions: Array<{ id: string; impact: { amount: number } }>;
         operational_feed: Array<{ kind: string; title: string }>;
       };
     };
 
+    expect(body.data.autopilot.paused).toBe(true);
     expect(body.data.compiler_pipeline.status).toBe('healthy');
     expect(body.data.compiler_pipeline.stages.map((s) => s.id)).toEqual([
       'ingest',
@@ -97,11 +102,22 @@ describe('Phase B1: Unified Company Brain Pulse Endpoint', () => {
       'playbooks',
       'verify',
     ]);
+    expect(body.data.compiler_pipeline.stages.find((s) => s.id === 'playbooks')?.metric).toBe('5/5 active');
     expect(body.data.pulse.cash_at_risk.amount).toBe(2500);
     expect(body.data.pulse.dormant_at_risk.amount).toBe(2100);
+    expect(body.data.pulse.total_open_impact.amount).toBe(4600);
     expect(body.data.pulse.verified_recovered_total.amount).toBe(3000);
     expect(body.data.pulse.open_actions_count).toBe(3);
+    expect(body.data.recovery_by_week).toHaveLength(1);
+    expect(body.data.recovery_by_week[0]?.recovered.amount).toBe(3000);
     expect(body.data.loops.length).toBe(5);
+    expect(body.data.loops.map((l) => l.name)).toEqual([
+      'Overdue Invoice Recovery',
+      'Dormant Account Reactivation',
+      'Credit Limit Breach',
+      'Stockout & Reorder Risk',
+      'Margin Erosion Alert',
+    ]);
     expect(body.data.priority_decisions[0]?.id).toBe('act_bp_1');
     expect(body.data.operational_feed.some((e) => e.kind === 'outcome')).toBe(true);
   });

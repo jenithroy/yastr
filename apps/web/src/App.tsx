@@ -281,10 +281,20 @@ function MvpWorkspaceApp() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [clockLabel, setClockLabel] = useState(() => formatClockPill(new Date()));
-  const [navCounts, setNavCounts] = useState<{ openActions: number; openTasks: number; openAlerts: number }>({
+  const [navCounts, setNavCounts] = useState<{
+    openActions: number;
+    openTasks: number;
+    openAlerts: number;
+    pipelineStatus: 'healthy' | 'degraded';
+    autopilotPaused: boolean;
+    tier2Playbooks: number;
+  }>({
     openActions: 0,
     openTasks: 0,
     openAlerts: 0,
+    pipelineStatus: 'healthy',
+    autopilotPaused: true,
+    tier2Playbooks: 0,
   });
 
   useEffect(() => {
@@ -328,7 +338,10 @@ function MvpWorkspaceApp() {
         setNavCounts({
           openActions: pulseRes.data.pulse.open_actions_count,
           openTasks: pulseRes.data.pulse.open_tasks_count,
-          openAlerts: alertRes?.data.open_count ?? 0,
+          openAlerts: alertRes?.data.open_count ?? pulseRes.data.compiler_pipeline.open_alerts_count ?? 0,
+          pipelineStatus: pulseRes.data.compiler_pipeline.status,
+          autopilotPaused: pulseRes.data.autopilot?.paused ?? true,
+          tier2Playbooks: pulseRes.data.autopilot?.tier2_playbooks ?? 0,
         });
       }
     } catch {
@@ -505,15 +518,23 @@ function MvpWorkspaceApp() {
                   <Sparkles className="h-3.5 w-3.5" />
                 </div>
                 <div className="min-w-0">
-                  <div className="truncate text-xs font-semibold text-white">Company Brain</div>
+                  <div className="truncate text-xs font-semibold text-white">
+                    {navCounts.autopilotPaused ? 'Human Inbox' : `Auto-Pilot (${navCounts.tier2Playbooks})`}
+                  </div>
                   <div className="truncate text-[10px] text-sky-200/70 capitalize">
                     {me.principal.role.replace('_', ' ')}
                     {me.principal.rep_code ? ` · ${me.principal.rep_code}` : ''}
                   </div>
                 </div>
               </div>
-              <span className="rounded-full bg-sky-400/90 px-2 py-0.5 text-[10px] font-semibold text-slate-950">
-                v2.6
+              <span
+                className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                  navCounts.pipelineStatus === 'healthy'
+                    ? 'bg-emerald-400/90 text-slate-950'
+                    : 'bg-rose-400/90 text-slate-950'
+                }`}
+              >
+                {navCounts.pipelineStatus === 'healthy' ? 'Live' : 'Frozen'}
               </span>
             </div>
           </div>
@@ -698,6 +719,7 @@ function MvpWorkspaceApp() {
               <BrainDashboardPage
                 role={me.principal.role}
                 userName={me.principal.name}
+                onDataChanged={() => void refreshNavCounts(me.principal.role)}
                 onOpenInbox={() => selectScreen('inbox')}
                 onOpenCustomer={(customerId) => {
                   setSelectedCustomerId(customerId);

@@ -15,6 +15,7 @@ import {
 import {
   accountingConnections,
   accountingSyncRuns,
+  companies,
   crmCustomers,
   crmTasks,
   dataChecks,
@@ -102,6 +103,22 @@ interface RecentOutcomeRow {
   subject_name: string | null;
 }
 
+interface AllOutcomeRow {
+  playbook: PlaybookName;
+  recovered_pence: number;
+  detected_at: string;
+}
+
+function isoWeekMonday(isoTimestamp: string): string {
+  const datePart = isoTimestamp.slice(0, 10);
+  const d = new Date(`${datePart}T00:00:00Z`);
+  if (!Number.isFinite(d.getTime())) return datePart;
+  const day = d.getUTCDay();
+  const diff = day === 0 ? -6 : 1 - day;
+  d.setUTCDate(d.getUTCDate() + diff);
+  return d.toISOString().slice(0, 10);
+}
+
 interface FeedItem {
   id: string;
   kind: 'outcome' | 'delivery' | 'sync';
@@ -159,8 +176,10 @@ brainRoutes.get('/brain/pulse', requireAuth, async (c) => {
   }
 
   const [
+    companyRow,
     statusAgg,
     outcomeAgg,
+    allOutcomesForSeries,
     decisionAgg,
     priorityRows,
     recentOutcomes,
@@ -175,6 +194,11 @@ brainRoutes.get('/brain/pulse', requireAuth, async (c) => {
     customersForIdentity,
     freeze,
   ] = await Promise.all([
+    db
+      .select({ autopilotPaused: companies.autopilotPaused })
+      .from(companies)
+      .where(eq(companies.id, companyId))
+      .limit(1),
     all<StatusAggRow>(
       `SELECT a.playbook AS playbook, a.status AS status, COUNT(*) AS n,
               COALESCE(SUM(a.impact_pence), 0) AS impact,
@@ -191,6 +215,13 @@ brainRoutes.get('/brain/pulse', requireAuth, async (c) => {
        WHERE o.company_id = ? AND ${scope}
        GROUP BY a.playbook`,
       [thirtyDaysAgoIso, companyId, ...scopeParams],
+    ),
+    all<AllOutcomeRow>(
+      `SELECT a.playbook AS playbook, o.recovered_pence AS recovered_pence, o.detected_at AS detected_at
+       FROM action_outcomes o JOIN actions a ON a.id = o.action_id
+       WHERE o.company_id = ? AND ${scope}
+       ORDER BY o.detected_at ASC`,
+      [companyId, ...scopeParams],
     ),
     all<DecisionAggRow>(
       `SELECT a.playbook AS playbook, d.decision AS decision, COUNT(*) AS n
@@ -294,18 +325,36 @@ brainRoutes.get('/brain/pulse', requireAuth, async (c) => {
       )
     : 0;
 
-  // £ pulse metrics from aggregates
+  // £ pulse metrics from real aggregates across ALL allowed playbooks
   const isLive = (status: string) => status === 'open' || status === 'scheduled';
   let cashAtRiskPence = 0;
   let dormantAtRiskPence = 0;
+  let creditBreachAtRiskPence = 0;
+  let stockoutAtRiskPence = 0;
+  let marginAtRiskPence = 0;
+  let totalOpenImpactPence = 0;
   let openActionsCount = 0;
   let failedScheduledActions = 0;
+  const countsByStatus: Record<string, number> = {
+    open: 0,
+    approved: 0,
+    scheduled: 0,
+    done: 0,
+    dismissed: 0,
+    resolved: 0,
+  };
   for (const row of statusAgg) {
     failedScheduledActions += Number(row.failed);
+    countsByStatus[row.status] = (countsByStatus[row.status] ?? 0) + Number(row.n);
     if (!isLive(row.status)) continue;
     openActionsCount += Number(row.n);
-    if (row.playbook === 'overdue_invoices') cashAtRiskPence += Number(row.impact);
-    if (row.playbook === 'dormant_accounts') dormantAtRiskPence += Number(row.impact);
+    const impact = Number(row.impact);
+    totalOpenImpactPence += impact;
+    if (row.playbook === 'overdue_invoices') cashAtRiskPence += impact;
+    if (row.playbook === 'dormant_accounts') dormantAtRiskPence += impact;
+    if (row.playbook === 'credit_limit_breach') creditBreachAtRiskPence += impact;
+    if (row.playbook === 'stockout_risk') stockoutAtRiskPence += impact;
+    if (row.playbook === 'margin_erosion') marginAtRiskPence += impact;
   }
 
   let verifiedRecoveredTotalPence = 0;
@@ -317,7 +366,74 @@ brainRoutes.get('/brain/pulse', requireAuth, async (c) => {
     outcomesCount += Number(row.n);
   }
 
-  // Per-playbook feedback loop telemetry
+  let totalApprovedCount = 0;
+  let totalDismissedCount = 0;
+  for (const d of decisionAgg) {
+    if (d.decision === 'approve') totalApprovedCount += Number(d.n);
+    if (d.decision === 'dismiss') totalDismissedCount += Number(d.n);
+  }
+  const totalDecidedCount = totalApprovedCount + totalDismissedCount;
+  const overallApprovalRate =
+    totalDecidedCount > 0 ? Math.round((totalApprovedCount / totalDecidedCount) * 1000) / 1000 : null;
+
+  // Real weekly verified £ recovery series (from action_outcomes)
+  const recoveryByWeekMap = new Map<
+    string,
+    { totalPence: number; outcomesCount: number; byPlaybook: Partial<Record<PlaybookName, number>> }
+  >();
+  for (const out of allOutcomesForSeries) {
+    const wk = isoWeekMonday(out.detected_at);
+    const entry = recoveryByWeekMap.get(wk) ?? { totalPence: 0, outcomesCount: 0, byPlaybook: {} };
+    const amt = Number(out.recovered_pence);
+    entry.totalPence += amt;
+    entry.outcomesCount += 1;
+    entry.byPlaybook[out.playbook] = (entry.byPlaybook[out.playbook] ?? 0) + amt;
+    recoveryByWeekMap.set(wk, entry);
+  }
+  const recoveryByWeek = Array.from(recoveryByWeekMap.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .slice(-12)
+    .map(([weekStart, val]) => ({
+      week_start: weekStart,
+      recovered: penceToGbp(val.totalPence),
+      outcomes_count: val.outcomesCount,
+      by_playbook: Object.fromEntries(
+        Object.entries(val.byPlaybook).map(([pb, p]) => [pb, penceToGbp(p ?? 0)]),
+      ),
+    }));
+
+  // Per-playbook feedback loop telemetry (all 5 compiled playbooks)
+  const PLAYBOOK_META: Record<
+    PlaybookName,
+    { name: string; short_label: string; trigger: string }
+  > = {
+    overdue_invoices: {
+      name: 'Overdue Invoice Recovery',
+      short_label: 'Overdue',
+      trigger: `open_balance >= ${formatGbp(effectiveRules.overdue_invoices.config.min_balance_pence)} AND days_overdue >= ${effectiveRules.overdue_invoices.config.min_days_overdue}`,
+    },
+    dormant_accounts: {
+      name: 'Dormant Account Reactivation',
+      short_label: 'Dormant',
+      trigger: `days_silent >= ${effectiveRules.dormant_accounts.config.min_days_silent} AND avg_order >= ${formatGbp(effectiveRules.dormant_accounts.config.min_avg_order_pence)}`,
+    },
+    credit_limit_breach: {
+      name: 'Credit Limit Breach',
+      short_label: 'Credit',
+      trigger: `credit_utilisation >= ${effectiveRules.credit_limit_breach.config.min_utilization_pct}% AND exposure >= ${formatGbp(effectiveRules.credit_limit_breach.config.min_exposure_pence)}`,
+    },
+    stockout_risk: {
+      name: 'Stockout & Reorder Risk',
+      short_label: 'Stockout',
+      trigger: `reorder_point - stock_qty >= ${effectiveRules.stockout_risk.config.min_reorder_gap} (PO ${effectiveRules.stockout_risk.config.reorder_multiplier}x)`,
+    },
+    margin_erosion: {
+      name: 'Margin Erosion Alert',
+      short_label: 'Margin',
+      trigger: `gross_margin_pct < ${effectiveRules.margin_erosion.config.min_margin_pct}% AND sell_price >= ${formatGbp(effectiveRules.margin_erosion.config.min_sell_price_pence)}`,
+    },
+  };
+
   const buildLoop = (pb: PlaybookName) => {
     const rows = statusAgg.filter((r) => r.playbook === pb);
     const sumWhere = (pred: (status: string) => boolean, field: 'n' | 'impact') =>
@@ -329,21 +445,24 @@ brainRoutes.get('/brain/pulse', requireAuth, async (c) => {
     const decided = approved + dismissed;
     const verifiedPence = Number(outcomeAgg.find((o) => o.playbook === pb)?.total ?? 0);
 
-    const ruleCfg = pb === 'overdue_invoices' ? effectiveRules.overdue_invoices : effectiveRules.dormant_accounts;
-    const triggerText =
-      pb === 'overdue_invoices'
-        ? `open_balance >= ${formatGbp(effectiveRules.overdue_invoices.config.min_balance_pence)} AND days_overdue >= ${effectiveRules.overdue_invoices.config.min_days_overdue}`
-        : `days_silent >= ${effectiveRules.dormant_accounts.config.min_days_silent} AND avg_order >= ${formatGbp(effectiveRules.dormant_accounts.config.min_avg_order_pence)}`;
+    const ruleCfg = effectiveRules[pb];
+    const meta = PLAYBOOK_META[pb];
 
     return {
       id: pb,
-      name: pb === 'overdue_invoices' ? 'Overdue Invoice Recovery' : 'Dormant Account Reactivation',
+      name: meta.name,
+      short_label: meta.short_label,
       version: formatRuleVersion(ruleCfg),
       enabled: ruleCfg.enabled,
-      trigger: triggerText,
+      autonomy_tier: ruleCfg.autonomy_tier,
+      max_auto_impact_pence: ruleCfg.max_auto_impact_pence,
+      max_auto_daily: ruleCfg.max_auto_daily,
+      trigger: meta.trigger,
       open_count: sumWhere(isLive, 'n'),
       executed_count: sumWhere((st) => st === 'done' || st === 'resolved', 'n'),
       resolved_count: sumWhere((st) => st === 'resolved', 'n'),
+      approved_count: approved,
+      dismissed_count: dismissed,
       approval_rate: decided > 0 ? Math.round((approved / decided) * 1000) / 1000 : 0,
       dismiss_rate: decided > 0 ? Math.round((dismissed / decided) * 1000) / 1000 : 0,
       open_impact: penceToGbp(sumWhere(isLive, 'impact')),
@@ -495,11 +614,17 @@ brainRoutes.get('/brain/pulse', requireAuth, async (c) => {
       }
     : null;
 
-  const enabledRulesCount =
-    (effectiveRules.overdue_invoices.enabled ? 1 : 0) +
-    (effectiveRules.dormant_accounts.enabled ? 1 : 0);
+  const enabledRulesCount = allowedPlaybooks.filter((pb) => effectiveRules[pb].enabled).length;
+  const tier2PlaybooksCount = allowedPlaybooks.filter(
+    (pb) => effectiveRules[pb].enabled && effectiveRules[pb].autonomy_tier === 2,
+  ).length;
+  const autopilotPaused = companyRow[0]?.autopilotPaused ?? true;
 
   return sendGovernedJson(c, {
+    autopilot: {
+      paused: autopilotPaused,
+      tier2_playbooks: tier2PlaybooksCount,
+    },
     compiler_pipeline: {
       status: pipelineDegraded ? 'degraded' : 'healthy',
       frozen: freeze.frozen,
@@ -563,7 +688,9 @@ brainRoutes.get('/brain/pulse', requireAuth, async (c) => {
           code: '04',
           label: 'Playbooks',
           status: freeze.frozen || failedScheduledActions > 0 ? 'error' : enabledRulesCount > 0 ? 'ok' : 'idle',
-          metric: freeze.frozen ? 'Frozen by DQ gates' : `${enabledRulesCount}/2 active`,
+          metric: freeze.frozen
+            ? 'Frozen by DQ gates'
+            : `${enabledRulesCount}/${allowedPlaybooks.length} active`,
         },
         {
           id: 'verify',
@@ -577,13 +704,22 @@ brainRoutes.get('/brain/pulse', requireAuth, async (c) => {
     pulse: {
       cash_at_risk: penceToGbp(cashAtRiskPence),
       dormant_at_risk: penceToGbp(dormantAtRiskPence),
-      total_open_impact: penceToGbp(cashAtRiskPence + dormantAtRiskPence),
+      credit_breach_at_risk: penceToGbp(creditBreachAtRiskPence),
+      stockout_at_risk: penceToGbp(stockoutAtRiskPence),
+      margin_at_risk: penceToGbp(marginAtRiskPence),
+      total_open_impact: penceToGbp(totalOpenImpactPence),
       verified_recovered_total: penceToGbp(verifiedRecoveredTotalPence),
       verified_recovered_30d: penceToGbp(verifiedRecovered30dPence),
       open_actions_count: openActionsCount,
       open_tasks_count: openTasksCountRow[0]?.value ?? 0,
       failed_scheduled_actions: failedScheduledActions,
+      counts_by_status: countsByStatus,
+      decided_count: totalDecidedCount,
+      approved_count: totalApprovedCount,
+      dismissed_count: totalDismissedCount,
+      overall_approval_rate: overallApprovalRate,
     },
+    recovery_by_week: recoveryByWeek,
     loops,
     trends,
     payment_drift: paymentDrift,

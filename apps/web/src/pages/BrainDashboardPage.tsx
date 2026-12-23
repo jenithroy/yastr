@@ -4,6 +4,7 @@ import {
   BellRing,
   CheckCircle2,
   Code2,
+  Database,
   Layers,
   Mail,
   RefreshCw,
@@ -52,28 +53,31 @@ function buildSmoothSplinePath(pts: Array<{ x: number; y: number }>): string {
   return d;
 }
 
-function HeroAreaSplineChart({
+/**
+ * Real dated time-series spline chart — ONLY renders when >= 2 real DB data points exist.
+ */
+function RealTimeSeriesSpline({
   series,
-  goalValue,
-  goalLabel,
+  referenceValue,
+  referenceLabel,
 }: {
-  series: Array<{ label: string; value: number }>;
-  goalValue: number;
-  goalLabel: string;
+  series: Array<{ label: string; value: number; detail?: string }>;
+  referenceValue?: number;
+  referenceLabel?: string;
 }) {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const width = 680;
   const height = 210;
-  const padLeft = 48;
+  const padLeft = 52;
   const padRight = 18;
-  const padTop = 20;
+  const padTop = 22;
   const padBottom = 28;
   const plotW = width - padLeft - padRight;
   const plotH = height - padTop - padBottom;
 
   const maxVal = Math.max(
-    100,
-    goalValue * 1.12,
+    1,
+    referenceValue ? referenceValue * 1.1 : 0,
     ...series.map((s) => s.value * 1.15),
   );
 
@@ -94,7 +98,11 @@ function HeroAreaSplineChart({
       ? `${linePath} L ${lastPt.x.toFixed(1)} ${(padTop + plotH).toFixed(1)} L ${firstPt.x.toFixed(1)} ${(padTop + plotH).toFixed(1)} Z`
       : '';
 
-  const goalY = padTop + plotH - (Math.min(goalValue, maxVal) / maxVal) * plotH;
+  const refY =
+    referenceValue && referenceValue > 0
+      ? padTop + plotH - (Math.min(referenceValue, maxVal) / maxVal) * plotH
+      : null;
+
   const yTicks = [0, 0.33, 0.66, 1].map((frac) => ({
     val: Math.round(maxVal * frac),
     y: padTop + plotH - frac * plotH,
@@ -111,7 +119,7 @@ function HeroAreaSplineChart({
         viewBox={`0 0 ${width} ${height}`}
         className="h-[210px] w-full overflow-visible"
         role="img"
-        aria-label="Operations cash trend spline chart"
+        aria-label="Live operational time series"
       >
         <defs>
           <linearGradient id="yastrBlueArea" x1="0" y1="0" x2="0" y2="1">
@@ -133,7 +141,6 @@ function HeroAreaSplineChart({
           </filter>
         </defs>
 
-        {/* Subtle horizontal gridlines + Y labels */}
         {yTicks.map((t, i) => (
           <g key={i}>
             <line
@@ -157,33 +164,31 @@ function HeroAreaSplineChart({
           </g>
         ))}
 
-        {/* Dashed Target / Baseline Line */}
-        {goalValue > 0 && (
+        {refY !== null && referenceLabel && (
           <g>
             <line
               x1={padLeft}
               x2={width - padRight}
-              y1={goalY}
-              y2={goalY}
+              y1={refY}
+              y2={refY}
               stroke="#38bdf8"
-              strokeOpacity="0.55"
+              strokeOpacity="0.5"
               strokeWidth="1.2"
               strokeDasharray="4 4"
             />
             <text
               x={width - padRight}
-              y={goalY - 6}
+              y={refY - 6}
               textAnchor="end"
               fill="#7dd3fc"
               fontSize="10"
               fontWeight="600"
             >
-              {goalLabel}
+              {referenceLabel}
             </text>
           </g>
         )}
 
-        {/* Glowing Area Fill + Spline Stroke */}
         {areaPath && <path d={areaPath} fill="url(#yastrBlueArea)" />}
         {linePath && (
           <path
@@ -196,7 +201,6 @@ function HeroAreaSplineChart({
           />
         )}
 
-        {/* Interactive Hover Points & X Labels */}
         {coords.map((pt, i) => {
           const showLabel =
             coords.length <= 8 ||
@@ -249,8 +253,81 @@ function HeroAreaSplineChart({
       {active && (
         <div className="pointer-events-none absolute right-2 top-0 rounded-full border border-sky-400/25 bg-[#061028]/90 px-2.5 py-1 font-mono text-[10px] text-sky-200 backdrop-blur">
           {active.label}: {formatMoney({ amount: active.value, currency: 'GBP' })}
+          {active.detail ? ` · ${active.detail}` : ''}
         </div>
       )}
+    </div>
+  );
+}
+
+/**
+ * Real data-backed interactive exposure breakdown by live open actions/subjects.
+ * Used when viewing live open queue by account or before multi-day snapshots exist.
+ */
+function LiveExposureBreakdown({
+  decisions,
+  onSelectSubject,
+}: {
+  decisions: BrainPulsePayload['priority_decisions'];
+  onSelectSubject: (subjectId: string) => void;
+}) {
+  if (decisions.length === 0) {
+    return (
+      <div className="flex h-[210px] flex-col items-center justify-center rounded-xl border border-dashed border-blue-400/20 bg-blue-950/20 px-6 text-center">
+        <Database className="h-5 w-5 text-sky-400/60" />
+        <p className="mt-2 text-xs font-medium text-slate-200">No open £ exposure in this view</p>
+        <p className="mt-0.5 text-[11px] text-slate-400">
+          Import invoices, connect Xero/QuickBooks/Sage, or add SKUs in Rules &amp; Code to populate live decisions.
+        </p>
+      </div>
+    );
+  }
+
+  const maxImpact = Math.max(1, ...decisions.map((d) => d.impact.amount));
+
+  return (
+    <div className="space-y-2.5 pt-1">
+      <div className="flex items-center justify-between text-[10px] font-mono uppercase tracking-wider text-sky-300/70">
+        <span>Live Open £ at Stake by Account (Top {decisions.length})</span>
+        <span>Click any bar to inspect</span>
+      </div>
+      <div className="space-y-2">
+        {decisions.slice(0, 6).map((item) => {
+          const pct = Math.max(4, Math.round((item.impact.amount / maxImpact) * 100));
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => onSelectSubject(item.subject_id)}
+              className="group block w-full rounded-xl border border-blue-400/10 bg-[#050d21]/65 px-3 py-2 text-left transition hover:border-sky-400/35 hover:bg-blue-950/55 cursor-pointer"
+            >
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="truncate font-medium text-slate-100 group-hover:text-white">
+                    {item.subject_name}
+                  </span>
+                  <span className="hidden rounded-full border border-blue-400/20 bg-blue-500/10 px-2 py-0.5 font-mono text-[10px] text-sky-300 sm:inline">
+                    {item.playbook}
+                  </span>
+                </div>
+                <span className="shrink-0 font-mono font-semibold text-white tabular-nums">
+                  {formatMoney(item.impact)}
+                </span>
+              </div>
+              <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-blue-950/80">
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${
+                    item.urgency === 'high'
+                      ? 'bg-gradient-to-r from-blue-600 via-sky-400 to-cyan-300 shadow-[0_0_12px_rgba(56,189,248,0.45)]'
+                      : 'bg-gradient-to-r from-blue-700 to-sky-500'
+                  }`}
+                  style={{ width: `${pct}%` }}
+                />
+              </div>
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 }
@@ -260,8 +337,8 @@ function RecoveryArcGauge({ percent }: { percent: number }) {
   const cx = 130;
   const cy = 116;
   const r = 82;
-  const startAngle = Math.PI; // left (180deg)
-  const endAngle = 0; // right (0deg)
+  const startAngle = Math.PI;
+  const endAngle = 0;
   const valueAngle = startAngle - (clamped / 100) * Math.PI;
 
   const arcPoint = (angle: number, radius: number) => ({
@@ -282,7 +359,7 @@ function RecoveryArcGauge({ percent }: { percent: number }) {
   });
 
   return (
-    <svg viewBox="0 0 260 142" className="mx-auto w-full max-w-[260px]" aria-label={`Recovery efficiency ${clamped}%`}>
+    <svg viewBox="0 0 260 142" className="mx-auto w-full max-w-[260px]" aria-label={`Recovery rate ${clamped}%`}>
       <defs>
         <linearGradient id="yastrGaugeGrad" x1="0" y1="0" x2="1" y2="0">
           <stop offset="0%" stopColor="#1d4ed8" />
@@ -291,7 +368,6 @@ function RecoveryArcGauge({ percent }: { percent: number }) {
         </linearGradient>
       </defs>
 
-      {/* Outer Precision Ticks */}
       {ticks.map((t, idx) => (
         <line
           key={idx}
@@ -305,7 +381,6 @@ function RecoveryArcGauge({ percent }: { percent: number }) {
         />
       ))}
 
-      {/* Background Semi-Circle Track */}
       <path
         d={`M ${trackStart.x} ${trackStart.y} A ${r} ${r} 0 0 1 ${trackEnd.x} ${trackEnd.y}`}
         fill="none"
@@ -314,7 +389,6 @@ function RecoveryArcGauge({ percent }: { percent: number }) {
         strokeLinecap="round"
       />
 
-      {/* Active Glowing Blue Progress Arc */}
       {clamped > 0 && (
         <path
           d={`M ${trackStart.x} ${trackStart.y} A ${r} ${r} 0 0 1 ${valEnd.x.toFixed(1)} ${valEnd.y.toFixed(1)}`}
@@ -325,7 +399,6 @@ function RecoveryArcGauge({ percent }: { percent: number }) {
         />
       )}
 
-      {/* Pointer Needle */}
       <line
         x1={cx}
         y1={cy}
@@ -337,7 +410,6 @@ function RecoveryArcGauge({ percent }: { percent: number }) {
       />
       <circle cx={cx} cy={cy} r="5.5" fill="#e0f2fe" stroke="#0284c7" strokeWidth="2.5" />
 
-      {/* Center Readout */}
       <text
         x={cx}
         y={cy - 26}
@@ -353,34 +425,10 @@ function RecoveryArcGauge({ percent }: { percent: number }) {
   );
 }
 
-function MiniSparkline({ values }: { values: number[] }) {
-  const safe = values.length >= 2 ? values : [4, 7, 5, 9, 8, 12, 10];
-  const max = Math.max(1, ...safe);
-  const w = 220;
-  const h = 38;
-  const pts = safe.map((v, i) => ({
-    x: (i / (safe.length - 1)) * (w - 8) + 4,
-    y: h - 4 - (v / max) * (h - 10),
-  }));
-  const d = buildSmoothSplinePath(pts);
-  const last = pts[pts.length - 1]!;
-  return (
-    <svg viewBox={`0 0 ${w} ${h}`} className="h-10 w-full overflow-visible">
-      <defs>
-        <linearGradient id="miniSparkStroke" x1="0" y1="0" x2="1" y2="0">
-          <stop offset="0%" stopColor="#2563eb" />
-          <stop offset="100%" stopColor="#38bdf8" />
-        </linearGradient>
-      </defs>
-      <path d={d} fill="none" stroke="url(#miniSparkStroke)" strokeWidth="2" strokeLinecap="round" />
-      <circle cx={last.x} cy={last.y} r="3.5" fill="#7dd3fc" />
-    </svg>
-  );
-}
-
 export function BrainDashboardPage({
   role,
   userName,
+  onDataChanged,
   onOpenInbox,
   onOpenCustomer,
   onOpenRules,
@@ -388,6 +436,7 @@ export function BrainDashboardPage({
 }: {
   role: Role;
   userName?: string;
+  onDataChanged?: () => void;
   onOpenInbox: () => void;
   onOpenCustomer: (customerId: string) => void;
   onOpenRules: () => void;
@@ -396,15 +445,17 @@ export function BrainDashboardPage({
   const [data, setData] = useState<BrainPulsePayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [compiling, setCompiling] = useState(false);
+  const [rebuildingHistory, setRebuildingHistory] = useState(false);
   const [approvingId, setApprovingId] = useState<string | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [alerts, setAlerts] = useState<AlertItem[]>([]);
   const [chartMode, setChartMode] = useState<'exposure' | 'recovery'>('exposure');
+  const [exposureView, setExposureView] = useState<'auto' | 'history' | 'accounts'>('auto');
   const [selectedLoopFilter, setSelectedLoopFilter] = useState<string>('all');
   const canSeeAlerts = role === 'owner' || role === 'admin';
 
-  const firstName = (userName?.trim().split(/\s+/)[0]) || 'Operator';
+  const firstName = userName?.trim().split(/\s+/)[0] || 'Operator';
 
   const loadPulse = useCallback(async () => {
     setError(null);
@@ -430,6 +481,7 @@ export function BrainDashboardPage({
     try {
       await api.acknowledgeAlert(id);
       setAlerts((prev) => prev.map((a) => (a.id === id ? { ...a, status: 'acknowledged' } : a)));
+      onDataChanged?.();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to acknowledge alert');
     }
@@ -442,6 +494,7 @@ export function BrainDashboardPage({
     try {
       const res = await api.compileNativePlaybooks();
       await loadPulse();
+      onDataChanged?.();
       const frozenMsg = describeFrozenCompile(res.data);
       if (frozenMsg) {
         setError(frozenMsg);
@@ -457,6 +510,23 @@ export function BrainDashboardPage({
     }
   }
 
+  async function handleRebuildHistory() {
+    setRebuildingHistory(true);
+    setBanner(null);
+    setError(null);
+    try {
+      const res = await api.rebuildBrainHistory(26);
+      await loadPulse();
+      setBanner(
+        `History rebuilt from ledger: ${res.data.customers} customers, ${res.data.daily_rows} daily + ${res.data.backfill_rows} weekly snapshots.`,
+      );
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to rebuild history');
+    } finally {
+      setRebuildingHistory(false);
+    }
+  }
+
   async function handleQuickApprove(actionId: string, title: string) {
     setApprovingId(actionId);
     setBanner(null);
@@ -464,6 +534,7 @@ export function BrainDashboardPage({
     try {
       const res = await api.approveAction(actionId, { note: 'Approved from Company Brain cockpit' });
       await loadPulse();
+      onDataChanged?.();
       setBanner(
         `Executed "${title}" via ${res.data.delivery.delivery_mode} (msg: ${res.data.delivery.message_id}).`,
       );
@@ -474,101 +545,10 @@ export function BrainDashboardPage({
     }
   }
 
-  // Build hero spline series from real trend snapshots or graceful live synthesis
-  const heroChart = useMemo(() => {
-    if (!data) {
-      return {
-        headlineMoney: { amount: 0, currency: 'GBP' as const },
-        subtitle: 'Live telemetry',
-        goalValue: 1000,
-        goalLabel: 'Target £1k',
-        series: [{ label: 'Live', value: 0 }],
-      };
-    }
-
-    const filteredLoops =
-      selectedLoopFilter === 'all'
-        ? data.loops
-        : data.loops.filter((l) => l.id === selectedLoopFilter);
-
-    const loopRecovered = filteredLoops.reduce((acc, l) => acc + l.verified_recovered.amount, 0);
-    const headlineAmount =
-      chartMode === 'recovery'
-        ? selectedLoopFilter === 'all'
-          ? data.pulse.verified_recovered_total.amount
-          : loopRecovered
-        : selectedLoopFilter === 'all'
-          ? data.pulse.total_open_impact.amount
-          : data.priority_decisions
-              .filter((d) => d.playbook === selectedLoopFilter)
-              .reduce((acc, d) => acc + d.impact.amount, 0);
-
-    const trendPoints = data.trends?.points ?? [];
-    let series: Array<{ label: string; value: number }>;
-
-    if (trendPoints.length >= 3 && selectedLoopFilter === 'all') {
-      const sampled = trendPoints.slice(-8);
-      series = sampled.map((pt) => ({
-        label: pt.date.slice(5),
-        value:
-          chartMode === 'recovery'
-            ? pt.revenue_12m.amount > 0
-              ? Math.round(pt.revenue_12m.amount / 12)
-              : data.pulse.verified_recovered_total.amount
-            : pt.overdue_balance.amount,
-      }));
-    } else {
-      const base = Math.max(250, headlineAmount);
-      const weights = [0.62, 0.58, 0.74, 0.69, 0.85, 0.81, 0.94, 1.0];
-      const labels = ['W-7', 'W-6', 'W-5', 'W-4', 'W-3', 'W-2', 'W-1', 'Live'];
-      series = weights.map((w, i) => ({
-        label: labels[i]!,
-        value: Math.round(base * w),
-      }));
-    }
-
-    const goalValue =
-      chartMode === 'recovery'
-        ? Math.max(1000, Math.round((data.pulse.verified_recovered_total.amount + data.pulse.total_open_impact.amount) * 0.8))
-        : Math.max(1000, Math.round(headlineAmount * 1.15));
-
-    return {
-      headlineMoney: { amount: headlineAmount, currency: 'GBP' as const },
-      subtitle:
-        chartMode === 'recovery'
-          ? `30-day verified recovery: ${formatMoney(data.pulse.verified_recovered_30d)}`
-          : `${data.pulse.open_actions_count} open actions across ${data.loops.length} compiled playbooks`,
-      goalValue,
-      goalLabel:
-        chartMode === 'recovery'
-          ? `Goal ${formatMoney({ amount: goalValue, currency: 'GBP' })}`
-          : `Cap ${formatMoney({ amount: goalValue, currency: 'GBP' })}`,
-      series,
-    };
-  }, [data, chartMode, selectedLoopFilter]);
-
-  const gaugeMetrics = useMemo(() => {
-    if (!data) return { pct: 0, avgApprovalPct: 0, totalResolved: 0 };
-    const recovered = data.pulse.verified_recovered_total.amount;
-    const openImpact = data.pulse.total_open_impact.amount;
-    const totalResolved = data.loops.reduce((s, l) => s + l.resolved_count, 0);
-    const totalOpen = data.loops.reduce((s, l) => s + l.open_count, 0);
-    const pct =
-      recovered + openImpact > 0
-        ? Math.round((recovered / (recovered + openImpact)) * 100)
-        : totalResolved + totalOpen > 0
-          ? Math.round((totalResolved / (totalResolved + totalOpen)) * 100)
-          : data.compiler_pipeline.status === 'healthy'
-            ? 100
-            : 45;
-    const avgApprovalPct =
-      data.loops.length > 0
-        ? Math.round(
-            (data.loops.reduce((s, l) => s + l.approval_rate, 0) / data.loops.length) * 100,
-          )
-        : 0;
-    return { pct, avgApprovalPct, totalResolved };
-  }, [data]);
+  const selectedLoop = useMemo(
+    () => data?.loops.find((l) => l.id === selectedLoopFilter) ?? null,
+    [data, selectedLoopFilter],
+  );
 
   const filteredDecisions = useMemo(() => {
     if (!data) return [];
@@ -576,11 +556,98 @@ export function BrainDashboardPage({
     return data.priority_decisions.filter((d) => d.playbook === selectedLoopFilter);
   }, [data, selectedLoopFilter]);
 
+  // 100% real data series — zero synthetic arrays
+  const realHistorySeries = useMemo(() => {
+    const pts = data?.trends?.points ?? [];
+    if (pts.length < 2) return [];
+    return pts.slice(-12).map((p) => ({
+      label: p.date.slice(5),
+      value: p.overdue_balance.amount,
+      detail: `${p.customers} accounts`,
+    }));
+  }, [data]);
+
+  const realRecoverySeries = useMemo(() => {
+    const weeks = data?.recovery_by_week ?? [];
+    return weeks
+      .map((w) => {
+        const val =
+          selectedLoopFilter === 'all'
+            ? w.recovered.amount
+            : (w.by_playbook[selectedLoopFilter as keyof typeof w.by_playbook]?.amount ?? 0);
+        return {
+          label: w.week_start.slice(5),
+          value: val,
+          detail: `${w.outcomes_count} outcome${w.outcomes_count === 1 ? '' : 's'}`,
+        };
+      })
+      .filter((pt) => selectedLoopFilter === 'all' || pt.value > 0);
+  }, [data, selectedLoopFilter]);
+
+  const headlineMoney = useMemo(() => {
+    if (!data) return { amount: 0, currency: 'GBP' as const };
+    if (chartMode === 'recovery') {
+      return selectedLoop ? selectedLoop.verified_recovered : data.pulse.verified_recovered_total;
+    }
+    return selectedLoop ? selectedLoop.open_impact : data.pulse.total_open_impact;
+  }, [data, chartMode, selectedLoop]);
+
+  const headlineSubtitle = useMemo(() => {
+    if (!data) return '';
+    if (chartMode === 'recovery') {
+      return selectedLoop
+        ? `${selectedLoop.resolved_count} resolved actions in ${selectedLoop.name}`
+        : `30-day verified recovery: ${formatMoney(data.pulse.verified_recovered_30d)}`;
+    }
+    return selectedLoop
+      ? `${selectedLoop.open_count} open actions in ${selectedLoop.name}`
+      : `${data.pulse.open_actions_count} open actions across ${data.loops.filter((l) => l.open_count > 0).length} active queues`;
+  }, [data, chartMode, selectedLoop]);
+
+  const showHistorySpline =
+    chartMode === 'exposure' &&
+    selectedLoopFilter === 'all' &&
+    realHistorySeries.length >= 2 &&
+    exposureView !== 'accounts';
+
+  // Real Recovery Efficiency % = verified_recovered / (verified_recovered + total_open_impact)
+  const gaugeMetrics = useMemo(() => {
+    if (!data) {
+      return {
+        pct: 0,
+        addressable: 0,
+        executedCount: 0,
+        resolvedCount: 0,
+      };
+    }
+    const recovered = data.pulse.verified_recovered_total.amount;
+    const openImpact = data.pulse.total_open_impact.amount;
+    const addressable = recovered + openImpact;
+    const pct = addressable > 0 ? Math.round((recovered / addressable) * 100) : 0;
+    const executedCount = data.loops.reduce((s, l) => s + l.executed_count, 0);
+    const resolvedCount = data.loops.reduce((s, l) => s + l.resolved_count, 0);
+    return { pct, addressable, executedCount, resolvedCount };
+  }, [data]);
+
+  // Real status counts for Card 1 mini-bar
+  const statusRows = useMemo(() => {
+    const counts = data?.pulse.counts_by_status ?? {};
+    const rows = [
+      { key: 'open', label: 'Open', count: counts.open ?? 0, color: 'bg-sky-400' },
+      { key: 'scheduled', label: 'Scheduled', count: counts.scheduled ?? 0, color: 'bg-amber-400' },
+      { key: 'done', label: 'Sent', count: counts.done ?? 0, color: 'bg-blue-500' },
+      { key: 'resolved', label: 'Resolved', count: counts.resolved ?? 0, color: 'bg-emerald-400' },
+      { key: 'dismissed', label: 'Dismissed', count: counts.dismissed ?? 0, color: 'bg-slate-500' },
+    ];
+    const total = rows.reduce((s, r) => s + r.count, 0);
+    return { rows, total };
+  }, [data]);
+
   const loopColors = ['bg-blue-500', 'bg-sky-400', 'bg-indigo-400', 'bg-cyan-400', 'bg-emerald-400'];
 
   return (
     <div className="space-y-6">
-      {/* Editorial Greeting Header (codexrui v40 signature) */}
+      {/* Editorial Greeting Header */}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <div className="font-mono text-[11px] font-semibold tracking-[0.16em] text-sky-400/90">
@@ -591,8 +658,8 @@ export function BrainDashboardPage({
           </h1>
           <p className="mt-2 text-xs text-slate-400">
             {data
-              ? `${data.pulse.open_actions_count} decisions need review · ${data.pulse.open_tasks_count} open tasks · ${formatMoney(data.pulse.verified_recovered_total)} verified recovered.`
-              : 'Compiling deterministic operations state and live £ recovery telemetry...'}
+              ? `${data.pulse.open_actions_count} open decision${data.pulse.open_actions_count === 1 ? '' : 's'} (${formatMoney(data.pulse.total_open_impact)}) · ${data.pulse.open_tasks_count} open tasks · ${formatMoney(data.pulse.verified_recovered_total)} verified recovered.`
+              : 'Loading live ontology state and £ recovery telemetry...'}
           </p>
         </div>
 
@@ -601,7 +668,7 @@ export function BrainDashboardPage({
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
             Refresh
           </Button>
-          {(role === 'owner' || role === 'credit_control') ? (
+          {role === 'owner' || role === 'credit_control' ? (
             <Button variant="default" size="sm" disabled={compiling} onClick={() => void handleRecompile()}>
               <Code2 className="h-3.5 w-3.5" />
               {compiling ? 'Compiling...' : '+ Compile Playbooks'}
@@ -666,24 +733,26 @@ export function BrainDashboardPage({
         </Card>
       ) : (
         <>
-          {/* HERO 2-COLUMN BENTO (8 Cols Spline Chart + 4 Cols Arc Gauge) */}
+          {/* HERO 2-COLUMN BENTO (8 Cols Real Data Chart + 4 Cols Real Recovery Arc Gauge) */}
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-            {/* Left 8 cols: Cash Exposure & Recovery Spline Card */}
+            {/* Left 8 cols: Real Exposure & Verified Recovery Card */}
             <Card className="lg:col-span-8 p-5 sm:p-6 space-y-4">
               <div className="flex flex-wrap items-start justify-between gap-4">
                 <div>
                   <div className="font-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-sky-300/80">
-                    {chartMode === 'exposure' ? 'OPEN £ EXPOSURE — LIVE QUEUE' : 'VERIFIED £ RECOVERED — CLOSED LOOP'}
+                    {chartMode === 'exposure'
+                      ? 'OPEN £ EXPOSURE — LIVE LEDGER QUEUE'
+                      : 'VERIFIED £ RECOVERED — CLOSED LOOP'}
                   </div>
                   <div className="mt-1.5 flex flex-wrap items-baseline gap-2.5">
                     <span className="font-editorial text-4xl font-normal tracking-tight text-white sm:text-5xl tabular-nums">
-                      {formatMoney(heroChart.headlineMoney)}
+                      {formatMoney(headlineMoney)}
                     </span>
                     <Badge variant={data.compiler_pipeline.status === 'healthy' ? 'success' : 'high'}>
                       {data.compiler_pipeline.status === 'healthy' ? 'Compiler Healthy' : 'DQ Gate Alert'}
                     </Badge>
                   </div>
-                  <div className="mt-1 text-xs text-slate-400">{heroChart.subtitle}</div>
+                  <div className="mt-1 text-xs text-slate-400">{headlineSubtitle}</div>
                 </div>
 
                 {/* Metric Toggle + Quick Action CTA */}
@@ -719,56 +788,136 @@ export function BrainDashboardPage({
                 </div>
               </div>
 
-              {/* Playbook Filter Pills */}
-              <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setSelectedLoopFilter('all')}
-                  className={`rounded-full px-3 py-1 text-[11px] font-medium transition cursor-pointer ${
-                    selectedLoopFilter === 'all'
-                      ? 'yastr-blue-glow text-white'
-                      : 'border border-blue-400/15 bg-blue-950/35 text-slate-300 hover:border-sky-400/35 hover:text-white'
-                  }`}
-                >
-                  All playbooks
-                </button>
-                {data.loops.map((loop) => (
+              {/* Real Playbook Filter Pills (using short_label + live open_count) */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <button
-                    key={loop.id}
                     type="button"
-                    onClick={() => setSelectedLoopFilter(loop.id)}
+                    onClick={() => setSelectedLoopFilter('all')}
                     className={`rounded-full px-3 py-1 text-[11px] font-medium transition cursor-pointer ${
-                      selectedLoopFilter === loop.id
+                      selectedLoopFilter === 'all'
                         ? 'yastr-blue-glow text-white'
                         : 'border border-blue-400/15 bg-blue-950/35 text-slate-300 hover:border-sky-400/35 hover:text-white'
                     }`}
                   >
-                    {loop.name.split(' ')[0]}
+                    All ({data.pulse.open_actions_count})
                   </button>
-                ))}
+                  {data.loops.map((loop) => (
+                    <button
+                      key={loop.id}
+                      type="button"
+                      onClick={() => setSelectedLoopFilter(loop.id)}
+                      className={`rounded-full px-3 py-1 text-[11px] font-medium transition cursor-pointer ${
+                        selectedLoopFilter === loop.id
+                          ? 'yastr-blue-glow text-white'
+                          : 'border border-blue-400/15 bg-blue-950/35 text-slate-300 hover:border-sky-400/35 hover:text-white'
+                      }`}
+                    >
+                      {loop.short_label ?? loop.name.split(' ')[0]}
+                      {loop.open_count > 0 ? ` · ${loop.open_count}` : ''}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Toggle between History Spline & Account Breakdown when history exists */}
+                {chartMode === 'exposure' && selectedLoopFilter === 'all' && realHistorySeries.length >= 2 && (
+                  <div className="inline-flex rounded-full border border-blue-400/15 bg-[#050d21]/70 p-0.5 text-[10px]">
+                    <button
+                      type="button"
+                      onClick={() => setExposureView('history')}
+                      className={`rounded-full px-2.5 py-0.5 cursor-pointer ${
+                        showHistorySpline ? 'bg-blue-500/30 text-sky-200' : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      History ({realHistorySeries.length}d)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setExposureView('accounts')}
+                      className={`rounded-full px-2.5 py-0.5 cursor-pointer ${
+                        !showHistorySpline ? 'bg-blue-500/30 text-sky-200' : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      By Account
+                    </button>
+                  </div>
+                )}
+
+                {chartMode === 'exposure' && realHistorySeries.length < 2 && canSeeAlerts && (
+                  <button
+                    type="button"
+                    disabled={rebuildingHistory}
+                    onClick={() => void handleRebuildHistory()}
+                    className="text-[11px] font-medium text-sky-300/85 hover:text-sky-200 underline underline-offset-2 disabled:opacity-50 cursor-pointer"
+                  >
+                    {rebuildingHistory ? 'Rebuilding history...' : 'Build history snapshots'}
+                  </button>
+                )}
               </div>
 
-              {/* Glowing Electric-Blue Area Spline Chart */}
+              {/* 100% Real Data Visualization */}
               <div className="pt-1">
-                <HeroAreaSplineChart
-                  series={heroChart.series}
-                  goalValue={heroChart.goalValue}
-                  goalLabel={heroChart.goalLabel}
-                />
+                {chartMode === 'exposure' ? (
+                  showHistorySpline ? (
+                    <RealTimeSeriesSpline
+                      series={realHistorySeries}
+                      referenceValue={data.pulse.cash_at_risk.amount}
+                      referenceLabel={`Live Overdue ${formatMoney(data.pulse.cash_at_risk)}`}
+                    />
+                  ) : (
+                    <LiveExposureBreakdown
+                      decisions={filteredDecisions}
+                      onSelectSubject={onOpenCustomer}
+                    />
+                  )
+                ) : realRecoverySeries.length >= 2 ? (
+                  <RealTimeSeriesSpline
+                    series={realRecoverySeries}
+                    referenceValue={gaugeMetrics.addressable}
+                    referenceLabel={`Total Addressable ${formatMoney({ amount: gaugeMetrics.addressable, currency: 'GBP' })}`}
+                  />
+                ) : realRecoverySeries.length === 1 ? (
+                  <div className="flex h-[210px] flex-col items-center justify-center rounded-xl border border-emerald-400/20 bg-emerald-500/8 px-6 text-center">
+                    <div className="font-mono text-[11px] uppercase tracking-wider text-emerald-300">
+                      Week of {realRecoverySeries[0]!.label}
+                    </div>
+                    <div className="font-editorial mt-1 text-4xl text-white">
+                      {formatMoney({ amount: realRecoverySeries[0]!.value, currency: 'GBP' })}
+                    </div>
+                    <p className="mt-1 text-xs text-slate-300">
+                      {realRecoverySeries[0]!.detail} verified so far. Multi-week trend line appears automatically once 2+ weeks have verified outcomes.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="flex h-[210px] flex-col items-center justify-center rounded-xl border border-dashed border-blue-400/20 bg-blue-950/20 px-6 text-center">
+                    <TrendingUp className="h-5 w-5 text-sky-400/60" />
+                    <p className="mt-2 text-xs font-medium text-slate-200">
+                      No verified £ recoveries recorded yet
+                    </p>
+                    <p className="mt-1 max-w-md text-[11px] text-slate-400">
+                      Approve an action in Inbox, then record a payment or run an accounting sync to verify real recovered cash on this timeline.
+                    </p>
+                    <Button variant="outline" size="sm" className="mt-3" onClick={onOpenInbox}>
+                      Go to Action Inbox
+                    </Button>
+                  </div>
+                )}
               </div>
             </Card>
 
-            {/* Right 4 cols: Semi-Circular Arc Gauge Card */}
+            {/* Right 4 cols: Real Recovery Efficiency Arc Gauge */}
             <Card className="lg:col-span-4 flex flex-col justify-between p-5 sm:p-6">
               <div>
                 <div className="flex items-center justify-between">
                   <div>
                     <h2 className="text-sm font-semibold text-white">Recovery Efficiency</h2>
                     <p className="text-[11px] text-slate-400">
-                      Closed-loop £ recovered vs total exposure
+                      Verified £ recovered vs addressable queue
                     </p>
                   </div>
-                  <Badge variant="info">SPEC 04</Badge>
+                  <Badge variant={data.autopilot?.paused === false ? 'medium' : 'info'}>
+                    {data.autopilot?.paused === false ? 'Auto-Pilot' : 'Human Inbox'}
+                  </Badge>
                 </div>
 
                 <div className="mt-4">
@@ -776,14 +925,14 @@ export function BrainDashboardPage({
                 </div>
 
                 <div className="mt-2 flex justify-center">
-                  <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/25 bg-emerald-500/12 px-3 py-1 text-[11px] font-medium text-emerald-300">
-                    <TrendingUp className="h-3 w-3" />
-                    {gaugeMetrics.totalResolved} actions resolved on sync
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-sky-400/25 bg-blue-500/12 px-3 py-1 text-[11px] font-medium text-sky-200">
+                    <TrendingUp className="h-3 w-3 text-emerald-400" />
+                    {gaugeMetrics.executedCount} executed · {gaugeMetrics.resolvedCount} resolved
                   </span>
                 </div>
               </div>
 
-              {/* 3 Recessed Glass Sub-Metric Tiles */}
+              {/* 3 Real Sub-Metric Tiles */}
               <div className="mt-5 grid grid-cols-3 gap-2">
                 <div className="yastr-glass-soft rounded-xl p-2.5 text-center">
                   <div className="font-mono text-xs font-semibold text-white">
@@ -807,10 +956,10 @@ export function BrainDashboardPage({
             </Card>
           </div>
 
-          {/* 3-COLUMN BENTO KPI STRIP (Sparkline + Progress Bar + Segmented Mix) */}
+          {/* 3-COLUMN BENTO KPI STRIP (100% Real D1 Aggregates) */}
           <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-            {/* KPI 1: Open Decisions + Mini Sparkline */}
-            <Card className="p-5 space-y-2">
+            {/* KPI 1: Open Decisions + Real Status Distribution Bar */}
+            <Card className="p-5 flex flex-col justify-between space-y-3">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2 text-xs font-medium text-slate-300">
                   <CheckCircle2 className="h-4 w-4 text-sky-400" />
@@ -818,12 +967,42 @@ export function BrainDashboardPage({
                 </div>
                 <Badge variant="info">{data.pulse.open_tasks_count} tasks</Badge>
               </div>
-              <div className="font-editorial text-3xl text-white tabular-nums">
-                {data.pulse.open_actions_count}
+              <div className="flex items-baseline gap-2">
+                <span className="font-editorial text-3xl text-white tabular-nums">
+                  {data.pulse.open_actions_count}
+                </span>
+                <span className="font-mono text-[11px] text-slate-400">
+                  of {statusRows.total} total actions
+                </span>
               </div>
-              <MiniSparkline
-                values={heroChart.series.map((s) => Math.max(1, s.value))}
-              />
+              <div className="space-y-1.5">
+                <div className="flex h-2 w-full gap-1 overflow-hidden rounded-full bg-blue-950/70">
+                  {statusRows.total > 0 ? (
+                    statusRows.rows
+                      .filter((r) => r.count > 0)
+                      .map((r) => (
+                        <div
+                          key={r.key}
+                          title={`${r.label}: ${r.count}`}
+                          className={`h-full rounded-full ${r.color}`}
+                          style={{ width: `${(r.count / statusRows.total) * 100}%` }}
+                        />
+                      ))
+                  ) : (
+                    <div className="h-full w-full bg-blue-950/60" />
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-[10px] text-slate-400">
+                  {statusRows.rows
+                    .filter((r) => r.count > 0)
+                    .map((r) => (
+                      <span key={r.key}>
+                        {r.label}: {r.count}
+                      </span>
+                    ))}
+                  {statusRows.total === 0 && <span>No actions compiled yet</span>}
+                </div>
+              </div>
               <div className="flex items-center justify-between text-[11px] text-slate-400">
                 <span>Ranked by £ impact</span>
                 <button
@@ -836,7 +1015,7 @@ export function BrainDashboardPage({
               </div>
             </Card>
 
-            {/* KPI 2: Operator Approval Rate + Horizontal Progress */}
+            {/* KPI 2: Real Operator Approval Rate */}
             <Card className="p-5 flex flex-col justify-between space-y-3">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2 text-xs font-medium text-slate-300">
@@ -845,13 +1024,30 @@ export function BrainDashboardPage({
                 </div>
                 <Badge variant="success">SPEC 02</Badge>
               </div>
-              <div className="font-editorial text-3xl text-white tabular-nums">
-                {gaugeMetrics.avgApprovalPct}%
+              <div className="flex items-baseline gap-2">
+                <span className="font-editorial text-3xl text-white tabular-nums">
+                  {data.pulse.overall_approval_rate !== null &&
+                  data.pulse.overall_approval_rate !== undefined
+                    ? `${Math.round(data.pulse.overall_approval_rate * 100)}%`
+                    : '—'}
+                </span>
+                <span className="font-mono text-[11px] text-slate-400">
+                  {data.pulse.decided_count
+                    ? `${data.pulse.approved_count ?? 0} approved / ${data.pulse.dismissed_count ?? 0} dismissed`
+                    : 'No decisions yet'}
+                </span>
               </div>
               <div className="h-2 w-full overflow-hidden rounded-full bg-blue-950/70">
                 <div
                   className="h-full rounded-full yastr-blue-glow transition-all duration-500"
-                  style={{ width: `${Math.max(4, gaugeMetrics.avgApprovalPct)}%` }}
+                  style={{
+                    width: `${
+                      data.pulse.overall_approval_rate !== null &&
+                      data.pulse.overall_approval_rate !== undefined
+                        ? Math.round(data.pulse.overall_approval_rate * 100)
+                        : 0
+                    }%`,
+                  }}
                 />
               </div>
               <div className="flex items-center justify-between text-[11px] text-slate-400">
@@ -866,7 +1062,7 @@ export function BrainDashboardPage({
               </div>
             </Card>
 
-            {/* KPI 3: Compiled Playbook Mix + Multi-Segment Bar */}
+            {/* KPI 3: Real Compiled Playbook £ Mix */}
             <Card className="p-5 flex flex-col justify-between space-y-3">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2 text-xs font-medium text-slate-300">
@@ -877,32 +1073,40 @@ export function BrainDashboardPage({
                   {data.loops.filter((l) => l.enabled).length}/{data.loops.length} active
                 </Badge>
               </div>
-              <div className="font-editorial text-3xl text-white tabular-nums">
-                {data.loops.length}
+              <div className="flex items-baseline gap-2">
+                <span className="font-editorial text-3xl text-white tabular-nums">
+                  {data.loops.length}
+                </span>
+                <span className="font-mono text-[11px] text-slate-400">
+                  {data.loops.filter((l) => l.open_count > 0).length} with live queue
+                </span>
               </div>
               <div className="flex h-2 w-full gap-1 overflow-hidden rounded-full bg-blue-950/70">
-                {data.loops.map((loop, idx) => {
-                  const total = Math.max(
-                    1,
-                    data.loops.reduce((s, l) => s + Math.max(1, l.open_count + l.resolved_count), 0),
-                  );
-                  const pct = (Math.max(1, loop.open_count + loop.resolved_count) / total) * 100;
-                  return (
-                    <div
-                      key={loop.id}
-                      title={`${loop.name}: ${loop.open_count} open`}
-                      className={`h-full rounded-full ${loopColors[idx % loopColors.length]}`}
-                      style={{ width: `${pct}%` }}
-                    />
-                  );
-                })}
+                {(() => {
+                  const totalImpact = data.loops.reduce((s, l) => s + l.open_impact.amount, 0);
+                  if (totalImpact <= 0) {
+                    return <div className="h-full w-full bg-blue-950/60" />;
+                  }
+                  return data.loops
+                    .filter((l) => l.open_impact.amount > 0)
+                    .map((loop, idx) => (
+                      <div
+                        key={loop.id}
+                        title={`${loop.name}: ${formatMoney(loop.open_impact)} (${loop.open_count} open)`}
+                        className={`h-full rounded-full ${loopColors[idx % loopColors.length]}`}
+                        style={{ width: `${(loop.open_impact.amount / totalImpact) * 100}%` }}
+                      />
+                    ));
+                })()}
               </div>
               <div className="flex items-center justify-between text-[11px] text-slate-400">
-                <span>Cash · Retention · Credit · Stock · Margin</span>
+                <span className="truncate">
+                  {data.loops.map((l) => l.short_label ?? l.name.split(' ')[0]).join(' · ')}
+                </span>
                 <button
                   type="button"
                   onClick={onOpenTasks}
-                  className="font-medium text-sky-300 hover:text-sky-200 cursor-pointer"
+                  className="shrink-0 font-medium text-sky-300 hover:text-sky-200 cursor-pointer"
                 >
                   Tasks →
                 </button>
@@ -1082,6 +1286,7 @@ export function BrainDashboardPage({
                         <div className="text-xs font-semibold text-white">{loop.name}</div>
                         <div className="font-mono text-[10px] text-sky-300/65">
                           {loop.id} · {loop.version}
+                          {loop.autonomy_tier === 2 ? ' · Tier 2 Auto-Pilot' : ''}
                         </div>
                       </div>
                       <Badge variant={loop.enabled ? 'success' : 'muted'}>
@@ -1105,7 +1310,9 @@ export function BrainDashboardPage({
                       <div>
                         <div className="text-[10px] text-slate-400">Approval</div>
                         <div className="font-mono font-semibold text-sky-300">
-                          {Math.round(loop.approval_rate * 100)}%
+                          {(loop.approved_count ?? 0) + (loop.dismissed_count ?? 0) > 0
+                            ? `${Math.round(loop.approval_rate * 100)}%`
+                            : '—'}
                         </div>
                       </div>
                       <div>
