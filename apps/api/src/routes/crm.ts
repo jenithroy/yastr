@@ -38,6 +38,7 @@ import { writeAuditEvent } from '../middleware/audit.js';
 import { requireAuth } from '../middleware/auth.js';
 import { getPrincipal, sendGovernedJson } from '../middleware/policy.js';
 import { runBoundedAutopilot } from '../services/autonomy-engine.js';
+import { seedSampleCompanyLedger } from '../services/demo-seeder.js';
 import {
   loadCustomerLedgers,
   pointDaysBefore,
@@ -2401,4 +2402,25 @@ crmRoutes.patch('/crm/products/:id', requireAuth, async (c) => {
     reorder_point: nextReorder,
     compile,
   });
+});
+
+/**
+ * POST /api/v1/crm/demo-seed
+ * Owner-only idempotent sample UK wholesale dataset loader for quickstart & evaluation.
+ */
+crmRoutes.post('/crm/demo-seed', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  if (principal.role !== 'owner') {
+    return c.json({ error: 'Forbidden: loading sample data requires owner role' }, 403);
+  }
+
+  const summary = await seedSampleCompanyLedger(
+    c.env.DB,
+    principal.company_id,
+    principal.user_id,
+    principal.role,
+    todayIso(),
+  );
+
+  return sendGovernedJson(c, summary, 201);
 });

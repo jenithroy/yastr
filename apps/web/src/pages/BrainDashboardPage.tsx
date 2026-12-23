@@ -466,6 +466,7 @@ export function BrainDashboardPage({
   onOpenCustomer,
   onOpenRules,
   onOpenTasks,
+  onOpenSettings,
 }: {
   role: Role;
   userName?: string;
@@ -474,12 +475,15 @@ export function BrainDashboardPage({
   onOpenCustomer: (customerId: string) => void;
   onOpenRules: () => void;
   onOpenTasks: () => void;
+  onOpenSettings?: () => void;
 }) {
   const { pushToast } = useToast();
   const [data, setData] = useState<BrainPulsePayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [compiling, setCompiling] = useState(false);
   const [rebuildingHistory, setRebuildingHistory] = useState(false);
+  const [seedingDemo, setSeedingDemo] = useState(false);
+  const [dismissedQuickstart, setDismissedQuickstart] = useState(false);
   const [approvingId, setApprovingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [alerts, setAlerts] = useState<AlertItem[]>([]);
@@ -563,6 +567,23 @@ export function BrainDashboardPage({
       pushToast('error', err instanceof ApiError ? err.message : 'Failed to rebuild history');
     } finally {
       setRebuildingHistory(false);
+    }
+  }
+
+  async function handleSeedDemo() {
+    setSeedingDemo(true);
+    try {
+      const res = await api.seedDemoLedger();
+      await loadPulse();
+      onDataChanged?.();
+      pushToast(
+        'success',
+        `Loaded sample UK wholesale dataset: ${res.data.customers_seeded} accounts, ${res.data.products_seeded} SKUs, ${res.data.history_snapshots.backfill_rows} history snapshots & all 5 playbooks compiled.`,
+      );
+    } catch (err) {
+      pushToast('error', err instanceof ApiError ? err.message : 'Failed to load sample dataset');
+    } finally {
+      setSeedingDemo(false);
     }
   }
 
@@ -757,6 +778,81 @@ export function BrainDashboardPage({
         <BrainSkeleton />
       ) : (
         <>
+          {/* 3-Step Self-Serve Quickstart Card (shown for Owners when native CRM ledger has 0 accounts) */}
+          {role === 'owner' && (data.pulse.customers_count ?? 0) === 0 && !dismissedQuickstart && (
+            <Card className="p-5 border-white/14">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <div className="font-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-zinc-400">
+                    QUICKSTART // CONNECT YOUR LEDGER
+                  </div>
+                  <h2 className="mt-1 text-sm font-semibold text-white">
+                    Populate your Company Brain in under 3 minutes
+                  </h2>
+                  <p className="mt-0.5 text-xs text-zinc-400">
+                    No native accounts or inventory records are loaded yet. Connect a live ERP, drop a CSV, or load our UK wholesale sample dataset to explore all 5 playbooks, 16-week history, and Payment Drift.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDismissedQuickstart(true)}
+                  className="text-xs text-zinc-500 hover:text-white cursor-pointer"
+                >
+                  Dismiss
+                </button>
+              </div>
+
+              <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-3">
+                <div className="yastr-glass-soft rounded-xl p-3.5 flex flex-col justify-between gap-3">
+                  <div>
+                    <div className="font-mono text-[10px] text-zinc-500">OPTION 01</div>
+                    <div className="mt-0.5 text-xs font-semibold text-white">Connect Accounting ERP</div>
+                    <p className="mt-1 text-[11px] text-zinc-400">
+                      Link Xero, QuickBooks Online, or Sage for automated 15-minute ledger sync.
+                    </p>
+                  </div>
+                  {onOpenSettings && (
+                    <Button variant="outline" size="sm" onClick={onOpenSettings}>
+                      Open Accounting Setup
+                    </Button>
+                  )}
+                </div>
+
+                <div className="yastr-glass-soft rounded-xl p-3.5 flex flex-col justify-between gap-3">
+                  <div>
+                    <div className="font-mono text-[10px] text-zinc-500">OPTION 02</div>
+                    <div className="mt-0.5 text-xs font-semibold text-white">Drop Customer / Invoice CSV</div>
+                    <p className="mt-1 text-[11px] text-zinc-400">
+                      Upload any ERP export directly in Rules &amp; Code with automatic DQ gates.
+                    </p>
+                  </div>
+                  <Button variant="outline" size="sm" onClick={onOpenRules}>
+                    Open CSV Importer
+                  </Button>
+                </div>
+
+                <div className="yastr-glass-soft rounded-xl p-3.5 flex flex-col justify-between gap-3 border-blue-500/25">
+                  <div>
+                    <div className="font-mono text-[10px] text-blue-400">OPTION 03 · INSTANT DEMO</div>
+                    <div className="mt-0.5 text-xs font-semibold text-white">Load Sample Wholesale Dataset</div>
+                    <p className="mt-1 text-[11px] text-zinc-400">
+                      Seeds 6 UK accounts, 16-week history, Payment Drift, SKUs, £4,340 verified recovery &amp; all 5 playbooks.
+                    </p>
+                  </div>
+                  <Button
+                    variant="default"
+                    size="sm"
+                    disabled={seedingDemo}
+                    onClick={() => void handleSeedDemo()}
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    {seedingDemo ? 'Loading Dataset...' : 'Load Sample Dataset'}
+                  </Button>
+                </div>
+              </div>
+            </Card>
+          )}
+
           {/* HERO 2-COLUMN BENTO */}
           <div className="yastr-stagger grid grid-cols-1 gap-5 lg:grid-cols-12">
             {/* Left 8 cols: Real Exposure & Verified Recovery Card */}

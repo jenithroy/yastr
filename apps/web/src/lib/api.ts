@@ -703,6 +703,7 @@ export interface BrainPulsePayload {
     }>;
   };
   pulse: {
+    customers_count?: number;
     cash_at_risk: Money;
     dormant_at_risk: Money;
     credit_breach_at_risk?: Money;
@@ -1129,6 +1130,26 @@ export const api = {
     return apiFetch<CrmProductItem>(`/crm/products/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify(payload),
+    });
+  },
+  seedDemoLedger() {
+    return apiFetch<{
+      customers_seeded: number;
+      invoices_seeded: number;
+      products_seeded: number;
+      verified_outcomes_seeded: number;
+      history_snapshots: { customers: number; daily_rows: number; backfill_rows: number };
+      compile: {
+        overdue_actions_upserted: number;
+        dormant_actions_upserted: number;
+        credit_breach_actions_upserted: number;
+        stockout_actions_upserted: number;
+        margin_erosion_actions_upserted: number;
+        frozen: boolean;
+      };
+    }>('/crm/demo-seed', {
+      method: 'POST',
+      body: JSON.stringify({}),
     });
   },
   importCrmCustomers(rows: Array<{

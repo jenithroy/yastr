@@ -702,6 +702,7 @@ brainRoutes.get('/brain/pulse', requireAuth, async (c) => {
       ],
     },
     pulse: {
+      customers_count: goldenCount,
       cash_at_risk: penceToGbp(cashAtRiskPence),
       dormant_at_risk: penceToGbp(dormantAtRiskPence),
       credit_breach_at_risk: penceToGbp(creditBreachAtRiskPence),
