@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
+import { canAccessOps } from '@yastr/ontology';
 import type { AppContextEnv } from '../env.js';
 import { writeAuditEvent } from '../middleware/audit.js';
 import { requireSessionOrApiKey } from '../middleware/auth.js';
@@ -15,6 +16,7 @@ import {
   OntologyQueryInputSchema,
   runGovernedOntologyQuery,
 } from '../services/ontology-query.js';
+import { listOntologyTriggers, runOntologyTrigger } from '../services/ontology-triggers.js';
 
 const MCP_PROTOCOL_VERSION = '2025-03-26';
 
@@ -315,6 +317,29 @@ mcpRoutes.post('/mcp', requireSessionOrApiKey('ontology:read'), async (c) => {
           },
         },
       });
+      if (canAccessOps(principal.role)) {
+        tools.push({
+          name: 'ontology_run_trigger',
+          description:
+            'Evaluates and idempotently executes (or dry_run previews) a company-defined declarative trigger rule.',
+          inputSchema: {
+            type: 'object',
+            required: ['trigger_id'],
+            properties: {
+              trigger_id: { type: 'string' },
+              dry_run: { type: 'boolean', default: true },
+            },
+          },
+        });
+      }
+    }
+
+    if (canAccessOps(principal.role)) {
+      tools.push({
+        name: 'ontology_list_triggers',
+        description: 'Lists all company-defined declarative ontology triggers and their run counts.',
+        inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      });
     }
 
     return c.json(jsonRpcResult(id, { tools }));
@@ -400,6 +425,41 @@ mcpRoutes.post('/mcp', requireSessionOrApiKey('ontology:read'), async (c) => {
         );
       }
       const res = await executeGovernedOntologyAction(c.env, principal, parsedArgs.data, actorMeta);
+      if (!res.ok) {
+        return c.json(jsonRpcResult(id, toolError(res.error, res.status)));
+      }
+      return c.json(jsonRpcResult(id, toolOk(res.data)));
+    }
+
+    if (toolName === 'ontology_list_triggers') {
+      if (!canAccessOps(principal.role)) {
+        return c.json(jsonRpcResult(id, toolError('Forbidden: requires owner or admin role', 403)));
+      }
+      const items = await listOntologyTriggers(c.env.DB, principal.company_id);
+      return c.json(jsonRpcResult(id, toolOk({ items })));
+    }
+
+    if (toolName === 'ontology_run_trigger') {
+      if (!canExecuteScope) {
+        return c.json(
+          jsonRpcResult(
+            id,
+            toolError('Forbidden: API key lacks required scope "ontology:execute"', 403),
+          ),
+        );
+      }
+      if (!canAccessOps(principal.role)) {
+        return c.json(jsonRpcResult(id, toolError('Forbidden: requires owner or admin role', 403)));
+      }
+      const triggerId = typeof args.trigger_id === 'string' ? args.trigger_id.trim() : '';
+      if (!triggerId) {
+        return c.json(jsonRpcResult(id, toolError('Missing required argument: trigger_id', 400)));
+      }
+      const res = await runOntologyTrigger(c.env, principal, triggerId, {
+        dry_run: args.dry_run === true,
+        apiKeyId: actorMeta?.apiKeyId,
+        apiKeyName: actorMeta?.apiKeyName,
+      });
       if (!res.ok) {
         return c.json(jsonRpcResult(id, toolError(res.error, res.status)));
       }

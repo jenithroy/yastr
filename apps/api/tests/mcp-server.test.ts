@@ -152,19 +152,21 @@ describe('Ontology Pillar 4: Native Remote MCP Server (Streamable HTTP JSON-RPC 
     ).result.contents;
     expect(JSON.parse(manifestContents[0]!.text).schema_version).toBe('yastr.ontology.v1');
 
-    // tools/list on read-only key excludes ontology_execute_action
+    // tools/list on read-only key excludes ontology_execute_action & ontology_run_trigger
     const roToolsRes = await rpc(app, env, { authorization: `Bearer ${readKey}` }, 'tools/list');
     const roTools = ((await roToolsRes.json()) as { result: { tools: Array<{ name: string }> } }).result.tools;
     expect(roTools.map((t) => t.name)).toEqual([
       'ontology_manifest',
       'ontology_query',
       'ontology_traverse',
+      'ontology_list_triggers',
     ]);
 
-    // tools/list on execute-scoped key includes ontology_execute_action
+    // tools/list on execute-scoped key includes ontology_execute_action & ontology_run_trigger
     const exToolsRes = await rpc(app, env, { authorization: `Bearer ${execKey}` }, 'tools/list');
     const exTools = ((await exToolsRes.json()) as { result: { tools: Array<{ name: string }> } }).result.tools;
     expect(exTools.map((t) => t.name)).toContain('ontology_execute_action');
+    expect(exTools.map((t) => t.name)).toContain('ontology_run_trigger');
   });
 
   it('executes governed MCP tool calls, enforces scope/RBAC guards, and records mcp_tool_call audit events', async () => {

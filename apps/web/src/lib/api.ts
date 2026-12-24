@@ -1462,6 +1462,49 @@ export const api = {
       method: 'DELETE',
     });
   },
+  listOntologyTriggers() {
+    return apiFetch<{ items: OntologyTriggerItem[] }>('/ontology/triggers');
+  },
+  createOntologyTrigger(payload: {
+    name: string;
+    object_type: 'customer' | 'product' | 'supplier';
+    enabled?: boolean;
+    conditions: Array<{
+      field: string;
+      op: 'eq' | 'neq' | 'gt' | 'gte' | 'lt' | 'lte' | 'contains' | 'in';
+      value: string | number | boolean;
+    }>;
+    effect:
+      | { effect_type: 'create_task'; title_template: string; due_in_days?: number }
+      | { effect_type: 'set_dispute_pause'; dispute_paused: boolean; reason_template?: string }
+      | {
+          effect_type: 'set_custom_property';
+          property_key: string;
+          value: string | number | boolean | null;
+        };
+  }) {
+    return apiFetch<OntologyTriggerItem>('/ontology/triggers', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  updateOntologyTrigger(id: string, patch: { enabled?: boolean; name?: string }) {
+    return apiFetch<OntologyTriggerItem>(`/ontology/triggers/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  },
+  deleteOntologyTrigger(id: string) {
+    return apiFetch<{ id: string; deleted: boolean }>(`/ontology/triggers/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+  runOntologyTrigger(id: string, dryRun = false) {
+    return apiFetch<OntologyTriggerRunPayload>(`/ontology/triggers/${encodeURIComponent(id)}/run`, {
+      method: 'POST',
+      body: JSON.stringify({ dry_run: dryRun }),
+    });
+  },
   setOntologyEntityProperty(
     type: 'customer' | 'product' | 'supplier',
     id: string,
@@ -1744,6 +1787,42 @@ export interface OntologyDerivedFunctionDef {
   template_var: string;
   filter_field: string;
   created_at: string;
+}
+
+export interface OntologyTriggerItem {
+  id: string;
+  name: string;
+  object_type: 'customer' | 'product' | 'supplier';
+  enabled: boolean;
+  conditions: Array<{
+    field: string;
+    op: string;
+    value: string | number | boolean | Array<string | number>;
+  }>;
+  effect_type: 'create_task' | 'set_dispute_pause' | 'set_custom_property';
+  effect_config: Record<string, unknown>;
+  last_run_at: string | null;
+  last_matched_count: number;
+  fired_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface OntologyTriggerRunPayload {
+  trigger_id: string;
+  trigger_name: string;
+  object_type: 'customer' | 'product' | 'supplier';
+  effect_type: string;
+  dry_run: boolean;
+  matched_count: number;
+  fired_count: number;
+  skipped_already_fired: number;
+  results: Array<{
+    object_id: string;
+    object_label: string;
+    status: 'would_fire' | 'fired' | 'skipped_already_fired' | 'error';
+    detail: string;
+  }>;
 }
 
 export interface OntologyEvaluatedDerivedValue {

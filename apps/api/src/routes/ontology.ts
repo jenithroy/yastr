@@ -54,6 +54,15 @@ import {
   OntologyQueryInputSchema,
   runGovernedOntologyQuery,
 } from '../services/ontology-query.js';
+import {
+  createOntologyTrigger,
+  CreateOntologyTriggerSchema,
+  deleteOntologyTrigger,
+  listOntologyTriggers,
+  runOntologyTrigger,
+  updateOntologyTrigger,
+  UpdateOntologyTriggerSchema,
+} from '../services/ontology-triggers.js';
 
 const TraversableTypeSchema = z.enum(['customer', 'product', 'supplier']);
 
@@ -946,3 +955,94 @@ ontologyRoutes.delete('/ontology/functions/:id', requireAuth, async (c) => {
   }
   return sendGovernedJson(c, { id: c.req.param('id'), deleted: true });
 });
+
+// ============================================================================
+// PILLAR 6: DECLARATIVE CUSTOM PLAYBOOK TRIGGERS (BUSINESS-AS-CODE)
+// ============================================================================
+
+/**
+ * GET /api/v1/ontology/triggers
+ * Lists company-defined declarative triggers (owner/admin only).
+ */
+ontologyRoutes.get('/ontology/triggers', requireSessionOrApiKey('ontology:read'), async (c) => {
+  const principal = getPrincipal(c);
+  if (!canAccessOps(principal.role)) {
+    return c.json({ error: 'Forbidden: viewing declarative triggers requires owner or admin role' }, 403);
+  }
+  const items = await listOntologyTriggers(c.env.DB, principal.company_id);
+  return sendGovernedJson(c, { items });
+});
+
+/**
+ * POST /api/v1/ontology/triggers
+ * Creates a declarative operational rule bound to built-in, custom.<key>, or derived.<key> fields.
+ */
+ontologyRoutes.post('/ontology/triggers', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  if (!canAccessOps(principal.role)) {
+    return c.json({ error: 'Forbidden: creating declarative triggers requires owner or admin role' }, 403);
+  }
+  const body = await c.req.json().catch(() => null);
+  const parsed = CreateOntologyTriggerSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid trigger payload', details: parsed.error.flatten() }, 400);
+  }
+  const created = await createOntologyTrigger(c.env.DB, principal, parsed.data);
+  return sendGovernedJson(c, created, 201);
+});
+
+/**
+ * PATCH /api/v1/ontology/triggers/:id
+ * Enables, pauses, or renames a declarative trigger.
+ */
+ontologyRoutes.patch('/ontology/triggers/:id', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  if (!canAccessOps(principal.role)) {
+    return c.json({ error: 'Forbidden: updating declarative triggers requires owner or admin role' }, 403);
+  }
+  const body = await c.req.json().catch(() => null);
+  const parsed = UpdateOntologyTriggerSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid trigger update payload', details: parsed.error.flatten() }, 400);
+  }
+  const updated = await updateOntologyTrigger(c.env.DB, principal, c.req.param('id'), parsed.data);
+  if (!updated) return c.json({ error: 'Trigger not found' }, 404);
+  return sendGovernedJson(c, updated);
+});
+
+/**
+ * DELETE /api/v1/ontology/triggers/:id
+ * Deletes a declarative trigger and its execution idempotency log.
+ */
+ontologyRoutes.delete('/ontology/triggers/:id', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  if (!canAccessOps(principal.role)) {
+    return c.json({ error: 'Forbidden: deleting declarative triggers requires owner or admin role' }, 403);
+  }
+  const deleted = await deleteOntologyTrigger(c.env.DB, principal, c.req.param('id'));
+  if (!deleted) return c.json({ error: 'Trigger not found' }, 404);
+  return sendGovernedJson(c, { id: c.req.param('id'), deleted: true });
+});
+
+/**
+ * POST /api/v1/ontology/triggers/:id/run
+ * Evaluates and executes (or dry-run previews) a declarative trigger idempotently.
+ */
+ontologyRoutes.post(
+  '/ontology/triggers/:id/run',
+  requireSessionOrApiKey('ontology:execute'),
+  async (c) => {
+    const principal = getPrincipal(c);
+    if (!canAccessOps(principal.role)) {
+      return c.json({ error: 'Forbidden: running declarative triggers requires owner or admin role' }, 403);
+    }
+    const body = ((await c.req.json().catch(() => ({}))) ?? {}) as { dry_run?: boolean };
+    const res = await runOntologyTrigger(c.env, principal, c.req.param('id'), {
+      dry_run: body.dry_run === true,
+      apiKeyId: c.get('apiKeyId'),
+      apiKeyName: c.get('apiKeyName'),
+    });
+    if (!res.ok) return c.json({ error: res.error }, res.status);
+    return sendGovernedJson(c, res.data);
+  },
+);

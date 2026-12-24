@@ -974,3 +974,48 @@ export const ontologyDerivedFunctions = sqliteTable(
     index('idx_ont_derived_fn_company_type').on(table.companyId, table.objectType),
   ],
 );
+
+// Pillar 6: Declarative Custom Playbook Triggers (Business-as-Code)
+export const ontologyTriggers = sqliteTable(
+  'ontology_triggers',
+  {
+    id: text('id').primaryKey(),
+    companyId: text('company_id')
+      .notNull()
+      .references(() => companies.id),
+    name: text('name').notNull(),
+    objectType: text('object_type', { enum: ['customer', 'product', 'supplier'] }).notNull(),
+    enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
+    conditionsJson: text('conditions_json').notNull(),
+    effectType: text('effect_type', {
+      enum: ['create_task', 'set_dispute_pause', 'set_custom_property'],
+    }).notNull(),
+    effectConfigJson: text('effect_config_json').notNull(),
+    lastRunAt: text('last_run_at'),
+    lastMatchedCount: integer('last_matched_count').notNull().default(0),
+    createdBy: text('created_by').references(() => users.id),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [index('idx_ont_triggers_company').on(table.companyId, table.objectType)],
+);
+
+export const ontologyTriggerRuns = sqliteTable(
+  'ontology_trigger_runs',
+  {
+    id: text('id').primaryKey(),
+    companyId: text('company_id')
+      .notNull()
+      .references(() => companies.id),
+    triggerId: text('trigger_id')
+      .notNull()
+      .references(() => ontologyTriggers.id),
+    objectType: text('object_type').notNull(),
+    objectId: text('object_id').notNull(),
+    objectLabel: text('object_label').notNull(),
+    effectType: text('effect_type').notNull(),
+    effectResultJson: text('effect_result_json').notNull(),
+    executedAt: text('executed_at').notNull(),
+  },
+  (table) => [index('idx_ont_trigger_runs_trigger').on(table.companyId, table.triggerId)],
+);

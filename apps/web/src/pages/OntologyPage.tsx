@@ -18,6 +18,7 @@ import {
   Terminal,
   Trash2,
   X,
+  Zap,
 } from 'lucide-react';
 import type { Money, Role } from '@yastr/ontology';
 import {
@@ -30,6 +31,8 @@ import {
   type OntologySelectableEntity,
   type OntologyTraversalNode,
   type OntologyTraversalPayload,
+  type OntologyTriggerItem,
+  type OntologyTriggerRunPayload,
 } from '../lib/api';
 
 type CustomPropValueType = 'string' | 'number' | 'boolean' | 'enum' | 'date';
@@ -82,7 +85,7 @@ import { formatMoney } from '../lib/utils';
 import { useToast } from '../components/Toast';
 import { Badge, Button, Card, Input, PageHeader, Skeleton } from '../components/ui';
 
-type ExplorerMode = 'schema' | 'traverse' | 'api';
+type ExplorerMode = 'schema' | 'traverse' | 'api' | 'triggers';
 type TraversableType = 'customer' | 'product' | 'supplier';
 
 const DOMAIN_COLORS: Record<string, { dot: string; label: string }> = {
@@ -510,6 +513,27 @@ export function OntologyPage({
   } | null>(null);
   const [testingMcp, setTestingMcp] = useState(false);
 
+  // Pillar 6: Declarative Triggers state
+  const [triggers, setTriggers] = useState<OntologyTriggerItem[]>([]);
+  const [loadingTriggers, setLoadingTriggers] = useState(false);
+  const [trgName, setTrgName] = useState('');
+  const [trgObjType, setTrgObjType] = useState<TraversableType>('customer');
+  const [trgField, setTrgField] = useState('terms_days');
+  const [trgOp, setTrgOp] = useState<QueryOp>('gte');
+  const [trgValue, setTrgValue] = useState('30');
+  const [trgEffectType, setTrgEffectType] = useState<
+    'create_task' | 'set_dispute_pause' | 'set_custom_property'
+  >('create_task');
+  const [trgTitleTemplate, setTrgTitleTemplate] = useState(
+    'Review {{name}} account terms & exposure',
+  );
+  const [trgDueDays, setTrgDueDays] = useState(3);
+  const [trgPropKey, setTrgPropKey] = useState('');
+  const [trgPropVal, setTrgPropVal] = useState('');
+  const [savingTrigger, setSavingTrigger] = useState(false);
+  const [runningTriggerId, setRunningTriggerId] = useState<string | null>(null);
+  const [lastTriggerRun, setLastTriggerRun] = useState<OntologyTriggerRunPayload | null>(null);
+
   const loadGraph = useCallback(async () => {
     setLoadingGraph(true);
     try {
@@ -617,6 +641,111 @@ export function OntologyPage({
       void runPlaygroundQuery();
     }
   }, [mode, queryResult, runPlaygroundQuery]);
+
+  const loadTriggers = useCallback(async () => {
+    if (!canEditLinks) return;
+    setLoadingTriggers(true);
+    try {
+      const res = await api.listOntologyTriggers();
+      setTriggers(res.data.items);
+    } catch (err) {
+      pushToast('error', err instanceof ApiError ? err.message : 'Failed to load triggers');
+    } finally {
+      setLoadingTriggers(false);
+    }
+  }, [canEditLinks, pushToast]);
+
+  useEffect(() => {
+    if (mode === 'triggers') {
+      void loadTriggers();
+    }
+  }, [mode, loadTriggers]);
+
+  async function handleCreateTrigger(e: React.FormEvent) {
+    e.preventDefault();
+    if (!trgName.trim() || !trgField.trim() || trgValue.trim() === '') return;
+    let typedVal: string | number | boolean = trgValue.trim();
+    if (typedVal === 'true') typedVal = true;
+    else if (typedVal === 'false') typedVal = false;
+    else if (!Number.isNaN(Number(typedVal)) && ['gt', 'gte', 'lt', 'lte'].includes(trgOp)) {
+      typedVal = Number(typedVal);
+    }
+
+    const effect =
+      trgEffectType === 'create_task'
+        ? {
+            effect_type: 'create_task' as const,
+            title_template: trgTitleTemplate.trim(),
+            due_in_days: Number(trgDueDays) || 3,
+          }
+        : trgEffectType === 'set_dispute_pause'
+          ? {
+              effect_type: 'set_dispute_pause' as const,
+              dispute_paused: true,
+              reason_template: trgTitleTemplate.trim() || `Triggered by ${trgName.trim()}`,
+            }
+          : {
+              effect_type: 'set_custom_property' as const,
+              property_key: trgPropKey.trim(),
+              value: trgPropVal.trim(),
+            };
+
+    setSavingTrigger(true);
+    try {
+      await api.createOntologyTrigger({
+        name: trgName.trim(),
+        object_type: trgObjType,
+        conditions: [{ field: trgField, op: trgOp, value: typedVal }],
+        effect,
+      });
+      pushToast('success', `Created declarative trigger "${trgName.trim()}".`);
+      setTrgName('');
+      await loadTriggers();
+    } catch (err) {
+      pushToast('error', err instanceof ApiError ? err.message : 'Failed to create trigger');
+    } finally {
+      setSavingTrigger(false);
+    }
+  }
+
+  async function handleRunTrigger(id: string, dryRun: boolean) {
+    setRunningTriggerId(id);
+    try {
+      const res = await api.runOntologyTrigger(id, dryRun);
+      setLastTriggerRun(res.data);
+      pushToast(
+        dryRun ? 'info' : 'success',
+        dryRun
+          ? `Dry-run matched ${res.data.matched_count} ${res.data.object_type}(s).`
+          : `Executed trigger: ${res.data.fired_count} fired, ${res.data.skipped_already_fired} skipped (idempotent).`,
+      );
+      if (!dryRun) await loadTriggers();
+    } catch (err) {
+      pushToast('error', err instanceof ApiError ? err.message : 'Trigger execution failed');
+    } finally {
+      setRunningTriggerId(null);
+    }
+  }
+
+  async function handleToggleTrigger(trg: OntologyTriggerItem) {
+    try {
+      await api.updateOntologyTrigger(trg.id, { enabled: !trg.enabled });
+      await loadTriggers();
+    } catch (err) {
+      pushToast('error', err instanceof ApiError ? err.message : 'Failed to update trigger');
+    }
+  }
+
+  async function handleDeleteTrigger(id: string) {
+    try {
+      await api.deleteOntologyTrigger(id);
+      pushToast('info', 'Declarative trigger removed.');
+      if (lastTriggerRun?.trigger_id === id) setLastTriggerRun(null);
+      await loadTriggers();
+    } catch (err) {
+      pushToast('error', err instanceof ApiError ? err.message : 'Failed to delete trigger');
+    }
+  }
 
   const runTraversal = useCallback(
     async (t: TraversableType, id: string) => {
@@ -889,6 +1018,20 @@ export function OntologyPage({
                 <Terminal className="h-3.5 w-3.5" />
                 Query &amp; Agent API
               </button>
+              {canEditLinks && (
+                <button
+                  type="button"
+                  onClick={() => setMode('triggers')}
+                  className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 font-medium transition-all duration-150 cursor-pointer ${
+                    mode === 'triggers'
+                      ? 'yastr-light-surface bg-white text-zinc-950 font-semibold'
+                      : 'text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  <Zap className="h-3.5 w-3.5" />
+                  Declarative Triggers
+                </button>
+              )}
             </div>
             <Button variant="outline" size="sm" onClick={() => void loadGraph()}>
               <RefreshCw className={`h-3.5 w-3.5 ${loadingGraph ? 'animate-spin' : ''}`} />
@@ -1759,7 +1902,7 @@ export function OntologyPage({
             </Card>
           </div>
         </div>
-      ) : (
+      ) : mode === 'api' ? (
         <div key="mode-api" className="yastr-screen-enter grid grid-cols-1 gap-5 lg:grid-cols-12">
           {/* Left 7 cols: Structured Governed Query Builder + Live Results */}
           <Card className="lg:col-span-7 p-5 space-y-4">
@@ -2170,6 +2313,337 @@ export function OntologyPage({
                 ))}
               </div>
             </Card>
+          </div>
+        </div>
+      ) : (
+        <div key="mode-triggers" className="yastr-screen-enter grid grid-cols-1 gap-5 lg:grid-cols-12">
+          {/* Left 5 cols: Create Declarative Trigger Rule */}
+          <Card className="lg:col-span-5 p-5 space-y-4">
+            <div>
+              <div className="font-mono text-[10px] uppercase tracking-wider text-zinc-500">
+                BUSINESS-AS-CODE // RULE COMPILER
+              </div>
+              <h2 className="mt-0.5 text-base font-semibold text-white">New Declarative Trigger</h2>
+              <p className="mt-1 text-xs text-zinc-400">
+                Bind automated tasks or state transitions directly to built-in fields,{' '}
+                <code className="font-mono text-zinc-200">custom.*</code>, or{' '}
+                <code className="font-mono text-zinc-200">derived.*</code> formulas. Runs are idempotent and DQ-gated.
+              </p>
+            </div>
+
+            <form onSubmit={(e) => void handleCreateTrigger(e)} className="space-y-3 text-xs">
+              <div>
+                <label className="mb-1 block text-[10px] text-zinc-400">Rule Name</label>
+                <Input
+                  value={trgName}
+                  onChange={(e) => setTrgName(e.target.value)}
+                  placeholder="e.g. High Credit Utilization Review"
+                  required
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="mb-1 block text-[10px] text-zinc-400">Target Object</label>
+                  <select
+                    value={trgObjType}
+                    onChange={(e) => {
+                      const t = e.target.value as TraversableType;
+                      setTrgObjType(t);
+                      const firstField =
+                        graph.nodes.find((n) => n.type === t)?.visible_fields[0] ?? 'name';
+                      setTrgField(firstField);
+                      if (t !== 'customer' && trgEffectType === 'set_dispute_pause') {
+                        setTrgEffectType('create_task');
+                      }
+                    }}
+                    className="h-9 w-full rounded-xl border border-white/12 bg-white/[0.04] px-2.5 text-xs text-zinc-100"
+                  >
+                    <option value="customer">customer</option>
+                    <option value="product">product</option>
+                    <option value="supplier">supplier</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-[10px] text-zinc-400">IF Field</label>
+                  <select
+                    value={trgField}
+                    onChange={(e) => setTrgField(e.target.value)}
+                    className="h-9 w-full rounded-xl border border-white/12 bg-white/[0.04] px-2.5 text-xs text-zinc-100"
+                  >
+                    {(graph.nodes.find((n) => n.type === trgObjType)?.visible_fields ?? []).map((f) => (
+                      <option key={f} value={f}>
+                        {f}
+                      </option>
+                    ))}
+                    {(graph.nodes.find((n) => n.type === trgObjType)?.custom_properties ?? []).map((cp) => (
+                      <option key={`custom.${cp.key}`} value={`custom.${cp.key}`}>
+                        custom.{cp.key}
+                      </option>
+                    ))}
+                    {(graph.nodes.find((n) => n.type === trgObjType)?.custom_derived_functions ?? []).map(
+                      (df) => (
+                        <option key={`derived.${df.key}`} value={`derived.${df.key}`}>
+                          derived.{df.key}
+                        </option>
+                      ),
+                    )}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="mb-1 block text-[10px] text-zinc-400">Operator</label>
+                  <select
+                    value={trgOp}
+                    onChange={(e) => setTrgOp(e.target.value as QueryOp)}
+                    className="h-9 w-full rounded-xl border border-white/12 bg-white/[0.04] px-2.5 text-xs text-zinc-100"
+                  >
+                    <option value="gte">&gt;= (gte)</option>
+                    <option value="gt">&gt; (gt)</option>
+                    <option value="lte">&lt;= (lte)</option>
+                    <option value="lt">&lt; (lt)</option>
+                    <option value="eq">= (eq)</option>
+                    <option value="neq">!= (neq)</option>
+                    <option value="contains">contains</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-[10px] text-zinc-400">Threshold / Value</label>
+                  <Input
+                    value={trgValue}
+                    onChange={(e) => setTrgValue(e.target.value)}
+                    placeholder="e.g. 85 or VIP"
+                    required
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-[10px] text-zinc-400">THEN Action Effect</label>
+                <select
+                  value={trgEffectType}
+                  onChange={(e) =>
+                    setTrgEffectType(
+                      e.target.value as 'create_task' | 'set_dispute_pause' | 'set_custom_property',
+                    )
+                  }
+                  className="h-9 w-full rounded-xl border border-white/12 bg-white/[0.04] px-2.5 text-xs text-zinc-100"
+                >
+                  <option value="create_task">Create Follow-up Task</option>
+                  {trgObjType === 'customer' && (
+                    <option value="set_dispute_pause">Pause Automated Chasing (Dispute)</option>
+                  )}
+                  <option value="set_custom_property">Set Custom Property Value</option>
+                </select>
+              </div>
+
+              {trgEffectType === 'create_task' && (
+                <div className="grid grid-cols-4 gap-2">
+                  <div className="col-span-3">
+                    <label className="mb-1 block text-[10px] text-zinc-400">
+                      Task Title Template ({'{{name}}'}, {'{{derived_*}}'})
+                    </label>
+                    <Input
+                      value={trgTitleTemplate}
+                      onChange={(e) => setTrgTitleTemplate(e.target.value)}
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[10px] text-zinc-400">Due (d)</label>
+                    <Input
+                      type="number"
+                      min={0}
+                      max={90}
+                      value={trgDueDays}
+                      onChange={(e) => setTrgDueDays(Number(e.target.value) || 0)}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {trgEffectType === 'set_dispute_pause' && (
+                <div>
+                  <label className="mb-1 block text-[10px] text-zinc-400">Dispute Reason Template</label>
+                  <Input
+                    value={trgTitleTemplate}
+                    onChange={(e) => setTrgTitleTemplate(e.target.value)}
+                    placeholder="Auto-paused by rule for {{name}}"
+                  />
+                </div>
+              )}
+
+              {trgEffectType === 'set_custom_property' && (
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="mb-1 block text-[10px] text-zinc-400">Custom Property Key</label>
+                    <Input
+                      value={trgPropKey}
+                      onChange={(e) => setTrgPropKey(e.target.value)}
+                      placeholder="e.g. account_tier"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[10px] text-zinc-400">Target Value</label>
+                    <Input
+                      value={trgPropVal}
+                      onChange={(e) => setTrgPropVal(e.target.value)}
+                      placeholder="e.g. VIP"
+                      required
+                    />
+                  </div>
+                </div>
+              )}
+
+              <Button type="submit" size="sm" disabled={savingTrigger} className="w-full">
+                <Zap className="h-3.5 w-3.5" />
+                {savingTrigger ? 'Saving Trigger...' : 'Create Declarative Trigger'}
+              </Button>
+            </form>
+          </Card>
+
+          {/* Right 7 cols: Active Triggers + Dry-Run / Live Results */}
+          <div className="lg:col-span-7 space-y-5">
+            <Card className="p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold text-white">
+                  Compiled Declarative Triggers ({triggers.length})
+                </h2>
+                <Button variant="outline" size="sm" onClick={() => void loadTriggers()}>
+                  <RefreshCw className={`h-3.5 w-3.5 ${loadingTriggers ? 'animate-spin' : ''}`} />
+                  Refresh
+                </Button>
+              </div>
+
+              {loadingTriggers ? (
+                <Skeleton className="h-40 w-full" />
+              ) : triggers.length === 0 ? (
+                <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-8 text-center text-xs text-zinc-400">
+                  No declarative triggers defined yet. Create a rule on the left to bind live tasks or state updates to your ontology.
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {triggers.map((trg) => (
+                    <div
+                      key={trg.id}
+                      className="rounded-xl border border-white/[0.08] bg-white/[0.025] p-3.5 space-y-2.5 text-xs"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="font-semibold text-white">{trg.name}</span>
+                            <Badge variant={trg.enabled ? 'success' : 'muted'}>
+                              {trg.enabled ? 'Active' : 'Paused'}
+                            </Badge>
+                            <Badge variant="info">{trg.object_type}</Badge>
+                          </div>
+                          <div className="mt-1.5 flex flex-wrap gap-1.5 font-mono text-[10px]">
+                            {trg.conditions.map((c, idx) => (
+                              <span
+                                key={idx}
+                                className="rounded bg-white/[0.06] px-2 py-0.5 text-zinc-300"
+                              >
+                                IF {c.field} {c.op} {String(c.value)}
+                              </span>
+                            ))}
+                            <span className="rounded bg-blue-500/15 px-2 py-0.5 text-blue-300">
+                              THEN {trg.effect_type}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            disabled={runningTriggerId === trg.id}
+                            onClick={() => void handleRunTrigger(trg.id, true)}
+                          >
+                            Dry-Run
+                          </Button>
+                          <Button
+                            size="sm"
+                            disabled={runningTriggerId === trg.id || !trg.enabled}
+                            onClick={() => void handleRunTrigger(trg.id, false)}
+                          >
+                            <Play className="h-3 w-3" />
+                            Run
+                          </Button>
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleTrigger(trg)}
+                            className="rounded-lg border border-white/10 px-2 py-1 text-[10px] text-zinc-400 hover:text-white cursor-pointer"
+                          >
+                            {trg.enabled ? 'Pause' : 'Enable'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteTrigger(trg.id)}
+                            className="p-1 text-zinc-500 hover:text-rose-300 cursor-pointer"
+                            title="Delete trigger"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="font-mono text-[10px] text-zinc-500">
+                        {trg.fired_count} entity execution(s) recorded
+                        {trg.last_run_at ? ` · last matched ${trg.last_matched_count}` : ' · never executed'}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </Card>
+
+            {lastTriggerRun && (
+              <Card className="p-5 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="font-mono text-[10px] uppercase tracking-wider text-zinc-500">
+                      {lastTriggerRun.dry_run ? 'DRY-RUN PREVIEW' : 'LIVE EXECUTION LOG'}
+                    </div>
+                    <h3 className="text-sm font-semibold text-white">{lastTriggerRun.trigger_name}</h3>
+                  </div>
+                  <Badge variant={lastTriggerRun.dry_run ? 'info' : 'success'}>
+                    {lastTriggerRun.matched_count} matched · {lastTriggerRun.fired_count} fired ·{' '}
+                    {lastTriggerRun.skipped_already_fired} skipped
+                  </Badge>
+                </div>
+                {lastTriggerRun.results.length === 0 ? (
+                  <p className="text-xs text-zinc-400">No entities matched the trigger conditions.</p>
+                ) : (
+                  <div className="space-y-1.5 text-xs">
+                    {lastTriggerRun.results.map((r) => (
+                      <div
+                        key={r.object_id}
+                        className="flex items-center justify-between gap-2 rounded-xl border border-white/[0.07] bg-white/[0.025] px-3 py-2"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-medium text-zinc-100">{r.object_label}</span>
+                          <span className="ml-2 text-[11px] text-zinc-400">{r.detail}</span>
+                        </div>
+                        <Badge
+                          variant={
+                            r.status === 'fired'
+                              ? 'success'
+                              : r.status === 'would_fire'
+                                ? 'info'
+                                : 'muted'
+                          }
+                        >
+                          {r.status}
+                        </Badge>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </Card>
+            )}
           </div>
         </div>
       )}
