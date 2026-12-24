@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import type { EmailDraft, Money, Role } from '@yastr/ontology';
 import { api, ApiError, type ActionItem, type ActionsListPayload } from '../lib/api';
+import { toEvidenceView } from '../lib/evidence';
 import { formatDateTime, formatMoney } from '../lib/utils';
 import { Badge, Button, Card, Input, Textarea } from '../components/ui';
 import { useToast } from '../components/Toast';
@@ -448,25 +449,33 @@ export function InboxPage({
                   Source Evidence ({selected.evidence.length} traceable row{selected.evidence.length === 1 ? '' : 's'})
                 </h3>
                 <div className="space-y-2">
-                  {selected.evidence.map((ev, idx) => (
+                  {selected.evidence.map(toEvidenceView).map((ev, idx) => (
                     <div
-                      key={`${ev.source_id}-${idx}`}
+                      key={`${ev.source ?? ev.label}-${idx}`}
                       className="rounded-md border border-slate-200 bg-slate-50/70 p-3 text-xs"
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="font-medium text-slate-800">{ev.label}</span>
-                        <span className="font-mono text-[11px] text-slate-500">
-                          {ev.source_system}:{ev.source_id} · synced {formatDateTime(ev.synced_at)}
-                        </span>
+                        {ev.value !== undefined && (
+                          <span className="font-medium text-slate-700">{renderEvidenceValue(ev.value)}</span>
+                        )}
+                        {ev.source && (
+                          <span className="font-mono text-[11px] text-slate-500">
+                            {ev.source}
+                            {ev.syncedAt && <> · synced {formatDateTime(ev.syncedAt)}</>}
+                          </span>
+                        )}
                       </div>
-                      <div className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1 sm:grid-cols-3">
-                        {Object.entries(ev.fields).map(([k, v]) => (
-                          <div key={k} className="truncate">
-                            <span className="text-slate-400">{k.replace(/_/g, ' ')}: </span>
-                            <span className="font-medium text-slate-700">{renderEvidenceValue(v)}</span>
-                          </div>
-                        ))}
-                      </div>
+                      {ev.fields.length > 0 && (
+                        <div className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1 sm:grid-cols-3">
+                          {ev.fields.map(([k, v]) => (
+                            <div key={k} className="truncate">
+                              <span className="text-slate-400">{k.replace(/_/g, ' ')}: </span>
+                              <span className="font-medium text-slate-700">{renderEvidenceValue(v)}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>
