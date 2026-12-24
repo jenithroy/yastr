@@ -7,6 +7,7 @@ import { deliverPendingAlertEmails, reconcileActionAlerts } from './services/ale
 import { runBoundedAutopilotAllCompanies } from './services/autonomy-engine.js';
 import { snapshotAllCompanies } from './services/customer-history.js';
 import { compileAllCompaniesWithLedgerGates } from './services/gated-compile.js';
+import { runDeclarativeTriggersAllCompanies } from './services/ontology-triggers.js';
 
 export { EngineContainer } from './container.js';
 
@@ -67,6 +68,15 @@ export default {
           })
           .catch((err) => {
             console.error('Scheduled bounded auto-pilot failed:', err);
+          })
+          .then(() => runDeclarativeTriggersAllCompanies(env))
+          .then((summary) => {
+            if (summary.triggers_checked > 0 || summary.companies_frozen.length > 0) {
+              console.log('Scheduled declarative triggers summary:', JSON.stringify(summary));
+            }
+          })
+          .catch((err) => {
+            console.error('Scheduled declarative triggers failed:', err);
           })
           .then(() => snapshotAllCompanies(env.DB))
           .then((summary) => {

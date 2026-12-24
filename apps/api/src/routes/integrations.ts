@@ -92,7 +92,28 @@ integrationRoutes.get('/integrations/email', requireAuth, async (c) => {
 
   const conn = connRows[0] ?? null;
 
+  const hasEncKey = Boolean(c.env.TOKEN_ENCRYPTION_KEY && c.env.TOKEN_ENCRYPTION_KEY.length >= 16);
+  const checkProviderConfigured = (p: OAuthProvider) => {
+    if (!hasEncKey) return false;
+    try {
+      getOAuthClientCredentials(c.env, p);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   return sendGovernedJson(c, {
+    providers_readiness: {
+      graph: {
+        oauth_configured: checkProviderConfigured('graph'),
+        redirect_uri: buildRedirectUri(c.env.OAUTH_REDIRECT_BASE_URL, c.req.url, 'graph'),
+      },
+      gmail: {
+        oauth_configured: checkProviderConfigured('gmail'),
+        redirect_uri: buildRedirectUri(c.env.OAUTH_REDIRECT_BASE_URL, c.req.url, 'gmail'),
+      },
+    },
     connection: conn
       ? {
           provider: conn.provider,

@@ -4,6 +4,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from '../src/app.js';
 import { generateSeedSql } from '../src/db/seed.js';
 import type { Env } from '../src/env.js';
+import { runDeclarativeTriggersAllCompanies } from '../src/services/ontology-triggers.js';
 import { createSqliteD1Shim, loadDrizzleMigrationsSql } from './d1-shim.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -271,5 +272,55 @@ describe('Ontology Pillar 6: Declarative Custom Playbook Triggers (Business-as-C
       env,
     );
     expect(delRes.status).toBe(200);
+  });
+
+  it('runs active declarative triggers from the 15-minute cron only when kill-switch is armed and executes idempotently', async () => {
+    const createRes = await app.request(
+      '/api/v1/ontology/triggers',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: ownerCookie },
+        body: JSON.stringify({
+          name: 'Cron VIP Task',
+          object_type: 'customer',
+          conditions: [{ field: 'custom.account_tier', op: 'eq', value: 'VIP' }],
+          effect: {
+            effect_type: 'create_task',
+            title_template: 'Cron VIP review for {{name}}',
+            due_in_days: 1,
+          },
+        }),
+      },
+      env,
+    );
+    expect(createRes.status).toBe(201);
+
+    // 1. Default kill-switch is paused -> cron executes nothing
+    const pausedTick = await runDeclarativeTriggersAllCompanies(env);
+    expect(pausedTick.companies_checked).toBe(0);
+    expect(pausedTick.total_fired).toBe(0);
+
+    // 2. Arm global autopilot kill-switch -> cron runs & fires once
+    const armRes = await app.request(
+      '/api/v1/crm/autopilot',
+      {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json', cookie: ownerCookie },
+        body: JSON.stringify({ autopilot_paused: false }),
+      },
+      env,
+    );
+    expect(armRes.status).toBe(200);
+
+    const armedTick1 = await runDeclarativeTriggersAllCompanies(env);
+    expect(armedTick1.companies_checked).toBe(1);
+    expect(armedTick1.triggers_checked).toBe(1);
+    expect(armedTick1.total_fired).toBe(1);
+    expect(armedTick1.total_skipped).toBe(0);
+
+    // 3. Subsequent cron tick is strictly idempotent
+    const armedTick2 = await runDeclarativeTriggersAllCompanies(env);
+    expect(armedTick2.total_fired).toBe(0);
+    expect(armedTick2.total_skipped).toBe(1);
   });
 });

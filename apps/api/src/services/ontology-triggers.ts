@@ -1,8 +1,15 @@
 import { and, desc, eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/d1';
 import { z } from 'zod';
-import { formatDerivedValue, type Principal } from '@yastr/ontology';
-import { crmCustomers, crmTasks, ontologyTriggerRuns, ontologyTriggers } from '../db/schema.js';
+import { formatDerivedValue, PrincipalSchema, type Principal } from '@yastr/ontology';
+import {
+  companies,
+  crmCustomers,
+  crmTasks,
+  ontologyTriggerRuns,
+  ontologyTriggers,
+  users,
+} from '../db/schema.js';
 import type { Env } from '../env.js';
 import { randomId } from '../lib/crypto.js';
 import { writeAuditEvent } from '../middleware/audit.js';
@@ -556,4 +563,84 @@ export async function runOntologyTrigger(
       results,
     },
   };
+}
+
+export interface ScheduledTriggersAllSummary {
+  companies_checked: number;
+  companies_frozen: string[];
+  triggers_checked: number;
+  total_fired: number;
+  total_skipped: number;
+}
+
+/**
+ * Cron helper: runs all enabled declarative ontology triggers for every company whose
+ * global kill-switch is armed (`companies.autopilot_paused === false`) and whose DQ
+ * circuit breaker is not frozen. Each trigger fires strictly once per (trigger_id, object_id).
+ */
+export async function runDeclarativeTriggersAllCompanies(
+  env: Env,
+): Promise<ScheduledTriggersAllSummary> {
+  const db = drizzle(env.DB);
+  const armedCompanies = await db
+    .select({ id: companies.id })
+    .from(companies)
+    .where(eq(companies.autopilotPaused, false));
+
+  const summary: ScheduledTriggersAllSummary = {
+    companies_checked: armedCompanies.length,
+    companies_frozen: [],
+    triggers_checked: 0,
+    total_fired: 0,
+    total_skipped: 0,
+  };
+
+  for (const comp of armedCompanies) {
+    const freeze = await getNativeDqFreezeState(env.DB, comp.id);
+    if (freeze.frozen) {
+      summary.companies_frozen.push(comp.id);
+      continue;
+    }
+
+    const enabledTriggers = await db
+      .select()
+      .from(ontologyTriggers)
+      .where(and(eq(ontologyTriggers.companyId, comp.id), eq(ontologyTriggers.enabled, true)));
+
+    if (enabledTriggers.length === 0) continue;
+
+    // Resolve active ops users for this company so trigger execution inherits a valid creator principal
+    const opsUsers = await db
+      .select()
+      .from(users)
+      .where(and(eq(users.companyId, comp.id), eq(users.active, true)));
+    const userById = new Map(opsUsers.map((u) => [u.id, u]));
+    const fallbackOwner =
+      opsUsers.find((u) => u.role === 'owner') ?? opsUsers.find((u) => u.role === 'admin') ?? null;
+
+    for (const trg of enabledTriggers) {
+      const actor = (trg.createdBy ? userById.get(trg.createdBy) : null) ?? fallbackOwner;
+      if (!actor || (actor.role !== 'owner' && actor.role !== 'admin')) {
+        continue;
+      }
+
+      const principal = PrincipalSchema.parse({
+        user_id: actor.id,
+        company_id: actor.companyId,
+        email: actor.email,
+        name: actor.name,
+        role: actor.role,
+        rep_code: actor.repCode,
+      });
+
+      summary.triggers_checked += 1;
+      const res = await runOntologyTrigger(env, principal, trg.id, { dry_run: false });
+      if (res.ok) {
+        summary.total_fired += res.data.fired_count;
+        summary.total_skipped += res.data.skipped_already_fired;
+      }
+    }
+  }
+
+  return summary;
 }
