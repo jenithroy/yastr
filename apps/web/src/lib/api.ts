@@ -1483,6 +1483,27 @@ export const api = {
       body: JSON.stringify(payload),
     });
   },
+  async callMcpRpc<T = Record<string, unknown>>(
+    method: string,
+    params?: Record<string, unknown>,
+  ): Promise<{ jsonrpc: '2.0'; id: number; result?: T; error?: { code: number; message: string } }> {
+    const res = await fetch('/api/v1/mcp', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, ...(params ? { params } : {}) }),
+    });
+    if (!res.ok) {
+      const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new ApiError(res.status, errBody.error ?? `MCP request failed (${res.status})`);
+    }
+    return (await res.json()) as {
+      jsonrpc: '2.0';
+      id: number;
+      result?: T;
+      error?: { code: number; message: string };
+    };
+  },
   runDqCheck() {
     return apiFetch<DqCheckResultPayload>('/ontology/dq-check', {
       method: 'POST',

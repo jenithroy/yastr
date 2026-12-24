@@ -10,6 +10,7 @@ import { authRoutes } from './routes/auth.js';
 import { brainRoutes } from './routes/brain.js';
 import { crmRoutes } from './routes/crm.js';
 import { integrationRoutes } from './routes/integrations.js';
+import { mcpRoutes } from './routes/mcp.js';
 import { objectRoutes } from './routes/objects.js';
 import { ontologyRoutes } from './routes/ontology.js';
 import { opsRoutes } from './routes/ops.js';
@@ -64,6 +65,7 @@ export function createApp() {
   v1.route('/', alertRoutes);
   v1.route('/', crmRoutes);
   v1.route('/', ontologyRoutes);
+  v1.route('/', mcpRoutes);
   v1.route('/', objectRoutes);
   v1.route('/', actionRoutes);
   v1.route('/', opsRoutes);

@@ -450,6 +450,12 @@ export function OntologyPage({
   const [runningQuery, setRunningQuery] = useState(false);
   const [showRawJson, setShowRawJson] = useState(false);
   const [manifest, setManifest] = useState<OntologyManifestPayload | null>(null);
+  const [mcpHandshake, setMcpHandshake] = useState<{
+    protocolVersion: string;
+    serverName: string;
+    tools: string[];
+  } | null>(null);
+  const [testingMcp, setTestingMcp] = useState(false);
 
   const loadGraph = useCallback(async () => {
     setLoadingGraph(true);
@@ -525,6 +531,28 @@ export function OntologyPage({
       setRunningQuery(false);
     }
   }, [buildCurrentQueryPayload, pushToast]);
+
+  const runMcpHandshakeTest = useCallback(async () => {
+    setTestingMcp(true);
+    try {
+      const [initRes, toolsRes] = await Promise.all([
+        api.callMcpRpc<{ protocolVersion: string; serverInfo: { name: string } }>('initialize', {
+          clientInfo: { name: 'yastr-explorer', version: '0.1.0' },
+        }),
+        api.callMcpRpc<{ tools: Array<{ name: string }> }>('tools/list'),
+      ]);
+      setMcpHandshake({
+        protocolVersion: initRes.result?.protocolVersion ?? '2025-03-26',
+        serverName: initRes.result?.serverInfo?.name ?? 'yastr-ontology-mcp',
+        tools: (toolsRes.result?.tools ?? []).map((t) => t.name),
+      });
+      pushToast('success', 'Live MCP handshake & tool discovery succeeded.');
+    } catch (err) {
+      pushToast('error', err instanceof ApiError ? err.message : 'MCP handshake failed');
+    } finally {
+      setTestingMcp(false);
+    }
+  }, [pushToast]);
 
   useEffect(() => {
     if (mode !== 'api') return;
@@ -1665,13 +1693,102 @@ export function OntologyPage({
             )}
           </Card>
 
-          {/* Right 5 cols: Agent / MCP Integration Snippets & Executable Action Catalog */}
+          {/* Right 5 cols: Native MCP Server, Agent Snippets & Executable Action Catalog */}
           <div className="lg:col-span-5 space-y-5">
+            {/* Pillar 4: Native Remote MCP Server Config & Live Handshake */}
+            <Card className="p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Terminal className="h-4 w-4 text-blue-400" />
+                  <h3 className="text-sm font-semibold text-white">Native MCP Server</h3>
+                </div>
+                <Badge variant="success">POST /api/v1/mcp</Badge>
+              </div>
+              <p className="text-xs text-zinc-400">
+                Plug Claude Desktop, Cursor, Antigravity, or enterprise agents directly into your company&apos;s live Ontology via Streamable HTTP MCP.
+              </p>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[10px] font-mono uppercase tracking-wider text-zinc-500">
+                  <span>mcpServers JSON</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const cfg = JSON.stringify(
+                        {
+                          mcpServers: {
+                            yastr: {
+                              type: 'http',
+                              url: `${window.location.origin}/api/v1/mcp`,
+                              headers: { Authorization: 'Bearer yst_YOUR_API_KEY' },
+                            },
+                          },
+                        },
+                        null,
+                        2,
+                      );
+                      void navigator.clipboard.writeText(cfg);
+                      pushToast('success', 'Copied MCP server config JSON.');
+                    }}
+                    className="inline-flex items-center gap-1 text-zinc-400 hover:text-white cursor-pointer"
+                  >
+                    <Copy className="h-3 w-3" /> Copy Config
+                  </button>
+                </div>
+                <pre className="overflow-x-auto rounded-xl border border-white/[0.08] bg-black/50 p-3 font-mono text-[10.5px] text-zinc-300 leading-relaxed">
+{JSON.stringify(
+  {
+    mcpServers: {
+      yastr: {
+        type: 'http',
+        url: `${window.location.origin}/api/v1/mcp`,
+        headers: { Authorization: 'Bearer yst_YOUR_API_KEY' },
+      },
+    },
+  },
+  null,
+  2,
+)}
+                </pre>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={testingMcp}
+                  onClick={() => void runMcpHandshakeTest()}
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  {testingMcp ? 'Testing...' : 'Test Live MCP Handshake'}
+                </Button>
+                {mcpHandshake && (
+                  <span className="font-mono text-[10px] text-emerald-400">
+                    {mcpHandshake.serverName} · v{mcpHandshake.protocolVersion}
+                  </span>
+                )}
+              </div>
+
+              {mcpHandshake && (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {mcpHandshake.tools.map((t) => (
+                    <span
+                      key={t}
+                      className="rounded-md border border-emerald-500/20 bg-emerald-500/[0.08] px-2 py-0.5 font-mono text-[10px] text-emerald-300"
+                    >
+                      {t}()
+                    </span>
+                  ))}
+                </div>
+              )}
+            </Card>
+
             <Card className="p-5 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <Code2 className="h-4 w-4 text-blue-400" />
-                  <h3 className="text-sm font-semibold text-white">External Agent &amp; MCP Access</h3>
+                  <h3 className="text-sm font-semibold text-white">REST &amp; SDK Snippets</h3>
                 </div>
                 <Badge variant="info">yst_ Bearer</Badge>
               </div>
