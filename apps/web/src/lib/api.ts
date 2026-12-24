@@ -1276,7 +1276,10 @@ export const api = {
   listApiKeys() {
     return apiFetch<ApiKeyItem[]>('/ops/api-keys');
   },
-  createApiKey(name: string, scopes: Array<'sync:write' | 'read'> = ['sync:write']) {
+  createApiKey(
+    name: string,
+    scopes: Array<'sync:write' | 'read' | 'ontology:read' | 'ontology:execute'> = ['sync:write'],
+  ) {
     return apiFetch<ApiKeyItem & { api_key: string }>('/ops/api-keys', {
       method: 'POST',
       body: JSON.stringify({ name, scopes }),
@@ -1453,6 +1456,32 @@ export const api = {
         body: JSON.stringify({ value }),
       },
     );
+  },
+  getOntologyManifest() {
+    return apiFetch<OntologyManifestPayload>('/ontology/manifest');
+  },
+  queryOntology(payload: {
+    object_type: 'customer' | 'product' | 'supplier' | 'invoice' | 'action';
+    filters?: Array<{
+      field: string;
+      op: 'eq' | 'neq' | 'gt' | 'gte' | 'lt' | 'lte' | 'contains' | 'in';
+      value: string | number | boolean | Array<string | number>;
+    }>;
+    include_links?: boolean;
+    include_custom_properties?: boolean;
+    order_by?: { field: string; direction?: 'asc' | 'desc' };
+    limit?: number;
+  }) {
+    return apiFetch<OntologyQueryPayload>('/ontology/query', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  executeOntologyAction(payload: Record<string, unknown>) {
+    return apiFetch<Record<string, unknown>>('/ontology/actions/execute', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
   },
   runDqCheck() {
     return apiFetch<DqCheckResultPayload>('/ontology/dq-check', {
@@ -1733,4 +1762,63 @@ export interface OntologyTraversalPayload {
     compiled_edges: number;
     custom_edges: number;
   };
+}
+
+export interface OntologyQueryItem {
+  id: string;
+  object_type: string;
+  properties: Record<string, unknown>;
+  custom_properties?: Record<string, string | number | boolean | null>;
+  links?: Array<{
+    link_type: string;
+    direction: 'out' | 'in';
+    target_type: string;
+    target_id: string;
+    kind: 'compiled' | 'custom';
+  }>;
+}
+
+export interface OntologyQueryPayload {
+  object_type: string;
+  role: Role;
+  row_scoped_to_rep: boolean;
+  total_matched: number;
+  returned: number;
+  items: OntologyQueryItem[];
+  query_ms: number;
+}
+
+export interface OntologyManifestPayload {
+  schema_version: string;
+  storage_engine: string;
+  auth: {
+    header: string;
+    scopes: { read: string; execute: string };
+    role: Role;
+    row_scoped_to_rep: boolean;
+  };
+  endpoints: Record<string, string>;
+  objects: Array<{
+    type: string;
+    label: string;
+    domain: string;
+    live_count: number;
+    queryable: boolean;
+    traversable: boolean;
+    visible_fields: string[];
+    custom_properties: Array<{
+      key: string;
+      filter_field: string;
+      template_var: string;
+      value_type: string;
+      enum_options: string[];
+    }>;
+  }>;
+  executable_actions: Array<{
+    action_type: string;
+    description: string;
+    allowed_playbooks?: string[];
+    required_params: string[];
+    optional_params: string[];
+  }>;
 }

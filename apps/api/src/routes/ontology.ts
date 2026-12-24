@@ -15,7 +15,7 @@ import {
 import type { AppContextEnv } from '../env.js';
 import { randomId } from '../lib/crypto.js';
 import { writeAuditEvent } from '../middleware/audit.js';
-import { requireAuth } from '../middleware/auth.js';
+import { requireAuth, requireSessionOrApiKey } from '../middleware/auth.js';
 import { getPrincipal, sendGovernedJson } from '../middleware/policy.js';
 import {
   applyDqOverride,
@@ -40,6 +40,13 @@ import {
   setEntityCustomProperty,
   type ExtensibleObjectType,
 } from '../services/ontology-properties.js';
+import {
+  buildOntologyManifest,
+  executeGovernedOntologyAction,
+  ExecuteOntologyActionSchema,
+  OntologyQueryInputSchema,
+  runGovernedOntologyQuery,
+} from '../services/ontology-query.js';
 
 const TraversableTypeSchema = z.enum(['customer', 'product', 'supplier']);
 
@@ -570,7 +577,7 @@ ontologyRoutes.post('/ontology/merge', requireAuth, async (c) => {
  * Role-scoped Ontology Schema Graph with live D1 object counts, derived functions,
  * RBAC field-stripping telemetry, and typed directional edges.
  */
-ontologyRoutes.get('/ontology/graph', requireAuth, async (c) => {
+ontologyRoutes.get('/ontology/graph', requireSessionOrApiKey('ontology:read'), async (c) => {
   const principal = getPrincipal(c);
   const store = createD1OntologyGraphStore(c.env.DB);
   const graph = await store.getSchemaGraph(principal);
@@ -581,7 +588,7 @@ ontologyRoutes.get('/ontology/graph', requireAuth, async (c) => {
  * GET /api/v1/ontology/entities/:type
  * Lists selectable live entities (customer | product | supplier) scoped to the caller's role & rep_code.
  */
-ontologyRoutes.get('/ontology/entities/:type', requireAuth, async (c) => {
+ontologyRoutes.get('/ontology/entities/:type', requireSessionOrApiKey('ontology:read'), async (c) => {
   const principal = getPrincipal(c);
   const parsedType = TraversableTypeSchema.safeParse(c.req.param('type'));
   if (!parsedType.success) {
@@ -602,7 +609,7 @@ ontologyRoutes.get('/ontology/entities/:type', requireAuth, async (c) => {
  * Traverses all compiled relations + explicit custom ontology_links around an entity.
  * Enforces company_id, rep_code, allowedPlaybooksRead, and API-boundary field stripping.
  */
-ontologyRoutes.get('/ontology/traverse/:type/:id', requireAuth, async (c) => {
+ontologyRoutes.get('/ontology/traverse/:type/:id', requireSessionOrApiKey('ontology:read'), async (c) => {
   const principal = getPrincipal(c);
   const parsedType = TraversableTypeSchema.safeParse(c.req.param('type'));
   if (!parsedType.success) {
@@ -692,7 +699,7 @@ ontologyRoutes.delete('/ontology/links/:id', requireAuth, async (c) => {
  * GET /api/v1/ontology/properties
  * Lists custom property definitions visible to the caller's role (optional ?object_type=customer|product|supplier).
  */
-ontologyRoutes.get('/ontology/properties', requireAuth, async (c) => {
+ontologyRoutes.get('/ontology/properties', requireSessionOrApiKey('ontology:read'), async (c) => {
   const principal = getPrincipal(c);
   const typeParam = c.req.query('object_type');
   let objectType: ExtensibleObjectType | undefined;
@@ -757,7 +764,7 @@ ontologyRoutes.delete('/ontology/properties/:id', requireAuth, async (c) => {
  * GET /api/v1/ontology/entities/:type/:id/properties
  * Lists visible custom properties and current values for a specific entity.
  */
-ontologyRoutes.get('/ontology/entities/:type/:id/properties', requireAuth, async (c) => {
+ontologyRoutes.get('/ontology/entities/:type/:id/properties', requireSessionOrApiKey('ontology:read'), async (c) => {
   const principal = getPrincipal(c);
   const parsedType = TraversableTypeSchema.safeParse(c.req.param('type'));
   if (!parsedType.success) {
@@ -800,3 +807,70 @@ ontologyRoutes.put('/ontology/entities/:type/:id/properties/:key', requireAuth, 
   }
   return sendGovernedJson(c, { key: res.key, value: res.value, updated_at: res.updated_at });
 });
+
+// ============================================================================
+// PILLAR 3: GOVERNED ONTOLOGY QUERY, MANIFEST & ACTION EXECUTION API
+// ============================================================================
+
+/**
+ * GET /api/v1/ontology/manifest
+ * Machine-readable, role-scoped Ontology & Action descriptor for AI agents, MCP servers, and SDKs.
+ */
+ontologyRoutes.get('/ontology/manifest', requireSessionOrApiKey('ontology:read'), async (c) => {
+  const principal = getPrincipal(c);
+  const manifest = await buildOntologyManifest(c.env.DB, principal);
+  return sendGovernedJson(c, manifest);
+});
+
+/**
+ * POST /api/v1/ontology/query
+ * Structured governed query over compiled ontology objects + custom properties + 1-hop links.
+ * Accepts session cookie or Bearer yst_... key with `ontology:read` scope.
+ */
+ontologyRoutes.post('/ontology/query', requireSessionOrApiKey('ontology:read'), async (c) => {
+  const principal = getPrincipal(c);
+  const body = await c.req.json().catch(() => null);
+  const parsed = OntologyQueryInputSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid ontology query payload', details: parsed.error.flatten() }, 400);
+  }
+
+  const res = await runGovernedOntologyQuery(c.env.DB, principal, parsed.data, {
+    apiKeyId: c.get('apiKeyId'),
+    apiKeyName: c.get('apiKeyName'),
+  });
+  if (!res.ok) {
+    return c.json({ error: res.error }, res.status);
+  }
+  return sendGovernedJson(c, res.data);
+});
+
+/**
+ * POST /api/v1/ontology/actions/execute
+ * Deterministic, policy-gated action execution endpoint for humans, AI agents, and MCP tools.
+ * Accepts session cookie or Bearer yst_... key with `ontology:execute` scope.
+ */
+ontologyRoutes.post(
+  '/ontology/actions/execute',
+  requireSessionOrApiKey('ontology:execute'),
+  async (c) => {
+    const principal = getPrincipal(c);
+    const body = await c.req.json().catch(() => null);
+    const parsed = ExecuteOntologyActionSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json(
+        { error: 'Invalid ontology action execution payload', details: parsed.error.flatten() },
+        400,
+      );
+    }
+
+    const res = await executeGovernedOntologyAction(c.env, principal, parsed.data, {
+      apiKeyId: c.get('apiKeyId'),
+      apiKeyName: c.get('apiKeyName'),
+    });
+    if (!res.ok) {
+      return c.json({ error: res.error }, res.status);
+    }
+    return sendGovernedJson(c, res.data, res.status ?? 200);
+  },
+);

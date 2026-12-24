@@ -46,6 +46,9 @@ export interface Env {
 export interface AppVariables {
   principal?: Principal;
   sessionId?: string;
+  apiKeyId?: string;
+  apiKeyName?: string;
+  apiKeyScopes?: string[];
   latestRunId: string | null;
 }
 

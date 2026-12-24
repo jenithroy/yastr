@@ -87,6 +87,9 @@ export function SettingsPage({
   const [savingDq, setSavingDq] = useState(false);
   const [apiKeys, setApiKeys] = useState<ApiKeyItem[]>([]);
   const [newKeyName, setNewKeyName] = useState('');
+  const [newKeyScopes, setNewKeyScopes] = useState<
+    Array<'sync:write' | 'ontology:read' | 'ontology:execute'>
+  >(['ontology:read', 'ontology:execute']);
   const [createdKeySecret, setCreatedKeySecret] = useState<string | null>(null);
 
   // Audit log state
@@ -365,18 +368,24 @@ export function SettingsPage({
 
   async function handleCreateApiKey(e: React.FormEvent) {
     e.preventDefault();
-    if (!newKeyName.trim()) return;
+    if (!newKeyName.trim() || newKeyScopes.length === 0) return;
     setError(null);
     setCreatedKeySecret(null);
     try {
-      const res = await api.createApiKey(newKeyName.trim(), ['sync:write']);
+      const res = await api.createApiKey(newKeyName.trim(), newKeyScopes);
       setCreatedKeySecret(res.data.api_key);
       setNewKeyName('');
       await loadWorkspace();
-      setBanner(`Created API key "${res.data.name}". Copy the secret now — it will not be shown again.`);
+      setBanner(`Created API key "${res.data.name}" (${res.data.scopes.join(', ')}). Copy the secret now — it will not be shown again.`);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to create API key');
     }
+  }
+
+  function toggleKeyScope(scope: 'sync:write' | 'ontology:read' | 'ontology:execute') {
+    setNewKeyScopes((prev) =>
+      prev.includes(scope) ? prev.filter((s) => s !== scope) : [...prev, scope],
+    );
   }
 
   async function handleRevokeApiKey(id: string) {
@@ -949,22 +958,55 @@ export function SettingsPage({
           )}
 
           <Card className="p-5 space-y-4">
-            <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-              <KeyRound className="h-4 w-4 text-slate-500" />
-              ERP Sync API Keys
+            <div>
+              <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                <KeyRound className="h-4 w-4 text-slate-500" />
+                Ontology &amp; ERP Sync API Keys
+              </div>
+              <p className="mt-1 text-xs text-slate-500">
+                Issue scoped <code className="font-mono">yst_...</code> Bearer tokens for external AI agents, MCP servers, SDKs, or on-prem ERP sync agents. Keys inherit your RBAC role and are fully audited.
+              </p>
             </div>
 
-            <form onSubmit={(e) => void handleCreateApiKey(e)} className="flex flex-wrap items-center gap-2">
-              <Input
-                placeholder="Key name (e.g. Sage 200 Nightly Sync)"
-                value={newKeyName}
-                onChange={(e) => setNewKeyName(e.target.value)}
-                className="max-w-sm"
-                required
-              />
-              <Button type="submit" size="sm">
-                Create sync:write Key
-              </Button>
+            <form onSubmit={(e) => void handleCreateApiKey(e)} className="space-y-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <Input
+                  placeholder="Key name (e.g. Ops Agent MCP / Sage Nightly Sync)"
+                  value={newKeyName}
+                  onChange={(e) => setNewKeyName(e.target.value)}
+                  className="max-w-sm"
+                  required
+                />
+                <Button type="submit" size="sm" disabled={newKeyScopes.length === 0}>
+                  Create API Key
+                </Button>
+              </div>
+              <div className="flex flex-wrap items-center gap-4 text-xs text-slate-500">
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={newKeyScopes.includes('ontology:read')}
+                    onChange={() => toggleKeyScope('ontology:read')}
+                  />
+                  <span className="font-mono">ontology:read</span> (query &amp; traverse graph)
+                </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={newKeyScopes.includes('ontology:execute')}
+                    onChange={() => toggleKeyScope('ontology:execute')}
+                  />
+                  <span className="font-mono">ontology:execute</span> (run governed actions)
+                </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={newKeyScopes.includes('sync:write')}
+                    onChange={() => toggleKeyScope('sync:write')}
+                  />
+                  <span className="font-mono">sync:write</span> (ERP sync upload)
+                </label>
+              </div>
             </form>
 
             {createdKeySecret && (

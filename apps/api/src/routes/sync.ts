@@ -11,7 +11,7 @@ import { requireAuth } from '../middleware/auth.js';
 import { getPrincipal, sendGovernedJson } from '../middleware/policy.js';
 import { executeAndPersistPipelineRun } from '../services/pipeline-sync.js';
 
-const ApiKeyScopeSchema = z.enum(['sync:write', 'read']);
+const ApiKeyScopeSchema = z.enum(['sync:write', 'read', 'ontology:read', 'ontology:execute']);
 
 const CreateApiKeySchema = z.object({
   name: z.string().trim().min(1).max(120),

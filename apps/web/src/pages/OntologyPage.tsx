@@ -2,15 +2,19 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   Check,
+  Code2,
+  Copy,
   Database,
   GitBranch,
   Link2,
   Lock,
   Network,
+  Play,
   Plus,
   RefreshCw,
   Shield,
   SlidersHorizontal,
+  Terminal,
   Trash2,
   X,
 } from 'lucide-react';
@@ -19,6 +23,8 @@ import {
   api,
   ApiError,
   type OntologyEntityCustomProperty,
+  type OntologyManifestPayload,
+  type OntologyQueryPayload,
   type OntologySchemaGraphPayload,
   type OntologySelectableEntity,
   type OntologyTraversalNode,
@@ -26,11 +32,13 @@ import {
 } from '../lib/api';
 
 type CustomPropValueType = 'string' | 'number' | 'boolean' | 'enum' | 'date';
+type QueryObjectType = 'customer' | 'product' | 'supplier' | 'invoice' | 'action';
+type QueryOp = 'eq' | 'neq' | 'gt' | 'gte' | 'lt' | 'lte' | 'contains';
 import { formatMoney } from '../lib/utils';
 import { useToast } from '../components/Toast';
 import { Badge, Button, Card, Input, PageHeader, Skeleton } from '../components/ui';
 
-type ExplorerMode = 'schema' | 'traverse';
+type ExplorerMode = 'schema' | 'traverse' | 'api';
 type TraversableType = 'customer' | 'product' | 'supplier';
 
 const DOMAIN_COLORS: Record<string, { dot: string; label: string }> = {
@@ -432,6 +440,17 @@ export function OntologyPage({
   const [propDrafts, setPropDrafts] = useState<Record<string, string>>({});
   const [savingPropKey, setSavingPropKey] = useState<string | null>(null);
 
+  // Pillar 3: Governed Query & Agent API Playground state
+  const [queryObjType, setQueryObjType] = useState<QueryObjectType>('customer');
+  const [queryField, setQueryField] = useState<string>('');
+  const [queryOp, setQueryOp] = useState<QueryOp>('contains');
+  const [queryValue, setQueryValue] = useState<string>('');
+  const [queryIncludeLinks, setQueryIncludeLinks] = useState<boolean>(true);
+  const [queryResult, setQueryResult] = useState<OntologyQueryPayload | null>(null);
+  const [runningQuery, setRunningQuery] = useState(false);
+  const [showRawJson, setShowRawJson] = useState(false);
+  const [manifest, setManifest] = useState<OntologyManifestPayload | null>(null);
+
   const loadGraph = useCallback(async () => {
     setLoadingGraph(true);
     try {
@@ -474,6 +493,49 @@ export function OntologyPage({
       void loadEntitiesForType(entityType);
     }
   }, [mode, entityType, loadEntitiesForType]);
+
+  const buildCurrentQueryPayload = useCallback(() => {
+    const trimmedVal = queryValue.trim();
+    let typedVal: string | number | boolean = trimmedVal;
+    if (trimmedVal === 'true') typedVal = true;
+    else if (trimmedVal === 'false') typedVal = false;
+    else if (trimmedVal !== '' && !Number.isNaN(Number(trimmedVal)) && ['gt', 'gte', 'lt', 'lte'].includes(queryOp)) {
+      typedVal = Number(trimmedVal);
+    }
+    return {
+      object_type: queryObjType,
+      filters:
+        queryField && trimmedVal !== ''
+          ? [{ field: queryField, op: queryOp, value: typedVal }]
+          : [],
+      include_links: queryIncludeLinks,
+      include_custom_properties: true,
+      limit: 25,
+    };
+  }, [queryObjType, queryField, queryOp, queryValue, queryIncludeLinks]);
+
+  const runPlaygroundQuery = useCallback(async () => {
+    setRunningQuery(true);
+    try {
+      const res = await api.queryOntology(buildCurrentQueryPayload());
+      setQueryResult(res.data);
+    } catch (err) {
+      pushToast('error', err instanceof ApiError ? err.message : 'Ontology query failed');
+    } finally {
+      setRunningQuery(false);
+    }
+  }, [buildCurrentQueryPayload, pushToast]);
+
+  useEffect(() => {
+    if (mode !== 'api') return;
+    api
+      .getOntologyManifest()
+      .then((res) => setManifest(res.data))
+      .catch(() => {});
+    if (!queryResult) {
+      void runPlaygroundQuery();
+    }
+  }, [mode, queryResult, runPlaygroundQuery]);
 
   const runTraversal = useCallback(
     async (t: TraversableType, id: string) => {
@@ -696,6 +758,18 @@ export function OntologyPage({
               >
                 <GitBranch className="h-3.5 w-3.5" />
                 Entity Traversal
+              </button>
+              <button
+                type="button"
+                onClick={() => setMode('api')}
+                className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 font-medium transition-all duration-150 cursor-pointer ${
+                  mode === 'api'
+                    ? 'yastr-light-surface bg-white text-zinc-950 font-semibold'
+                    : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                <Terminal className="h-3.5 w-3.5" />
+                Query &amp; Agent API
               </button>
             </div>
             <Button variant="outline" size="sm" onClick={() => void loadGraph()}>
@@ -1018,7 +1092,7 @@ export function OntologyPage({
             )}
           </Card>
         </div>
-      ) : (
+      ) : mode === 'traverse' ? (
         <div key="mode-traverse" className="yastr-screen-enter space-y-4">
           {/* Traversal Control Bar */}
           <Card className="p-4 flex flex-wrap items-center justify-between gap-3">
@@ -1374,6 +1448,310 @@ export function OntologyPage({
               ) : (
                 <p className="text-xs text-zinc-500">Select an entity to inspect its live subgraph.</p>
               )}
+            </Card>
+          </div>
+        </div>
+      ) : (
+        <div key="mode-api" className="yastr-screen-enter grid grid-cols-1 gap-5 lg:grid-cols-12">
+          {/* Left 7 cols: Structured Governed Query Builder + Live Results */}
+          <Card className="lg:col-span-7 p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="font-mono text-[10px] uppercase tracking-wider text-zinc-500">
+                  POST /api/v1/ontology/query
+                </div>
+                <h2 className="mt-0.5 text-base font-semibold text-white">
+                  Governed Ontology Query Playground
+                </h2>
+              </div>
+              {queryResult && (
+                <div className="flex items-center gap-2 font-mono text-[10px] text-zinc-400">
+                  <Badge variant="info">
+                    {queryResult.returned} / {queryResult.total_matched} matched
+                  </Badge>
+                  <span>{queryResult.query_ms}ms</span>
+                </div>
+              )}
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void runPlaygroundQuery();
+              }}
+              className="rounded-xl border border-white/[0.08] bg-white/[0.025] p-3.5 space-y-3 text-xs"
+            >
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-4">
+                <div>
+                  <label className="mb-1 block text-[10px] text-zinc-400">Object Type</label>
+                  <select
+                    aria-label="Query object type"
+                    value={queryObjType}
+                    onChange={(e) => {
+                      setQueryObjType(e.target.value as QueryObjectType);
+                      setQueryField('');
+                      setQueryValue('');
+                    }}
+                    className="h-9 w-full rounded-xl border border-white/12 bg-white/[0.04] px-2.5 text-xs text-zinc-100"
+                  >
+                    {(['customer', 'product', 'supplier', 'invoice', 'action'] as QueryObjectType[])
+                      .filter((t) => graph.nodes.some((n) => n.type === t))
+                      .map((t) => (
+                        <option key={t} value={t}>
+                          {t}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-[10px] text-zinc-400">Filter Field (optional)</label>
+                  <select
+                    aria-label="Filter field"
+                    value={queryField}
+                    onChange={(e) => setQueryField(e.target.value)}
+                    className="h-9 w-full rounded-xl border border-white/12 bg-white/[0.04] px-2.5 text-xs text-zinc-100"
+                  >
+                    <option value="">— No filter —</option>
+                    {(graph.nodes.find((n) => n.type === queryObjType)?.visible_fields ?? []).map((f) => (
+                      <option key={f} value={f}>
+                        {f}
+                      </option>
+                    ))}
+                    {(graph.nodes.find((n) => n.type === queryObjType)?.custom_properties ?? []).map((cp) => (
+                      <option key={`custom.${cp.key}`} value={`custom.${cp.key}`}>
+                        custom.{cp.key}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-[10px] text-zinc-400">Operator</label>
+                  <select
+                    aria-label="Filter operator"
+                    value={queryOp}
+                    onChange={(e) => setQueryOp(e.target.value as QueryOp)}
+                    disabled={!queryField}
+                    className="h-9 w-full rounded-xl border border-white/12 bg-white/[0.04] px-2.5 text-xs text-zinc-100 disabled:opacity-40"
+                  >
+                    <option value="contains">contains</option>
+                    <option value="eq">eq (=)</option>
+                    <option value="neq">neq (!=)</option>
+                    <option value="gt">gt (&gt;)</option>
+                    <option value="gte">gte (&gt;=)</option>
+                    <option value="lt">lt (&lt;)</option>
+                    <option value="lte">lte (&lt;=)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-[10px] text-zinc-400">Value</label>
+                  <Input
+                    value={queryValue}
+                    onChange={(e) => setQueryValue(e.target.value)}
+                    disabled={!queryField}
+                    placeholder="e.g. VIP, open, 1000"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <div className="flex items-center gap-4">
+                  <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={queryIncludeLinks}
+                      onChange={(e) => setQueryIncludeLinks(e.target.checked)}
+                    />
+                    Include 1-hop graph links
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-400 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={showRawJson}
+                      onChange={(e) => setShowRawJson(e.target.checked)}
+                    />
+                    Raw JSON
+                  </label>
+                </div>
+                <Button type="submit" size="sm" disabled={runningQuery}>
+                  <Play className="h-3.5 w-3.5" />
+                  {runningQuery ? 'Querying...' : 'Run Query'}
+                </Button>
+              </div>
+            </form>
+
+            {/* Query Results */}
+            {!queryResult ? (
+              <Skeleton className="h-64 w-full" />
+            ) : showRawJson ? (
+              <pre className="max-h-[420px] overflow-auto rounded-xl border border-white/[0.08] bg-black/50 p-3.5 font-mono text-[11px] text-zinc-300">
+                {JSON.stringify(queryResult, null, 2)}
+              </pre>
+            ) : queryResult.items.length === 0 ? (
+              <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-8 text-center text-xs text-zinc-400">
+                No {queryResult.object_type} objects matched your filter criteria under role{' '}
+                <span className="font-mono text-zinc-200">{queryResult.role}</span>.
+              </div>
+            ) : (
+              <div className="max-h-[440px] space-y-2 overflow-y-auto pr-1">
+                {queryResult.items.map((item) => {
+                  const title =
+                    String(
+                      item.properties.name ??
+                        item.properties.title ??
+                        item.properties.sku ??
+                        item.properties.invoice_number ??
+                        item.id,
+                    );
+                  const customEntries = Object.entries(item.custom_properties ?? {}).filter(
+                    ([, v]) => v !== null && v !== undefined,
+                  );
+                  return (
+                    <div
+                      key={item.id}
+                      className="rounded-xl border border-white/[0.08] bg-white/[0.025] p-3 space-y-2 text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className="font-semibold text-white">{title}</span>
+                          <span className="ml-2 font-mono text-[10px] text-zinc-500">{item.id}</span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          {item.links && item.links.length > 0 && (
+                            <Badge variant="muted">{item.links.length} links</Badge>
+                          )}
+                          {item.object_type === 'customer' && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenCustomer(item.id)}
+                              className="text-[11px] text-blue-400 hover:text-blue-300 cursor-pointer"
+                            >
+                              Open →
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap gap-x-4 gap-y-1 font-mono text-[10.5px] text-zinc-400">
+                        {Object.entries(item.properties)
+                          .filter(([k]) => !['id', 'name', 'title', 'updated_at'].includes(k))
+                          .slice(0, 6)
+                          .map(([k, v]) => (
+                            <span key={k}>
+                              <span className="text-zinc-500">{k}:</span>{' '}
+                              <span className="text-zinc-200">{renderPropValue(v)}</span>
+                            </span>
+                          ))}
+                      </div>
+
+                      {customEntries.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 pt-0.5">
+                          {customEntries.map(([k, v]) => (
+                            <span
+                              key={k}
+                              className="rounded-md border border-blue-500/20 bg-blue-500/[0.07] px-2 py-0.5 font-mono text-[10px] text-blue-200"
+                            >
+                              custom.{k} = {String(v)}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </Card>
+
+          {/* Right 5 cols: Agent / MCP Integration Snippets & Executable Action Catalog */}
+          <div className="lg:col-span-5 space-y-5">
+            <Card className="p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Code2 className="h-4 w-4 text-blue-400" />
+                  <h3 className="text-sm font-semibold text-white">External Agent &amp; MCP Access</h3>
+                </div>
+                <Badge variant="info">yst_ Bearer</Badge>
+              </div>
+              <p className="text-xs text-zinc-400">
+                Create an API key with <code className="font-mono text-zinc-200">ontology:read</code> /{' '}
+                <code className="font-mono text-zinc-200">ontology:execute</code> in{' '}
+                <span className="text-zinc-200">System → Workspace</span>. Every external call enforces RBAC field stripping, DQ circuit breakers, and full audit logging.
+              </p>
+
+              {/* Live Query cURL */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[10px] font-mono uppercase tracking-wider text-zinc-500">
+                  <span>1. Structured Query</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const snippet = `curl -X POST ${window.location.origin}/api/v1/ontology/query \\\n  -H "Authorization: Bearer $YASTR_API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '${JSON.stringify(buildCurrentQueryPayload())}'`;
+                      void navigator.clipboard.writeText(snippet);
+                      pushToast('success', 'Copied query cURL command.');
+                    }}
+                    className="inline-flex items-center gap-1 text-zinc-400 hover:text-white cursor-pointer"
+                  >
+                    <Copy className="h-3 w-3" /> Copy
+                  </button>
+                </div>
+                <pre className="overflow-x-auto rounded-xl border border-white/[0.08] bg-black/50 p-3 font-mono text-[10.5px] text-zinc-300 leading-relaxed">
+{`curl -X POST ${window.location.origin}/api/v1/ontology/query \\
+  -H "Authorization: Bearer $YASTR_API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '${JSON.stringify(buildCurrentQueryPayload())}'`}
+                </pre>
+              </div>
+
+              {/* Action Execution cURL */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[10px] font-mono uppercase tracking-wider text-zinc-500">
+                  <span>2. Governed Action Execution</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const snippet = `curl -X POST ${window.location.origin}/api/v1/ontology/actions/execute \\\n  -H "Authorization: Bearer $YASTR_API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{"action_type":"approve_action","action_id":"act_...","dry_run":true}'`;
+                      void navigator.clipboard.writeText(snippet);
+                      pushToast('success', 'Copied action execution cURL command.');
+                    }}
+                    className="inline-flex items-center gap-1 text-zinc-400 hover:text-white cursor-pointer"
+                  >
+                    <Copy className="h-3 w-3" /> Copy
+                  </button>
+                </div>
+                <pre className="overflow-x-auto rounded-xl border border-white/[0.08] bg-black/50 p-3 font-mono text-[10.5px] text-zinc-300 leading-relaxed">
+{`curl -X POST ${window.location.origin}/api/v1/ontology/actions/execute \\
+  -H "Authorization: Bearer $YASTR_API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{"action_type":"approve_action","action_id":"act_...","dry_run":true}'`}
+                </pre>
+              </div>
+            </Card>
+
+            {/* Executable Actions Manifest */}
+            <Card className="p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="font-mono text-[10px] uppercase tracking-wider text-zinc-500">
+                  GET /api/v1/ontology/manifest
+                </div>
+                <Badge variant="muted">{manifest?.schema_version ?? 'yastr.ontology.v1'}</Badge>
+              </div>
+              <div className="space-y-2">
+                {(manifest?.executable_actions ?? []).map((act) => (
+                  <div
+                    key={act.action_type}
+                    className="rounded-xl border border-white/[0.08] bg-white/[0.025] px-3 py-2 text-xs"
+                  >
+                    <div className="font-mono font-medium text-blue-300">{act.action_type}</div>
+                    <p className="mt-0.5 text-[11px] text-zinc-400">{act.description}</p>
+                    <div className="mt-1 font-mono text-[10px] text-zinc-500">
+                      params: {act.required_params.join(', ')}
+                    </div>
+                  </div>
+                ))}
+              </div>
             </Card>
           </div>
         </div>
