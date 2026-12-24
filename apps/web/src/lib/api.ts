@@ -1443,6 +1443,25 @@ export const api = {
       method: 'DELETE',
     });
   },
+  createOntologyDerivedFunction(payload: {
+    object_type: 'customer' | 'product' | 'supplier';
+    key: string;
+    label: string;
+    expression: string;
+    output_unit?: 'number' | 'gbp' | 'pct' | 'days' | 'ratio';
+    hidden_roles?: Array<'credit_control' | 'sales_rep'>;
+    description?: string;
+  }) {
+    return apiFetch<OntologyDerivedFunctionDef>('/ontology/functions', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteOntologyDerivedFunction(id: string) {
+    return apiFetch<{ id: string; deleted: boolean }>(`/ontology/functions/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
   setOntologyEntityProperty(
     type: 'customer' | 'product' | 'supplier',
     id: string,
@@ -1712,6 +1731,30 @@ export interface OntologyEntityCustomProperty {
   updated_at: string | null;
 }
 
+export interface OntologyDerivedFunctionDef {
+  id: string;
+  object_type: 'customer' | 'product' | 'supplier';
+  key: string;
+  label: string;
+  expression: string;
+  output_unit: 'number' | 'gbp' | 'pct' | 'days' | 'ratio';
+  hidden_roles: Role[];
+  auto_masked_roles: Role[];
+  description: string | null;
+  template_var: string;
+  filter_field: string;
+  created_at: string;
+}
+
+export interface OntologyEvaluatedDerivedValue {
+  key: string;
+  label: string;
+  expression: string;
+  output_unit: 'number' | 'gbp' | 'pct' | 'days' | 'ratio';
+  value: number | null;
+  formatted: string;
+}
+
 export interface OntologySchemaNode {
   type: string;
   label: string;
@@ -1720,6 +1763,7 @@ export interface OntologySchemaNode {
   visible_fields: string[];
   hidden_fields_count: number;
   custom_properties?: OntologyPropertyDef[];
+  custom_derived_functions?: OntologyDerivedFunctionDef[];
   derived_functions: Array<{ name: string; description: string }>;
   bound_playbooks: PlaybookName[];
   traversable: boolean;
@@ -1776,6 +1820,7 @@ export interface OntologyTraversalEdge {
 export interface OntologyTraversalPayload {
   root: OntologyTraversalNode;
   custom_properties?: OntologyEntityCustomProperty[];
+  derived_values?: OntologyEvaluatedDerivedValue[];
   nodes: OntologyTraversalNode[];
   edges: OntologyTraversalEdge[];
   summary: {
@@ -1790,6 +1835,7 @@ export interface OntologyQueryItem {
   object_type: string;
   properties: Record<string, unknown>;
   custom_properties?: Record<string, string | number | boolean | null>;
+  derived_values?: Record<string, number | null>;
   links?: Array<{
     link_type: string;
     direction: 'out' | 'in';

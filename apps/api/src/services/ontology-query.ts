@@ -36,6 +36,11 @@ import {
   type CustomPropertyScalar,
   type ExtensibleObjectType,
 } from './ontology-properties.js';
+import {
+  evaluateDerivedFunctionsForEntity,
+  listDerivedFunctions,
+  type DerivedFunctionRecord,
+} from './ontology-functions.js';
 import { computeDecisionEditDelta } from './rule-pr-engine.js';
 
 export const QueryObjectTypeSchema = z.enum([
@@ -129,6 +134,7 @@ interface QueryResultItem {
   object_type: string;
   properties: Record<string, unknown>;
   custom_properties?: Record<string, CustomPropertyScalar | null>;
+  derived_values?: Record<string, number | null>;
   links?: Array<{
     link_type: string;
     direction: 'out' | 'in';
@@ -154,6 +160,10 @@ function extractFieldValue(item: QueryResultItem, field: string): unknown {
   if (field.startsWith('custom.')) {
     const key = field.slice('custom.'.length);
     return item.custom_properties?.[key] ?? null;
+  }
+  if (field.startsWith('derived.')) {
+    const key = field.slice('derived.'.length);
+    return item.derived_values?.[key] ?? null;
   }
   const direct = item.properties[field];
   if (direct && typeof direct === 'object' && 'amount' in (direct as Record<string, unknown>)) {
@@ -246,19 +256,25 @@ export async function runGovernedOntologyQuery(
     };
   }
 
-  // Anti-inference RBAC guard: block filtering or sorting on any hidden built-in or masked custom field!
+  // Anti-inference RBAC guard: block filtering or sorting on any hidden built-in, masked custom, or restricted derived field!
   const extensible = objectType === 'customer' || objectType === 'product' || objectType === 'supplier';
   const visibleCustomKeys = new Set<string>();
   const allCustomKeys = new Set<string>();
+  let visibleDerivedFns: DerivedFunctionRecord[] = [];
+  let allDerivedKeys = new Set<string>();
 
   if (extensible) {
-    const [visibleDefs, allDefs] = await Promise.all([
+    const [visibleDefs, allDefs, derivedRes] = await Promise.all([
       listPropertyDefs(d1, principal.company_id, principal.role, objectType as ExtensibleObjectType),
       listPropertyDefs(d1, principal.company_id, 'owner', objectType as ExtensibleObjectType),
+      listDerivedFunctions(d1, principal.company_id, principal.role, objectType as ExtensibleObjectType),
     ]);
     for (const d of visibleDefs.visible) visibleCustomKeys.add(d.key);
     for (const d of allDefs.visible) allCustomKeys.add(d.key);
+    visibleDerivedFns = derivedRes.visible;
+    allDerivedKeys = derivedRes.allKeysByType[objectType as ExtensibleObjectType];
   }
+  const visibleDerivedKeys = new Set(visibleDerivedFns.map((f) => f.key));
 
   const referencedFields = [
     ...input.filters.map((f) => f.field),
@@ -272,6 +288,15 @@ export async function runGovernedOntologyQuery(
           ok: false,
           status: 403,
           error: `Forbidden: cannot filter or sort on restricted custom property "${field}"`,
+        };
+      }
+    } else if (field.startsWith('derived.')) {
+      const key = field.slice('derived.'.length);
+      if (allDerivedKeys.has(key) && !visibleDerivedKeys.has(key)) {
+        return {
+          ok: false,
+          status: 403,
+          error: `Forbidden: cannot filter or sort on restricted derived function "${field}"`,
         };
       }
     } else if (isHiddenBuiltInField(principal.role, field)) {
@@ -465,6 +490,77 @@ export async function runGovernedOntologyQuery(
         bag[k] = k in existing ? existing[k]! : null;
       }
       item.custom_properties = bag;
+    }
+  }
+
+  // Evaluate visible company-defined derived functions on extensible objects before filtering/sorting
+  if (extensible && visibleDerivedFns.length > 0) {
+    const invSummaryByCust = new Map<string, { openPence: number; overduePence: number; openCount: number }>();
+    const prodCountBySup = new Map<string, number>();
+
+    if (objectType === 'customer' && items.length > 0) {
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const invs = await db
+        .select({
+          customerId: crmInvoices.customerId,
+          openBalancePence: crmInvoices.openBalancePence,
+          dueDate: crmInvoices.dueDate,
+          status: crmInvoices.status,
+        })
+        .from(crmInvoices)
+        .where(eq(crmInvoices.companyId, principal.company_id));
+      for (const inv of invs) {
+        if ((inv.status === 'open' || inv.status === 'partial') && inv.openBalancePence > 0) {
+          const prev = invSummaryByCust.get(inv.customerId) ?? {
+            openPence: 0,
+            overduePence: 0,
+            openCount: 0,
+          };
+          prev.openPence += inv.openBalancePence;
+          prev.openCount += 1;
+          if (inv.dueDate < todayIso) prev.overduePence += inv.openBalancePence;
+          invSummaryByCust.set(inv.customerId, prev);
+        }
+      }
+    } else if (objectType === 'supplier' && items.length > 0) {
+      const prods = await db
+        .select({ supplierId: crmProducts.supplierId })
+        .from(crmProducts)
+        .where(eq(crmProducts.companyId, principal.company_id));
+      for (const p of prods) {
+        if (p.supplierId) {
+          prodCountBySup.set(p.supplierId, (prodCountBySup.get(p.supplierId) ?? 0) + 1);
+        }
+      }
+    }
+
+    for (const item of items) {
+      const scope: Record<string, number | boolean | null> = {};
+      for (const [k, v] of Object.entries(item.properties)) {
+        if (typeof v === 'number' || typeof v === 'boolean') scope[k] = v;
+      }
+      if (objectType === 'customer') {
+        const s = invSummaryByCust.get(item.id) ?? { openPence: 0, overduePence: 0, openCount: 0 };
+        scope.open_balance_gbp = Number((s.openPence / 100).toFixed(2));
+        scope.overdue_balance_gbp = Number((s.overduePence / 100).toFixed(2));
+        scope.open_invoices_count = s.openCount;
+      } else if (objectType === 'product') {
+        const sell = typeof scope.sell_price_gbp === 'number' ? scope.sell_price_gbp : null;
+        const cost = typeof scope.cost_gbp === 'number' ? scope.cost_gbp : null;
+        if (sell !== null && cost !== null) {
+          scope.unit_profit_gbp = Number((sell - cost).toFixed(2));
+        }
+      } else if (objectType === 'supplier') {
+        scope.products_count = prodCountBySup.get(item.id) ?? 0;
+      }
+      for (const [ck, cv] of Object.entries(item.custom_properties ?? {})) {
+        if (typeof cv === 'number' || typeof cv === 'boolean') scope[`custom.${ck}`] = cv;
+      }
+
+      const evaluated = evaluateDerivedFunctionsForEntity(visibleDerivedFns, scope);
+      const derivedBag: Record<string, number | null> = {};
+      for (const ev of evaluated) derivedBag[ev.key] = ev.value;
+      item.derived_values = derivedBag;
     }
   }
 
@@ -1114,6 +1210,14 @@ export async function buildOntologyManifest(d1: D1Database, principal: Principal
         template_var: cp.template_var,
         value_type: cp.value_type,
         enum_options: cp.enum_options,
+      })),
+      custom_derived_functions: n.custom_derived_functions.map((df) => ({
+        key: df.key,
+        label: df.label,
+        expression: df.expression,
+        output_unit: df.output_unit,
+        filter_field: df.filter_field,
+        template_var: df.template_var,
       })),
       derived_functions: n.derived_functions,
     })),

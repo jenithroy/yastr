@@ -17,6 +17,7 @@ import {
 import { randomId, sha256Hex } from '../lib/crypto.js';
 import { getNativeDqFreezeState } from './dq-gates.js';
 import { loadCustomTemplateVarsByObjectId } from './ontology-properties.js';
+import { computeDerivedTemplateVars, listDerivedFunctions } from './ontology-functions.js';
 
 export type PlaybookKey = PlaybookName;
 
@@ -576,6 +577,8 @@ export async function compileNativePlaybooks(
     existingActions,
     customerCustomVars,
     productCustomVars,
+    customerDerivedFnsRes,
+    productDerivedFnsRes,
   ] = await Promise.all([
     getEffectivePlaybookRules(d1, companyId),
     db.select().from(crmCustomers).where(eq(crmCustomers.companyId, companyId)),
@@ -591,7 +594,77 @@ export async function compileNativePlaybooks(
     db.select().from(actions).where(eq(actions.companyId, companyId)),
     loadCustomTemplateVarsByObjectId(d1, companyId, 'customer'),
     loadCustomTemplateVarsByObjectId(d1, companyId, 'product'),
+    listDerivedFunctions(d1, companyId, 'owner', 'customer'),
+    listDerivedFunctions(d1, companyId, 'owner', 'product'),
   ]);
+
+  // Pre-compute Pillar 5 {{derived_<key>}} template vars for customers & products
+  if (customerDerivedFnsRes.visible.length > 0) {
+    const openByCust = new Map<string, { openPence: number; overduePence: number; openCount: number }>();
+    for (const inv of allInvoices) {
+      if ((inv.status === 'open' || inv.status === 'partial') && inv.openBalancePence > 0) {
+        const s = openByCust.get(inv.customerId) ?? { openPence: 0, overduePence: 0, openCount: 0 };
+        s.openPence += inv.openBalancePence;
+        s.openCount += 1;
+        if (inv.dueDate < asOfDate) s.overduePence += inv.openBalancePence;
+        openByCust.set(inv.customerId, s);
+      }
+    }
+    const orderCountByCust = new Map<string, number>();
+    for (const ord of orders) {
+      orderCountByCust.set(ord.customerId, (orderCountByCust.get(ord.customerId) ?? 0) + 1);
+    }
+    for (const cust of customers) {
+      const s = openByCust.get(cust.id) ?? { openPence: 0, overduePence: 0, openCount: 0 };
+      const customBag = customerCustomVars.get(cust.id) ?? {};
+      const scope: Record<string, number | boolean | null> = {
+        terms_days: cust.termsDays,
+        credit_limit_gbp: Number((cust.creditLimitPence / 100).toFixed(2)),
+        open_balance_gbp: Number((s.openPence / 100).toFixed(2)),
+        overdue_balance_gbp: Number((s.overduePence / 100).toFixed(2)),
+        open_invoices_count: s.openCount,
+        orders_count: orderCountByCust.get(cust.id) ?? 0,
+        dispute_paused: cust.disputePaused ? 1 : 0,
+      };
+      for (const [k, v] of Object.entries(customBag)) {
+        if (k.startsWith('custom_') && typeof v === 'number') {
+          scope[`custom.${k.slice('custom_'.length)}`] = v;
+        }
+      }
+      const derivedVars = computeDerivedTemplateVars(customerDerivedFnsRes.visible, scope);
+      if (Object.keys(derivedVars).length > 0) {
+        customerCustomVars.set(cust.id, { ...customBag, ...derivedVars });
+      }
+    }
+  }
+
+  if (productDerivedFnsRes.visible.length > 0) {
+    for (const prod of products) {
+      const customBag = productCustomVars.get(prod.id) ?? {};
+      const sell = Number((prod.sellPricePence / 100).toFixed(2));
+      const cost = Number((prod.costPence / 100).toFixed(2));
+      const scope: Record<string, number | boolean | null> = {
+        sell_price_gbp: sell,
+        cost_gbp: cost,
+        unit_profit_gbp: Number((sell - cost).toFixed(2)),
+        gross_margin_12m:
+          prod.sellPricePence > 0
+            ? Number((((prod.sellPricePence - prod.costPence) / prod.sellPricePence) * 100).toFixed(1))
+            : 0,
+        stock_qty: prod.stockQty,
+        reorder_point: prod.reorderPoint,
+      };
+      for (const [k, v] of Object.entries(customBag)) {
+        if (k.startsWith('custom_') && typeof v === 'number') {
+          scope[`custom.${k.slice('custom_'.length)}`] = v;
+        }
+      }
+      const derivedVars = computeDerivedTemplateVars(productDerivedFnsRes.visible, scope);
+      if (Object.keys(derivedVars).length > 0) {
+        productCustomVars.set(prod.id, { ...customBag, ...derivedVars });
+      }
+    }
+  }
 
   const customerMap = new Map(customers.map((c) => [c.id, c]));
   const supplierMap = new Map(suppliers.map((s) => [s.id, s]));

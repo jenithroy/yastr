@@ -947,3 +947,30 @@ export const ontologyPropertyValues = sqliteTable(
     index('idx_ont_prop_vals_entity').on(table.companyId, table.objectType, table.objectId),
   ],
 );
+
+// Pillar 5: Company-Defined Derived Functions (Safe Deterministic Formulas)
+export const ontologyDerivedFunctions = sqliteTable(
+  'ontology_derived_functions',
+  {
+    id: text('id').primaryKey(),
+    companyId: text('company_id')
+      .notNull()
+      .references(() => companies.id),
+    objectType: text('object_type', { enum: ['customer', 'product', 'supplier'] }).notNull(),
+    key: text('key').notNull(),
+    label: text('label').notNull(),
+    expression: text('expression').notNull(),
+    outputUnit: text('output_unit', {
+      enum: ['number', 'gbp', 'pct', 'days', 'ratio'],
+    })
+      .notNull()
+      .default('number'),
+    hiddenRolesJson: text('hidden_roles_json').notNull().default('[]'),
+    description: text('description'),
+    createdBy: text('created_by').references(() => users.id),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [
+    index('idx_ont_derived_fn_company_type').on(table.companyId, table.objectType),
+  ],
+);

@@ -30,6 +30,12 @@ import {
   type ExtensibleObjectType,
   type PropertyDefRecord,
 } from './ontology-properties.js';
+import {
+  evaluateDerivedFunctionsForEntity,
+  listDerivedFunctions,
+  type DerivedFunctionRecord,
+  type EvaluatedDerivedFunction,
+} from './ontology-functions.js';
 
 export type TraversableEntityType = 'customer' | 'product' | 'supplier';
 
@@ -41,6 +47,7 @@ export interface SchemaGraphNode {
   visible_fields: string[];
   hidden_fields_count: number;
   custom_properties: PropertyDefRecord[];
+  custom_derived_functions: DerivedFunctionRecord[];
   derived_functions: Array<{ name: string; description: string }>;
   bound_playbooks: PlaybookName[];
   traversable: boolean;
@@ -90,6 +97,7 @@ export interface TraversalEdge {
 export interface EntityTraversalResult {
   root: TraversalNode;
   custom_properties: EntityCustomPropertyEntry[];
+  derived_values: EvaluatedDerivedFunction[];
   nodes: TraversalNode[];
   edges: TraversalEdge[];
   summary: {
@@ -244,6 +252,7 @@ export function createD1OntologyGraphStore(d1: D1Database): OntologyGraphStore {
         crosswalkAll,
         customLinksAll,
         customPropDefs,
+        customDerivedFns,
       ] = await Promise.all([
         db.select({ customerId: crmContacts.customerId }).from(crmContacts).where(eq(crmContacts.companyId, companyId)),
         db.select({ customerId: crmOrders.customerId }).from(crmOrders).where(eq(crmOrders.companyId, companyId)),
@@ -258,6 +267,7 @@ export function createD1OntologyGraphStore(d1: D1Database): OntologyGraphStore {
         db.select({ goldenId: identityCrosswalk.goldenId }).from(identityCrosswalk).where(eq(identityCrosswalk.companyId, companyId)),
         db.select({ id: ontologyLinks.id }).from(ontologyLinks).where(eq(ontologyLinks.companyId, companyId)),
         listPropertyDefs(d1, companyId, principal.role),
+        listDerivedFunctions(d1, companyId, principal.role),
       ]);
 
       const scopedCount = (rows: Array<{ customerId: string }>) =>
@@ -305,8 +315,12 @@ export function createD1OntologyGraphStore(d1: D1Database): OntologyGraphStore {
           const nodeCustomProps = isExtensible
             ? customPropDefs.visible.filter((p) => p.object_type === obj.type)
             : [];
+          const nodeCustomFns = isExtensible
+            ? customDerivedFns.visible.filter((f) => f.object_type === obj.type)
+            : [];
           const customHidden = isExtensible
-            ? customPropDefs.hiddenCountByType[obj.type as ExtensibleObjectType]
+            ? customPropDefs.hiddenCountByType[obj.type as ExtensibleObjectType] +
+              customDerivedFns.hiddenCountByType[obj.type as ExtensibleObjectType]
             : 0;
           return {
             type: obj.type,
@@ -316,6 +330,7 @@ export function createD1OntologyGraphStore(d1: D1Database): OntologyGraphStore {
             visible_fields: obj.fields,
             hidden_fields_count: Math.max(0, fullFieldCounts[obj.type] - obj.fields.length) + customHidden,
             custom_properties: nodeCustomProps,
+            custom_derived_functions: nodeCustomFns,
             derived_functions: meta.derived_functions
               .filter((f) => f.object === obj.type)
               .map(({ name, description }) => ({ name, description })),
@@ -336,6 +351,7 @@ export function createD1OntologyGraphStore(d1: D1Database): OntologyGraphStore {
           visible_fields: ['id', 'playbook', 'title', 'impact', 'urgency', 'status', 'provenance'],
           hidden_fields_count: 0,
           custom_properties: [],
+          custom_derived_functions: [],
           derived_functions: [],
           bound_playbooks: [...policy.allowedPlaybooksRead],
           traversable: false,
@@ -865,16 +881,100 @@ export function createD1OntologyGraphStore(d1: D1Database): OntologyGraphStore {
         customEdgeCount++;
       }
 
-      const customProperties = await getEntityCustomProperties(d1, principal, entityType, entityId);
+      const [customProperties, derivedFnRes] = await Promise.all([
+        getEntityCustomProperties(d1, principal, entityType, entityId),
+        listDerivedFunctions(d1, companyId, principal.role, entityType),
+      ]);
       for (const cp of customProperties) {
         if (cp.value !== null) {
           root.properties[`custom:${cp.key}`] = cp.value;
         }
       }
 
+      // Build numeric evaluation scope for company-defined derived functions
+      const evalScope: Record<string, number | boolean | null> = {};
+      for (const cp of customProperties) {
+        if (typeof cp.value === 'number' || typeof cp.value === 'boolean') {
+          evalScope[`custom.${cp.key}`] = cp.value;
+        }
+      }
+      if (entityType === 'customer') {
+        const [custRow] = await db
+          .select()
+          .from(crmCustomers)
+          .where(and(eq(crmCustomers.companyId, companyId), eq(crmCustomers.id, entityId)))
+          .limit(1);
+        const [custInvs, custOrds] = await Promise.all([
+          db
+            .select({ openBalancePence: crmInvoices.openBalancePence, dueDate: crmInvoices.dueDate, status: crmInvoices.status })
+            .from(crmInvoices)
+            .where(and(eq(crmInvoices.companyId, companyId), eq(crmInvoices.customerId, entityId))),
+          db
+            .select({ id: crmOrders.id })
+            .from(crmOrders)
+            .where(and(eq(crmOrders.companyId, companyId), eq(crmOrders.customerId, entityId))),
+        ]);
+        const todayIso = new Date().toISOString().slice(0, 10);
+        let openPence = 0;
+        let overduePence = 0;
+        let openCount = 0;
+        for (const inv of custInvs) {
+          if ((inv.status === 'open' || inv.status === 'partial') && inv.openBalancePence > 0) {
+            openPence += inv.openBalancePence;
+            openCount += 1;
+            if (inv.dueDate < todayIso) overduePence += inv.openBalancePence;
+          }
+        }
+        if (custRow) {
+          evalScope.terms_days = custRow.termsDays;
+          evalScope.credit_limit_gbp = Number((custRow.creditLimitPence / 100).toFixed(2));
+          evalScope.open_balance_gbp = Number((openPence / 100).toFixed(2));
+          evalScope.overdue_balance_gbp = Number((overduePence / 100).toFixed(2));
+          evalScope.open_invoices_count = openCount;
+          evalScope.orders_count = custOrds.length;
+          evalScope.dispute_paused = custRow.disputePaused ? 1 : 0;
+        }
+      } else if (entityType === 'product') {
+        const [prodRow] = await db
+          .select()
+          .from(crmProducts)
+          .where(and(eq(crmProducts.companyId, companyId), eq(crmProducts.id, entityId)))
+          .limit(1);
+        if (prodRow) {
+          const sell = Number((prodRow.sellPricePence / 100).toFixed(2));
+          const cost = Number((prodRow.costPence / 100).toFixed(2));
+          evalScope.sell_price_gbp = sell;
+          evalScope.cost_gbp = cost;
+          evalScope.unit_profit_gbp = Number((sell - cost).toFixed(2));
+          evalScope.gross_margin_12m =
+            prodRow.sellPricePence > 0
+              ? Number((((prodRow.sellPricePence - prodRow.costPence) / prodRow.sellPricePence) * 100).toFixed(1))
+              : 0;
+          evalScope.stock_qty = prodRow.stockQty;
+          evalScope.reorder_point = prodRow.reorderPoint;
+        }
+      } else if (entityType === 'supplier') {
+        const [supRow] = await db
+          .select()
+          .from(crmSuppliers)
+          .where(and(eq(crmSuppliers.companyId, companyId), eq(crmSuppliers.id, entityId)))
+          .limit(1);
+        const supProds = await db
+          .select({ id: crmProducts.id })
+          .from(crmProducts)
+          .where(and(eq(crmProducts.companyId, companyId), eq(crmProducts.supplierId, entityId)));
+        if (supRow) {
+          evalScope.lead_time_days = supRow.leadTimeDays;
+          evalScope.products_count = supProds.length;
+        }
+      }
+
+      const derivedValues = evaluateDerivedFunctionsForEntity(derivedFnRes.visible, evalScope);
+
       return {
         root,
         custom_properties: customProperties,
+        derived_values: derivedValues,
         nodes,
         edges,
         summary: {

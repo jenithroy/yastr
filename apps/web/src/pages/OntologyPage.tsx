@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
+  Calculator,
   Check,
   Code2,
   Copy,
@@ -32,8 +33,51 @@ import {
 } from '../lib/api';
 
 type CustomPropValueType = 'string' | 'number' | 'boolean' | 'enum' | 'date';
+type DerivedUnitType = 'number' | 'gbp' | 'pct' | 'days' | 'ratio';
 type QueryObjectType = 'customer' | 'product' | 'supplier' | 'invoice' | 'action';
 type QueryOp = 'eq' | 'neq' | 'gt' | 'gte' | 'lt' | 'lte' | 'contains';
+
+const DERIVED_FORMULA_PRESETS: Record<
+  TraversableType,
+  Array<{ label: string; key: string; expression: string; unit: DerivedUnitType }>
+> = {
+  customer: [
+    {
+      label: 'Credit Utilization %',
+      key: 'credit_util_pct',
+      expression: 'round((open_balance_gbp / credit_limit_gbp) * 100, 1)',
+      unit: 'pct',
+    },
+    {
+      label: 'Credit Headroom (£)',
+      key: 'credit_headroom_gbp',
+      expression: 'max(credit_limit_gbp - open_balance_gbp, 0)',
+      unit: 'gbp',
+    },
+  ],
+  product: [
+    {
+      label: 'Stock Retail Value',
+      key: 'stock_value_gbp',
+      expression: 'round(sell_price_gbp * stock_qty, 2)',
+      unit: 'gbp',
+    },
+    {
+      label: 'Stock Coverage Ratio',
+      key: 'stock_cover_ratio',
+      expression: 'round(stock_qty / max(reorder_point, 1), 2)',
+      unit: 'ratio',
+    },
+  ],
+  supplier: [
+    {
+      label: 'Safety Lead Window',
+      key: 'safety_lead_days',
+      expression: 'lead_time_days + 3',
+      unit: 'days',
+    },
+  ],
+};
 import { formatMoney } from '../lib/utils';
 import { useToast } from '../components/Toast';
 import { Badge, Button, Card, Input, PageHeader, Skeleton } from '../components/ui';
@@ -436,6 +480,15 @@ export function OntologyPage({
   const [propHideCreditControl, setPropHideCreditControl] = useState(false);
   const [savingPropDef, setSavingPropDef] = useState(false);
 
+  // Pillar 5: Derived Function Formula Designer state
+  const [showFnForm, setShowFnForm] = useState(false);
+  const [fnLabel, setFnLabel] = useState('');
+  const [fnKey, setFnKey] = useState('');
+  const [fnKeyTouched, setFnKeyTouched] = useState(false);
+  const [fnExpr, setFnExpr] = useState('');
+  const [fnUnit, setFnUnit] = useState<DerivedUnitType>('pct');
+  const [savingFnDef, setSavingFnDef] = useState(false);
+
   // Pillar 2: Entity custom property values editor state
   const [propDrafts, setPropDrafts] = useState<Record<string, string>>({});
   const [savingPropKey, setSavingPropKey] = useState<string | null>(null);
@@ -706,6 +759,43 @@ export function OntologyPage({
     }
   }
 
+  async function handleCreateDerivedFn(e: React.FormEvent) {
+    e.preventDefault();
+    if (!selectedSchemaNode || !selectedSchemaNode.traversable) return;
+    if (!fnKey.trim() || !fnLabel.trim() || !fnExpr.trim()) return;
+    setSavingFnDef(true);
+    try {
+      await api.createOntologyDerivedFunction({
+        object_type: selectedSchemaNode.type as TraversableType,
+        key: fnKey.trim(),
+        label: fnLabel.trim(),
+        expression: fnExpr.trim(),
+        output_unit: fnUnit,
+      });
+      pushToast('success', `Compiled derived function ${fnKey.trim()}() on ${selectedSchemaNode.label}.`);
+      setFnLabel('');
+      setFnKey('');
+      setFnKeyTouched(false);
+      setFnExpr('');
+      setShowFnForm(false);
+      await loadGraph();
+    } catch (err) {
+      pushToast('error', err instanceof ApiError ? err.message : 'Failed to create derived function');
+    } finally {
+      setSavingFnDef(false);
+    }
+  }
+
+  async function handleDeleteDerivedFn(fnId: string, key: string) {
+    try {
+      await api.deleteOntologyDerivedFunction(fnId);
+      pushToast('info', `Removed derived function "${key}()".`);
+      await loadGraph();
+    } catch (err) {
+      pushToast('error', err instanceof ApiError ? err.message : 'Failed to delete derived function');
+    }
+  }
+
   async function handleSaveEntityProperty(
     prop: OntologyEntityCustomProperty,
     rawString: string,
@@ -847,6 +937,7 @@ export function OntologyPage({
               onSelectType={(t) => {
                 setSelectedSchemaType(t);
                 setShowPropForm(false);
+                setShowFnForm(false);
               }}
             />
           </Card>
@@ -892,12 +983,130 @@ export function OntologyPage({
                   </div>
                 </div>
 
-                {/* Derived Functions */}
-                <div className="space-y-2">
-                  <div className="font-mono text-[10px] uppercase tracking-wider text-zinc-500">
-                    Derived Functions ({selectedSchemaNode.derived_functions.length})
+                {/* Derived Functions (Built-in + Pillar 5 Company Formulas) */}
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-zinc-400">
+                      <Calculator className="h-3 w-3 text-zinc-400" />
+                      Derived Functions (
+                      {selectedSchemaNode.derived_functions.length +
+                        (selectedSchemaNode.custom_derived_functions?.length ?? 0)}
+                      )
+                    </span>
+                    {canEditLinks && selectedSchemaNode.traversable && (
+                      <button
+                        type="button"
+                        onClick={() => setShowFnForm((v) => !v)}
+                        className="inline-flex items-center gap-1 rounded-full border border-white/12 bg-white/[0.04] px-2.5 py-1 text-[11px] font-medium text-zinc-200 hover:bg-white/[0.08] cursor-pointer"
+                      >
+                        <Plus className="h-3 w-3" />
+                        Formula
+                      </button>
+                    )}
                   </div>
-                  {selectedSchemaNode.derived_functions.length === 0 ? (
+
+                  {showFnForm && canEditLinks && selectedSchemaNode.traversable && (
+                    <form
+                      onSubmit={(e) => void handleCreateDerivedFn(e)}
+                      className="rounded-xl border border-white/10 bg-white/[0.03] p-3 space-y-2.5 text-xs"
+                    >
+                      {/* One-click presets */}
+                      <div className="flex flex-wrap gap-1.5">
+                        {DERIVED_FORMULA_PRESETS[selectedSchemaNode.type as TraversableType].map(
+                          (preset) => (
+                            <button
+                              key={preset.key}
+                              type="button"
+                              onClick={() => {
+                                setFnLabel(preset.label);
+                                setFnKey(preset.key);
+                                setFnKeyTouched(true);
+                                setFnExpr(preset.expression);
+                                setFnUnit(preset.unit);
+                              }}
+                              className="rounded-full border border-blue-500/25 bg-blue-500/[0.08] px-2.5 py-0.5 text-[10px] text-blue-200 hover:bg-blue-500/20 cursor-pointer"
+                            >
+                              + {preset.label}
+                            </button>
+                          ),
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="mb-1 block text-[10px] text-zinc-400">Label</label>
+                          <Input
+                            value={fnLabel}
+                            onChange={(e) => {
+                              const v = e.target.value;
+                              setFnLabel(v);
+                              if (!fnKeyTouched) setFnKey(slugifyKey(v));
+                            }}
+                            placeholder="Credit Utilization %"
+                            required
+                          />
+                        </div>
+                        <div>
+                          <label className="mb-1 block text-[10px] text-zinc-400">Key</label>
+                          <Input
+                            value={fnKey}
+                            onChange={(e) => {
+                              setFnKeyTouched(true);
+                              setFnKey(e.target.value.toLowerCase());
+                            }}
+                            placeholder="credit_util_pct"
+                            pattern="^[a-z][a-z0-9_]{1,40}$"
+                            required
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="mb-1 block text-[10px] text-zinc-400">
+                          Formula Expression (arithmetic + min/max/round/clamp/coalesce)
+                        </label>
+                        <Input
+                          value={fnExpr}
+                          onChange={(e) => setFnExpr(e.target.value)}
+                          placeholder="round((open_balance_gbp / credit_limit_gbp) * 100, 1)"
+                          className="font-mono text-[11px]"
+                          required
+                        />
+                      </div>
+
+                      <div>
+                        <label className="mb-1 block text-[10px] text-zinc-400">Output Unit</label>
+                        <select
+                          value={fnUnit}
+                          onChange={(e) => setFnUnit(e.target.value as DerivedUnitType)}
+                          className="h-9 w-full rounded-xl border border-white/12 bg-white/[0.04] px-3 text-xs text-zinc-100"
+                        >
+                          <option value="pct">Percentage (%)</option>
+                          <option value="gbp">Currency (£ GBP)</option>
+                          <option value="ratio">Ratio (x)</option>
+                          <option value="days">Days (d)</option>
+                          <option value="number">Plain Number</option>
+                        </select>
+                      </div>
+
+                      <div className="flex items-center gap-2 pt-0.5">
+                        <Button type="submit" size="sm" disabled={savingFnDef}>
+                          {savingFnDef ? 'Compiling...' : 'Save Formula'}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => setShowFnForm(false)}
+                        >
+                          Cancel
+                        </Button>
+                      </div>
+                    </form>
+                  )}
+
+                  {selectedSchemaNode.derived_functions.length === 0 &&
+                  (selectedSchemaNode.custom_derived_functions?.length ?? 0) === 0 ? (
                     <p className="text-xs text-zinc-500">No derived metrics attached to this object.</p>
                   ) : (
                     <div className="space-y-1.5">
@@ -908,6 +1117,45 @@ export function OntologyPage({
                         >
                           <div className="font-mono font-medium text-blue-300">{fn.name}()</div>
                           <div className="mt-0.5 text-[11px] text-zinc-400">{fn.description}</div>
+                        </div>
+                      ))}
+                      {(selectedSchemaNode.custom_derived_functions ?? []).map((cf) => (
+                        <div
+                          key={cf.id}
+                          className="rounded-xl border border-emerald-500/20 bg-emerald-500/[0.04] px-3 py-2 text-xs space-y-1"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <span className="font-medium text-zinc-100">{cf.label}</span>
+                              <span className="ml-2 rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[9.5px] uppercase text-emerald-300">
+                                {cf.output_unit}
+                              </span>
+                            </div>
+                            {canEditLinks && (
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteDerivedFn(cf.id, cf.key)}
+                                className="text-zinc-500 hover:text-rose-300 cursor-pointer"
+                                title="Delete derived function"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </div>
+                          <div className="font-mono text-[10px] text-zinc-300 break-all">
+                            = {cf.expression}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5 font-mono text-[9.5px]">
+                            <span className="text-blue-300">{cf.template_var}</span>
+                            <span className="text-zinc-500">·</span>
+                            <span className="text-zinc-400">{cf.filter_field}</span>
+                            {cf.auto_masked_roles.length > 0 && (
+                              <span className="inline-flex items-center gap-1 rounded bg-amber-500/10 px-1.5 py-0.5 text-amber-300">
+                                <Lock className="h-2.5 w-2.5" />
+                                auto-masked: {cf.auto_masked_roles.join(', ')}
+                              </span>
+                            )}
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -1289,6 +1537,38 @@ export function OntologyPage({
                       ))}
                   </div>
 
+                  {/* Pillar 5: Live Evaluated Derived Functions (on root entity) */}
+                  {inspectedNode.id === traversal.root.id &&
+                    traversal.derived_values &&
+                    traversal.derived_values.length > 0 && (
+                      <div className="space-y-2 border-t border-white/[0.07] pt-3">
+                        <div className="flex items-center justify-between">
+                          <span className="font-mono text-[10px] uppercase tracking-wider text-zinc-400">
+                            Computed Derived Metrics
+                          </span>
+                          <span className="font-mono text-[9.5px] text-emerald-400">live AST</span>
+                        </div>
+                        <div className="space-y-1.5">
+                          {traversal.derived_values.map((dv) => (
+                            <div
+                              key={dv.key}
+                              className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/20 bg-emerald-500/[0.04] px-3 py-2 text-xs"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-medium text-zinc-100">{dv.label}</div>
+                                <div className="truncate font-mono text-[9.5px] text-zinc-500">
+                                  {dv.expression}
+                                </div>
+                              </div>
+                              <span className="font-mono text-sm font-semibold text-emerald-300 shrink-0">
+                                {dv.formatted}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
                   {/* Pillar 2: Live Entity Custom Properties Editor (on root entity) */}
                   {inspectedNode.id === traversal.root.id &&
                     traversal.custom_properties &&
@@ -1551,6 +1831,11 @@ export function OntologyPage({
                         custom.{cp.key}
                       </option>
                     ))}
+                    {(graph.nodes.find((n) => n.type === queryObjType)?.custom_derived_functions ?? []).map((df) => (
+                      <option key={`derived.${df.key}`} value={`derived.${df.key}`}>
+                        derived.{df.key}
+                      </option>
+                    ))}
                   </select>
                 </div>
 
@@ -1684,6 +1969,21 @@ export function OntologyPage({
                               custom.{k} = {String(v)}
                             </span>
                           ))}
+                        </div>
+                      )}
+
+                      {item.derived_values && Object.keys(item.derived_values).length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 pt-0.5">
+                          {Object.entries(item.derived_values)
+                            .filter(([, v]) => v !== null)
+                            .map(([k, v]) => (
+                              <span
+                                key={k}
+                                className="rounded-md border border-emerald-500/20 bg-emerald-500/[0.07] px-2 py-0.5 font-mono text-[10px] text-emerald-200"
+                              >
+                                derived.{k} = {String(v)}
+                              </span>
+                            ))}
                         </div>
                       )}
                     </div>

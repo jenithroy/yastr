@@ -41,6 +41,13 @@ import {
   type ExtensibleObjectType,
 } from '../services/ontology-properties.js';
 import {
+  ALLOWED_FORMULA_FIELDS,
+  createDerivedFunction,
+  CreateDerivedFunctionInputSchema,
+  deleteDerivedFunction,
+  listDerivedFunctions,
+} from '../services/ontology-functions.js';
+import {
   buildOntologyManifest,
   executeGovernedOntologyAction,
   ExecuteOntologyActionSchema,
@@ -874,3 +881,68 @@ ontologyRoutes.post(
     return sendGovernedJson(c, res.data, res.status ?? 200);
   },
 );
+
+// ============================================================================
+// PILLAR 5: COMPANY-DEFINED ONTOLOGY DERIVED FUNCTIONS (FORMULA ENGINE)
+// ============================================================================
+
+/**
+ * GET /api/v1/ontology/functions
+ * Lists company-defined derived functions visible to the caller's role (automatically
+ * masking any formula that references a role-hidden field or custom property).
+ */
+ontologyRoutes.get('/ontology/functions', requireSessionOrApiKey('ontology:read'), async (c) => {
+  const principal = getPrincipal(c);
+  const typeParam = c.req.query('object_type');
+  let objectType: ExtensibleObjectType | undefined;
+  if (typeParam) {
+    const parsed = TraversableTypeSchema.safeParse(typeParam);
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid object_type; expected customer, product, or supplier' }, 400);
+    }
+    objectType = parsed.data;
+  }
+  const res = await listDerivedFunctions(c.env.DB, principal.company_id, principal.role, objectType);
+  return sendGovernedJson(c, {
+    items: res.visible,
+    hidden_count_by_type: res.hiddenCountByType,
+    allowed_fields: ALLOWED_FORMULA_FIELDS,
+  });
+});
+
+/**
+ * POST /api/v1/ontology/functions
+ * Defines a deterministic derived formula function on customer, product, or supplier (owner/admin only).
+ */
+ontologyRoutes.post('/ontology/functions', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  if (!canAccessOps(principal.role)) {
+    return c.json({ error: 'Forbidden: defining derived functions requires owner or admin role' }, 403);
+  }
+  const body = await c.req.json().catch(() => null);
+  const parsed = CreateDerivedFunctionInputSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid derived function payload', details: parsed.error.flatten() }, 400);
+  }
+  const res = await createDerivedFunction(c.env.DB, principal, parsed.data);
+  if (!res.ok) {
+    return c.json({ error: res.error }, res.status);
+  }
+  return sendGovernedJson(c, res.record, 201);
+});
+
+/**
+ * DELETE /api/v1/ontology/functions/:id
+ * Removes a custom derived function definition (owner/admin only).
+ */
+ontologyRoutes.delete('/ontology/functions/:id', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  if (!canAccessOps(principal.role)) {
+    return c.json({ error: 'Forbidden: deleting derived functions requires owner or admin role' }, 403);
+  }
+  const deleted = await deleteDerivedFunction(c.env.DB, principal, c.req.param('id'));
+  if (!deleted) {
+    return c.json({ error: 'Derived function not found' }, 404);
+  }
+  return sendGovernedJson(c, { id: c.req.param('id'), deleted: true });
+});
