@@ -1,16 +1,19 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
   Building2,
   CheckCircle2,
+  Circle,
   CreditCard,
   FileText,
+  ListChecks,
   PauseCircle,
   PlayCircle,
   Plus,
   Search,
   ShoppingCart,
+  StickyNote,
   UserPlus,
 } from 'lucide-react';
 import {
@@ -19,23 +22,44 @@ import {
   type CrmAccountDetailPayload,
   type CrmAccountSummary,
 } from '../lib/api';
-import { formatDateTime, formatMoney } from '../lib/utils';
-import { Badge, Button, Card, Input } from '../components/ui';
+import { toLocalIsoDate } from '../lib/dates';
+import { cn, formatDateTime, formatMoney, formatShortDate } from '../lib/utils';
+import {
+  Badge,
+  Banner,
+  Button,
+  Card,
+  EmptyState,
+  Field,
+  Input,
+  PageHeader,
+  Panel,
+  Reveal,
+  SectionTitle,
+  Skeleton,
+  SkeletonRows,
+} from '../components/ui';
 import { AccountHistoryPanel } from '../components/AccountHistoryPanel';
+import { useToast } from '../components/Toast';
 
 interface AccountsPageProps {
-  initialAccountId: string | null;
+  /** The open account. Null shows the directory. The shell owns this, so navigation can reset it. */
+  selectedId: string | null;
   onSelectAccountId: (id: string | null) => void;
 }
 
 function todayIso() {
-  return new Date().toISOString().slice(0, 10);
+  return toLocalIsoDate(new Date());
 }
 
-export function AccountsPage({ initialAccountId, onSelectAccountId }: AccountsPageProps) {
-  const [accounts, setAccounts] = useState<CrmAccountSummary[]>([]);
+function FormActions({ children, className }: { children: ReactNode; className?: string }) {
+  return <div className={cn('flex justify-end gap-2 pt-1', className)}>{children}</div>;
+}
+
+export function AccountsPage({ selectedId, onSelectAccountId }: AccountsPageProps) {
+  const { pushToast } = useToast();
+  const [accounts, setAccounts] = useState<CrmAccountSummary[] | null>(null);
   const [search, setSearch] = useState('');
-  const [loadingList, setLoadingList] = useState(true);
   const [showNewAccount, setShowNewAccount] = useState(false);
 
   // New Account form
@@ -47,11 +71,12 @@ export function AccountsPage({ initialAccountId, onSelectAccountId }: AccountsPa
   const [newContactEmail, setNewContactEmail] = useState('');
 
   // Selected Account Detail
-  const [selectedId, setSelectedId] = useState<string | null>(initialAccountId);
   const [detail, setDetail] = useState<CrmAccountDetailPayload | null>(null);
-  const [loadingDetail, setLoadingDetail] = useState(false);
-  const [banner, setBanner] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** Which form is saving, so only its own button shows a spinner. */
+  const [saving, setSaving] = useState<string | null>(null);
+  const listRequest = useRef(0);
+  const detailRequest = useRef(0);
 
   // Detail sub-forms
   const [showInvoiceForm, setShowInvoiceForm] = useState(false);
@@ -79,58 +104,73 @@ export function AccountsPage({ initialAccountId, onSelectAccountId }: AccountsPa
 
   const [disputeReasonInput, setDisputeReasonInput] = useState('');
 
-  useEffect(() => {
-    setSelectedId(initialAccountId);
-  }, [initialAccountId]);
-
   const loadAccounts = useCallback(async (q?: string) => {
-    setLoadingList(true);
-    setError(null);
+    const request = ++listRequest.current;
     try {
       const res = await api.listCrmAccounts(q);
-      setAccounts(res.data.items);
+      if (request === listRequest.current) setAccounts(res.data.items);
     } catch (err) {
+      if (request !== listRequest.current) return;
+      setAccounts((prev) => prev ?? []);
       setError(err instanceof ApiError ? err.message : 'Failed to load accounts');
-    } finally {
-      setLoadingList(false);
     }
   }, []);
 
   const loadDetail = useCallback(async (id: string) => {
-    setLoadingDetail(true);
-    setError(null);
+    const request = ++detailRequest.current;
     try {
       const res = await api.getCrmAccountDetail(id);
+      if (request !== detailRequest.current) return;
       setDetail(res.data);
       setDisputeReasonInput(res.data.account.dispute_reason ?? '');
     } catch (err) {
+      if (request !== detailRequest.current) return;
       setError(err instanceof ApiError ? err.message : 'Failed to load account detail');
-    } finally {
-      setLoadingDetail(false);
     }
   }, []);
 
   useEffect(() => {
-    void loadAccounts(search);
+    const id = window.setTimeout(() => void loadAccounts(search), search ? 160 : 0);
+    return () => window.clearTimeout(id);
   }, [loadAccounts, search]);
 
+  // Moving between accounts, or back to the directory, starts clean: no old record, no old error
   useEffect(() => {
-    if (selectedId) {
-      void loadDetail(selectedId);
-    } else {
-      setDetail(null);
-    }
+    detailRequest.current++;
+    setDetail(null);
+    setError(null);
+    setShowInvoiceForm(false);
+    setShowOrderForm(false);
+    setShowContactForm(false);
+    setPayingInvoiceId(null);
+    if (selectedId) void loadDetail(selectedId);
   }, [selectedId, loadDetail]);
 
-  async function handleCreateAccount(e: FormEvent) {
-    e.preventDefault();
+  function openAccount(id: string | null) {
+    onSelectAccountId(id);
+    window.scrollTo(0, 0);
+  }
+
+  async function save(key: string, fallback: string, work: () => Promise<void>) {
     setError(null);
+    setSaving(key);
     try {
+      await work();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : fallback);
+    } finally {
+      setSaving(null);
+    }
+  }
+
+  function handleCreateAccount(e: FormEvent) {
+    e.preventDefault();
+    void save('account', 'Failed to create account', async () => {
       const res = await api.createCrmAccount({
         name: newName,
         postcode: newPostcode,
-        terms_days: Number.parseInt(newTerms, 10) || 30,
-        credit_limit_gbp: Number.parseFloat(newCredit) || 0,
+        terms_days: Number.parseInt(newTerms, 10),
+        credit_limit_gbp: Number.parseFloat(newCredit),
         contact_person: newContactName.trim() || undefined,
         contact_email: newContactEmail.trim() || undefined,
       });
@@ -139,40 +179,34 @@ export function AccountsPage({ initialAccountId, onSelectAccountId }: AccountsPa
       setNewContactName('');
       setNewContactEmail('');
       setShowNewAccount(false);
+      pushToast('success', `Created account "${res.data.name}"`);
       await loadAccounts(search);
-      setSelectedId(res.data.id);
-      onSelectAccountId(res.data.id);
-      setBanner(`Created native account "${res.data.name}"`);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to create account');
-    }
+      openAccount(res.data.id);
+    });
   }
 
-  async function handleToggleDispute() {
+  function handleToggleDispute() {
     if (!detail) return;
-    setError(null);
-    const nextPaused = !detail.account.dispute_paused;
-    try {
-      await api.toggleAccountDispute(detail.account.id, {
+    const { account } = detail;
+    const nextPaused = !account.dispute_paused;
+    void save('dispute', 'Failed to update dispute status', async () => {
+      await api.toggleAccountDispute(account.id, {
         dispute_paused: nextPaused,
         dispute_reason: nextPaused ? disputeReasonInput.trim() || 'Active dispute' : null,
-        customer_name: detail.account.name,
-        rep_code: detail.account.rep_code,
+        customer_name: account.name,
+        rep_code: account.rep_code,
       });
-      await loadDetail(detail.account.id);
-      await loadAccounts(search);
-      setBanner(nextPaused ? 'Automated chases paused on account' : 'Automated chases resumed');
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to update dispute status');
-    }
+      await Promise.all([loadDetail(account.id), loadAccounts(search)]);
+      pushToast('success', nextPaused ? 'Automated chases paused on account' : 'Automated chases resumed');
+    });
   }
 
-  async function handleCreateInvoice(e: FormEvent) {
+  function handleCreateInvoice(e: FormEvent) {
     e.preventDefault();
     if (!detail) return;
-    setError(null);
-    try {
-      const res = await api.createCrmInvoice(detail.account.id, {
+    const accountId = detail.account.id;
+    void save('invoice', 'Failed to create invoice', async () => {
+      const res = await api.createCrmInvoice(accountId, {
         invoice_number: invNumber.trim() || undefined,
         invoice_date: invDate,
         due_date: invDueDate,
@@ -181,23 +215,21 @@ export function AccountsPage({ initialAccountId, onSelectAccountId }: AccountsPa
       setInvNumber('');
       setInvAmount('');
       setShowInvoiceForm(false);
-      await loadDetail(detail.account.id);
-      await loadAccounts(search);
-      setBanner(
+      await Promise.all([loadDetail(accountId), loadAccounts(search)]);
+      pushToast(
+        'success',
         res.data.generated_action_id
-          ? `Invoice ${res.data.invoice_number} created — overdue chase surfaced in Inbox`
+          ? `Invoice ${res.data.invoice_number} created. An overdue chase is ready in the Inbox.`
           : `Invoice ${res.data.invoice_number} created`,
       );
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to create invoice');
-    }
+    });
   }
 
-  async function handleRecordPayment(e: FormEvent) {
+  function handleRecordPayment(e: FormEvent) {
     e.preventDefault();
     if (!detail || !payingInvoiceId) return;
-    setError(null);
-    try {
+    const accountId = detail.account.id;
+    void save('payment', 'Failed to record payment', async () => {
       const res = await api.recordCrmPayment(payingInvoiceId, {
         payment_date: todayIso(),
         amount_gbp: Number.parseFloat(payAmount),
@@ -206,24 +238,22 @@ export function AccountsPage({ initialAccountId, onSelectAccountId }: AccountsPa
       setPayingInvoiceId(null);
       setPayAmount('');
       setPayRef('');
-      await loadDetail(detail.account.id);
-      await loadAccounts(search);
-      setBanner(
+      await Promise.all([loadDetail(accountId), loadAccounts(search)]);
+      pushToast(
+        'success',
         res.data.recovered_action_id
-          ? 'Payment recorded & verified £ recovery logged on Inbox action'
+          ? 'Payment recorded and logged as verified £ recovery on the Inbox action'
           : 'Payment recorded',
       );
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to record payment');
-    }
+    });
   }
 
-  async function handleCreateOrder(e: FormEvent) {
+  function handleCreateOrder(e: FormEvent) {
     e.preventDefault();
     if (!detail) return;
-    setError(null);
-    try {
-      await api.createCrmOrder(detail.account.id, {
+    const accountId = detail.account.id;
+    void save('order', 'Failed to create order', async () => {
+      await api.createCrmOrder(accountId, {
         order_number: ordNumber.trim() || undefined,
         order_date: ordDate,
         total_gbp: Number.parseFloat(ordAmount),
@@ -231,19 +261,17 @@ export function AccountsPage({ initialAccountId, onSelectAccountId }: AccountsPa
       setOrdNumber('');
       setOrdAmount('');
       setShowOrderForm(false);
-      await loadDetail(detail.account.id);
-      setBanner('Order recorded');
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to create order');
-    }
+      await loadDetail(accountId);
+      pushToast('success', 'Order recorded');
+    });
   }
 
-  async function handleAddContact(e: FormEvent) {
+  function handleAddContact(e: FormEvent) {
     e.preventDefault();
     if (!detail) return;
-    setError(null);
-    try {
-      await api.addCrmContact(detail.account.id, {
+    const accountId = detail.account.id;
+    void save('contact', 'Failed to add contact', async () => {
+      await api.addCrmContact(accountId, {
         person: cntPerson,
         email: cntEmail,
         phone: cntPhone.trim() || undefined,
@@ -253,135 +281,122 @@ export function AccountsPage({ initialAccountId, onSelectAccountId }: AccountsPa
       setCntEmail('');
       setCntPhone('');
       setShowContactForm(false);
-      await loadDetail(detail.account.id);
-      setBanner('Contact added');
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to add contact');
-    }
+      await loadDetail(accountId);
+      pushToast('success', 'Contact added');
+    });
   }
 
-  async function handleAddTask(e: FormEvent) {
+  function handleAddTask(e: FormEvent) {
     e.preventDefault();
     if (!detail || !taskTitle.trim()) return;
-    setError(null);
-    try {
+    const { account } = detail;
+    void save('task', 'Failed to create task', async () => {
       await api.createCrmTask({
-        customer_id: detail.account.id,
-        customer_name: detail.account.name,
+        customer_id: account.id,
+        customer_name: account.name,
         title: taskTitle.trim(),
       });
       setTaskTitle('');
-      await loadDetail(detail.account.id);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to create task');
-    }
+      await loadDetail(account.id);
+    });
   }
 
-  async function handleAddNote(e: FormEvent) {
+  function handleToggleTask(taskId: string, status: 'open' | 'done') {
+    if (!detail) return;
+    const accountId = detail.account.id;
+    void save('task-toggle', 'Failed to update task', async () => {
+      await api.updateCrmTask(taskId, status === 'open' ? 'done' : 'open');
+      await loadDetail(accountId);
+    });
+  }
+
+  function handleAddNote(e: FormEvent) {
     e.preventDefault();
     if (!detail || !noteBody.trim()) return;
-    setError(null);
-    try {
-      await api.addCustomerNote(detail.account.id, noteBody.trim());
+    const accountId = detail.account.id;
+    void save('note', 'Failed to add note', async () => {
+      await api.addCustomerNote(accountId, noteBody.trim());
       setNoteBody('');
-      await loadDetail(detail.account.id);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to add note');
-    }
+      await loadDetail(accountId);
+    });
   }
 
   // ==================== ACCOUNT DETAIL VIEW ====================
   if (selectedId) {
     return (
-      <div className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              setSelectedId(null);
-              onSelectAccountId(null);
-              setBanner(null);
-            }}
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            All Accounts
-          </Button>
-          {detail && (
-            <div className="flex items-center gap-2">
-              <Badge variant={detail.account.source_system === 'yastr' ? 'info' : 'default'}>
-                {detail.account.source_system === 'yastr' ? 'Native yastr' : 'ERP Synced'}
-              </Badge>
-              <Badge variant="muted">Rep: {detail.account.rep_code}</Badge>
-            </div>
-          )}
-        </div>
+      <div key={selectedId} className="yastr-screen-enter space-y-5">
+        <Button variant="outline" size="sm" onClick={() => openAccount(null)}>
+          <ArrowLeft className="h-3.5 w-3.5" />
+          All accounts
+        </Button>
 
-        {banner && (
-          <div className="rounded-md border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-800">
-            {banner}
-          </div>
-        )}
         {error && (
-          <div className="rounded-md border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs text-rose-700">
+          <Banner tone="error" onDismiss={detail ? () => setError(null) : undefined}>
             {error}
-          </div>
+          </Banner>
         )}
 
-        {loadingDetail || !detail ? (
-          <Card className="p-8 text-center text-xs text-slate-500">Loading account...</Card>
+        {!detail ? (
+          !error && (
+            <div className="space-y-5" role="status" aria-label="Loading account">
+              <Skeleton className="h-28 rounded-2xl" />
+              <Skeleton className="h-56 rounded-2xl" />
+              <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+                <Skeleton className="h-64 rounded-2xl lg:col-span-7" />
+                <Skeleton className="h-64 rounded-2xl lg:col-span-5" />
+              </div>
+            </div>
+          )
         ) : (
           <>
-            {/* Account Header + Dispute Pause Control */}
             <Card className="p-5">
-              <div className="flex flex-wrap items-start justify-between gap-4">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <h2 className="text-lg font-semibold text-slate-900">{detail.account.name}</h2>
+              <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-4">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Badge variant="muted">{detail.account.source_system === 'yastr' ? 'Held in yastr' : 'ERP synced'}</Badge>
+                    <Badge variant="muted" className="font-mono">
+                      {detail.account.rep_code}
+                    </Badge>
                     {detail.account.dispute_paused && (
                       <Badge variant="high">
                         <AlertTriangle className="mr-1 h-3 w-3" />
-                        Chases Paused
+                        Chases paused
                       </Badge>
                     )}
                   </div>
-                  <p className="mt-1 text-xs text-slate-500">
+                  <h1 className="font-editorial mt-2.5 text-3xl leading-none text-white">{detail.account.name}</h1>
+                  <p className="mt-2 text-xs text-zinc-400">
                     {detail.account.postcode ? `${detail.account.postcode} · ` : ''}
-                    Terms: {detail.account.terms_days} days
-                    {detail.account.credit_limit
-                      ? ` · Credit Limit: ${formatMoney(detail.account.credit_limit)}`
-                      : ''}
+                    Terms <span className="font-mono tabular-nums">{detail.account.terms_days}</span> days
+                    {detail.account.credit_limit && (
+                      <>
+                        {' '}
+                        · Credit limit{' '}
+                        <span className="font-mono tabular-nums">{formatMoney(detail.account.credit_limit)}</span>
+                      </>
+                    )}
                   </p>
                   {detail.account.dispute_paused && detail.account.dispute_reason && (
-                    <p className="mt-1.5 text-xs text-rose-700">
-                      Dispute reason: {detail.account.dispute_reason}
-                    </p>
+                    <p className="mt-1.5 text-xs text-rose-300">Dispute: {detail.account.dispute_reason}</p>
                   )}
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex w-full flex-wrap items-end gap-2 sm:w-auto">
                   {!detail.account.dispute_paused && (
-                    <Input
-                      className="h-8 w-48 text-xs"
-                      placeholder="Dispute reason (optional)"
-                      value={disputeReasonInput}
-                      onChange={(e) => setDisputeReasonInput(e.target.value)}
-                    />
+                    <Field label="Dispute reason (optional)" className="min-w-44 flex-1 sm:w-56">
+                      <Input value={disputeReasonInput} onChange={(e) => setDisputeReasonInput(e.target.value)} />
+                    </Field>
                   )}
-                  <Button
-                    variant={detail.account.dispute_paused ? 'default' : 'outline'}
-                    size="sm"
-                    onClick={() => void handleToggleDispute()}
-                  >
+                  <Button variant="outline" loading={saving === 'dispute'} onClick={handleToggleDispute}>
                     {detail.account.dispute_paused ? (
                       <>
-                        <PlayCircle className="h-3.5 w-3.5" />
-                        Resume Chases
+                        <PlayCircle className="h-4 w-4" />
+                        Resume chases
                       </>
                     ) : (
                       <>
-                        <PauseCircle className="h-3.5 w-3.5" />
-                        Pause for Dispute
+                        <PauseCircle className="h-4 w-4" />
+                        Pause chases
                       </>
                     )}
                   </Button>
@@ -391,144 +406,133 @@ export function AccountsPage({ initialAccountId, onSelectAccountId }: AccountsPa
 
             <AccountHistoryPanel customerId={detail.account.id} refreshKey={detail} />
 
-            {/* 2-Column Grid: Invoices/Orders + Contacts/Tasks/Notes */}
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-              {/* Left 7 cols: Ledger (Invoices, Payments, Orders) */}
-              <div className="space-y-4 lg:col-span-7">
+            <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-12">
+              <div className="min-w-0 space-y-5 lg:col-span-7">
                 {/* Invoices */}
                 <Card className="p-5">
-                  <div className="mb-3 flex items-center justify-between">
-                    <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-                      <FileText className="h-4 w-4 text-slate-500" />
-                      Invoices ({detail.invoices.length})
-                    </div>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setShowInvoiceForm((v) => !v)}
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      New Invoice
-                    </Button>
-                  </div>
+                  <SectionTitle
+                    icon={FileText}
+                    actions={
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        aria-expanded={showInvoiceForm}
+                        onClick={() => setShowInvoiceForm((v) => !v)}
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        New invoice
+                      </Button>
+                    }
+                  >
+                    Invoices ({detail.invoices.length})
+                  </SectionTitle>
 
-                  {showInvoiceForm && (
-                    <form
-                      onSubmit={(e) => void handleCreateInvoice(e)}
-                      className="mb-4 grid grid-cols-1 gap-2 rounded-md border border-slate-200 bg-slate-50 p-3 sm:grid-cols-4"
-                    >
-                      <Input
-                        placeholder="INV-1001"
-                        value={invNumber}
-                        onChange={(e) => setInvNumber(e.target.value)}
-                      />
-                      <Input
-                        type="date"
-                        value={invDate}
-                        onChange={(e) => setInvDate(e.target.value)}
-                        required
-                      />
-                      <Input
-                        type="date"
-                        value={invDueDate}
-                        onChange={(e) => setInvDueDate(e.target.value)}
-                        required
-                      />
-                      <Input
-                        type="number"
-                        step="0.01"
-                        min="0.01"
-                        placeholder="Amount (£)"
-                        value={invAmount}
-                        onChange={(e) => setInvAmount(e.target.value)}
-                        required
-                      />
-                      <div className="sm:col-span-4 flex justify-end gap-2">
-                        <Button type="button" variant="ghost" size="sm" onClick={() => setShowInvoiceForm(false)}>
-                          Cancel
-                        </Button>
-                        <Button type="submit" size="sm">
-                          Create Invoice
-                        </Button>
-                      </div>
-                    </form>
-                  )}
+                  <Reveal open={showInvoiceForm} className="mt-4">
+                    <Panel>
+                      <form onSubmit={handleCreateInvoice} className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <Field label="Invoice number (optional)">
+                          <Input placeholder="INV-1001" value={invNumber} onChange={(e) => setInvNumber(e.target.value)} />
+                        </Field>
+                        <Field label="Amount (£)">
+                          <Input
+                            type="number"
+                            step="0.01"
+                            min="0.01"
+                            value={invAmount}
+                            onChange={(e) => setInvAmount(e.target.value)}
+                            required
+                          />
+                        </Field>
+                        <Field label="Invoice date">
+                          <Input type="date" value={invDate} onChange={(e) => setInvDate(e.target.value)} required />
+                        </Field>
+                        <Field label="Due date">
+                          <Input type="date" value={invDueDate} onChange={(e) => setInvDueDate(e.target.value)} required />
+                        </Field>
+                        <FormActions className="sm:col-span-2">
+                          <Button type="button" variant="ghost" size="sm" onClick={() => setShowInvoiceForm(false)}>
+                            Cancel
+                          </Button>
+                          <Button type="submit" size="sm" loading={saving === 'invoice'}>
+                            Create invoice
+                          </Button>
+                        </FormActions>
+                      </form>
+                    </Panel>
+                  </Reveal>
 
                   {detail.invoices.length === 0 ? (
-                    <p className="text-xs text-slate-400">No invoices yet.</p>
+                    <p className="mt-3 text-xs text-zinc-500">No invoices yet.</p>
                   ) : (
-                    <div className="divide-y divide-slate-100">
+                    <div className="mt-2 divide-y divide-white/[0.06]">
                       {detail.invoices.map((inv) => {
                         const isOverdue = inv.open_balance.amount > 0 && inv.due_date < todayIso();
+                        const canRecord = inv.source_system === 'yastr' && inv.open_balance.amount > 0;
                         return (
-                          <div key={inv.id} className="py-2.5 text-xs">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div>
-                                <span className="font-mono font-semibold text-slate-800">
-                                  {inv.invoice_number}
-                                </span>
-                                <span className="ml-2 text-slate-500">Due {inv.due_date}</span>
+                          <div key={inv.id} className="py-3 text-xs">
+                            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+                              <div className="min-w-0">
+                                <div className="font-mono font-medium text-white">{inv.invoice_number}</div>
+                                <div className={cn('mt-0.5', isOverdue ? 'text-rose-300' : 'text-zinc-500')}>
+                                  Due {formatShortDate(inv.due_date)}
+                                </div>
                               </div>
-                              <div className="flex items-center gap-2">
-                                <span className="font-medium text-slate-900">
-                                  {formatMoney(inv.amount)}
-                                </span>
+                              <div className="ml-auto flex flex-wrap items-center justify-end gap-2.5">
                                 {inv.open_balance.amount > 0 ? (
                                   <Badge variant={isOverdue ? 'high' : 'medium'}>
-                                    Open {formatMoney(inv.open_balance)}
+                                    <span className="font-mono tabular-nums">{formatMoney(inv.open_balance)}</span>
+                                    &nbsp;open
                                   </Badge>
                                 ) : (
                                   <Badge variant="success">Paid</Badge>
                                 )}
-                                {inv.source_system === 'yastr' && inv.open_balance.amount > 0 && (
+                                <span className="font-mono font-medium tabular-nums text-white">
+                                  {formatMoney(inv.amount)}
+                                </span>
+                                {canRecord && (
                                   <Button
-                                    variant="outline"
+                                    variant="subtle"
                                     size="sm"
+                                    aria-expanded={payingInvoiceId === inv.id}
                                     onClick={() => {
-                                      setPayingInvoiceId(inv.id);
+                                      setPayingInvoiceId(payingInvoiceId === inv.id ? null : inv.id);
                                       setPayAmount(inv.open_balance.amount.toFixed(2));
                                     }}
                                   >
-                                    <CreditCard className="h-3 w-3" />
-                                    Pay
+                                    <CreditCard className="h-3.5 w-3.5" />
+                                    Record payment
                                   </Button>
                                 )}
                               </div>
                             </div>
 
-                            {payingInvoiceId === inv.id && (
-                              <form
-                                onSubmit={(e) => void handleRecordPayment(e)}
-                                className="mt-2 flex flex-wrap items-center gap-2 rounded bg-slate-50 p-2"
-                              >
-                                <Input
-                                  type="number"
-                                  step="0.01"
-                                  min="0.01"
-                                  className="h-7 w-28 text-xs"
-                                  value={payAmount}
-                                  onChange={(e) => setPayAmount(e.target.value)}
-                                  required
-                                />
-                                <Input
-                                  className="h-7 flex-1 text-xs"
-                                  placeholder="Reference (e.g. BACS)"
-                                  value={payRef}
-                                  onChange={(e) => setPayRef(e.target.value)}
-                                />
-                                <Button type="submit" size="sm">
-                                  Record
-                                </Button>
-                                <Button
-                                  type="button"
-                                  variant="ghost"
-                                  size="sm"
-                                  onClick={() => setPayingInvoiceId(null)}
-                                >
-                                  Cancel
-                                </Button>
-                              </form>
-                            )}
+                            <Reveal open={payingInvoiceId === inv.id} className="mt-3">
+                              <Panel>
+                                <form onSubmit={handleRecordPayment} className="flex flex-wrap items-end gap-3">
+                                  <Field label="Amount received (£)" className="w-36">
+                                    <Input
+                                      type="number"
+                                      step="0.01"
+                                      min="0.01"
+                                      value={payAmount}
+                                      onChange={(e) => setPayAmount(e.target.value)}
+                                      required
+                                    />
+                                  </Field>
+                                  <Field label="Reference (optional)" className="min-w-36 flex-1">
+                                    <Input placeholder="e.g. BACS" value={payRef} onChange={(e) => setPayRef(e.target.value)} />
+                                  </Field>
+                                  <div className="ml-auto flex gap-2">
+                                    <Button type="button" variant="ghost" onClick={() => setPayingInvoiceId(null)}>
+                                      Cancel
+                                    </Button>
+                                    <Button type="submit" loading={saving === 'payment'}>
+                                      Save payment
+                                    </Button>
+                                  </div>
+                                </form>
+                              </Panel>
+                            </Reveal>
                           </div>
                         );
                       })}
@@ -538,70 +542,69 @@ export function AccountsPage({ initialAccountId, onSelectAccountId }: AccountsPa
 
                 {/* Orders */}
                 <Card className="p-5">
-                  <div className="mb-3 flex items-center justify-between">
-                    <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-                      <ShoppingCart className="h-4 w-4 text-slate-500" />
-                      Orders ({detail.orders.length})
-                    </div>
-                    <Button variant="outline" size="sm" onClick={() => setShowOrderForm((v) => !v)}>
-                      <Plus className="h-3.5 w-3.5" />
-                      New Order
-                    </Button>
-                  </div>
+                  <SectionTitle
+                    icon={ShoppingCart}
+                    actions={
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        aria-expanded={showOrderForm}
+                        onClick={() => setShowOrderForm((v) => !v)}
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        New order
+                      </Button>
+                    }
+                  >
+                    Orders ({detail.orders.length})
+                  </SectionTitle>
 
-                  {showOrderForm && (
-                    <form
-                      onSubmit={(e) => void handleCreateOrder(e)}
-                      className="mb-4 grid grid-cols-1 gap-2 rounded-md border border-slate-200 bg-slate-50 p-3 sm:grid-cols-3"
-                    >
-                      <Input
-                        placeholder="ORD-1001"
-                        value={ordNumber}
-                        onChange={(e) => setOrdNumber(e.target.value)}
-                      />
-                      <Input
-                        type="date"
-                        value={ordDate}
-                        onChange={(e) => setOrdDate(e.target.value)}
-                        required
-                      />
-                      <Input
-                        type="number"
-                        step="0.01"
-                        min="0.01"
-                        placeholder="Total (£)"
-                        value={ordAmount}
-                        onChange={(e) => setOrdAmount(e.target.value)}
-                        required
-                      />
-                      <div className="sm:col-span-3 flex justify-end gap-2">
-                        <Button type="button" variant="ghost" size="sm" onClick={() => setShowOrderForm(false)}>
-                          Cancel
-                        </Button>
-                        <Button type="submit" size="sm">
-                          Save Order
-                        </Button>
-                      </div>
-                    </form>
-                  )}
+                  <Reveal open={showOrderForm} className="mt-4">
+                    <Panel>
+                      <form onSubmit={handleCreateOrder} className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                        <Field label="Order number (optional)">
+                          <Input placeholder="ORD-1001" value={ordNumber} onChange={(e) => setOrdNumber(e.target.value)} />
+                        </Field>
+                        <Field label="Order date">
+                          <Input type="date" value={ordDate} onChange={(e) => setOrdDate(e.target.value)} required />
+                        </Field>
+                        <Field label="Total (£)">
+                          <Input
+                            type="number"
+                            step="0.01"
+                            min="0.01"
+                            value={ordAmount}
+                            onChange={(e) => setOrdAmount(e.target.value)}
+                            required
+                          />
+                        </Field>
+                        <FormActions className="sm:col-span-3">
+                          <Button type="button" variant="ghost" size="sm" onClick={() => setShowOrderForm(false)}>
+                            Cancel
+                          </Button>
+                          <Button type="submit" size="sm" loading={saving === 'order'}>
+                            Save order
+                          </Button>
+                        </FormActions>
+                      </form>
+                    </Panel>
+                  </Reveal>
 
                   {detail.orders.length === 0 ? (
-                    <p className="text-xs text-slate-400">No orders recorded yet.</p>
+                    <p className="mt-3 text-xs text-zinc-500">No orders recorded yet.</p>
                   ) : (
-                    <div className="divide-y divide-slate-100 text-xs">
+                    <div className="mt-2 divide-y divide-white/[0.06] text-xs">
                       {detail.orders.map((ord) => (
-                        <div key={ord.id} className="flex items-center justify-between py-2">
-                          <div>
-                            <span className="font-mono font-semibold text-slate-800">
-                              {ord.order_number}
-                            </span>
-                            <span className="ml-2 text-slate-500">{ord.order_date}</span>
+                        <div key={ord.id} className="flex items-center justify-between gap-4 py-3">
+                          <div className="min-w-0">
+                            <div className="font-mono font-medium text-white">{ord.order_number}</div>
+                            <div className="mt-0.5 text-zinc-500">{formatShortDate(ord.order_date)}</div>
                           </div>
-                          <div className="flex items-center gap-2">
-                            <span className="font-medium text-slate-900">
+                          <div className="flex items-center gap-2.5">
+                            <Badge variant="muted">{ord.status}</Badge>
+                            <span className="font-mono font-medium tabular-nums text-white">
                               {formatMoney(ord.total_amount)}
                             </span>
-                            <Badge variant="muted">{ord.status}</Badge>
                           </div>
                         </div>
                       ))}
@@ -610,139 +613,134 @@ export function AccountsPage({ initialAccountId, onSelectAccountId }: AccountsPa
                 </Card>
               </div>
 
-              {/* Right 5 cols: Contacts, Tasks, Notes */}
-              <div className="space-y-4 lg:col-span-5">
+              <div className="min-w-0 space-y-5 lg:col-span-5">
                 {/* Contacts */}
                 <Card className="p-5">
-                  <div className="mb-3 flex items-center justify-between">
-                    <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-                      <UserPlus className="h-4 w-4 text-slate-500" />
-                      Contacts ({detail.contacts.length})
-                    </div>
-                    <Button variant="outline" size="sm" onClick={() => setShowContactForm((v) => !v)}>
-                      <Plus className="h-3.5 w-3.5" />
-                      Add
-                    </Button>
-                  </div>
+                  <SectionTitle
+                    icon={UserPlus}
+                    actions={
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        aria-expanded={showContactForm}
+                        onClick={() => setShowContactForm((v) => !v)}
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        New contact
+                      </Button>
+                    }
+                  >
+                    Contacts ({detail.contacts.length})
+                  </SectionTitle>
 
-                  {showContactForm && (
-                    <form
-                      onSubmit={(e) => void handleAddContact(e)}
-                      className="mb-3 space-y-2 rounded-md border border-slate-200 bg-slate-50 p-3"
-                    >
-                      <Input
-                        placeholder="Full name"
-                        value={cntPerson}
-                        onChange={(e) => setCntPerson(e.target.value)}
-                        required
-                      />
-                      <Input
-                        type="email"
-                        placeholder="email@company.co.uk"
-                        value={cntEmail}
-                        onChange={(e) => setCntEmail(e.target.value)}
-                        required
-                      />
-                      <Input
-                        placeholder="Phone (optional)"
-                        value={cntPhone}
-                        onChange={(e) => setCntPhone(e.target.value)}
-                      />
-                      <div className="flex justify-end gap-2">
-                        <Button type="button" variant="ghost" size="sm" onClick={() => setShowContactForm(false)}>
-                          Cancel
-                        </Button>
-                        <Button type="submit" size="sm">
-                          Save Contact
-                        </Button>
-                      </div>
-                    </form>
-                  )}
+                  <Reveal open={showContactForm} className="mt-4">
+                    <Panel>
+                      <form onSubmit={handleAddContact} className="space-y-3">
+                        <Field label="Full name">
+                          <Input value={cntPerson} onChange={(e) => setCntPerson(e.target.value)} required />
+                        </Field>
+                        <Field label="Email">
+                          <Input type="email" value={cntEmail} onChange={(e) => setCntEmail(e.target.value)} required />
+                        </Field>
+                        <Field label="Phone (optional)">
+                          <Input value={cntPhone} onChange={(e) => setCntPhone(e.target.value)} />
+                        </Field>
+                        <FormActions>
+                          <Button type="button" variant="ghost" size="sm" onClick={() => setShowContactForm(false)}>
+                            Cancel
+                          </Button>
+                          <Button type="submit" size="sm" loading={saving === 'contact'}>
+                            Save contact
+                          </Button>
+                        </FormActions>
+                      </form>
+                    </Panel>
+                  </Reveal>
 
                   {detail.contacts.length === 0 ? (
-                    <p className="text-xs text-slate-400">No contacts yet.</p>
+                    <p className="mt-3 text-xs text-zinc-500">No contacts yet.</p>
                   ) : (
-                    <div className="space-y-2 text-xs">
+                    <div className="mt-2 divide-y divide-white/[0.06] text-xs">
                       {detail.contacts.map((ct) => (
-                        <div
-                          key={ct.id}
-                          className="rounded-md border border-slate-100 bg-slate-50/70 px-3 py-2"
-                        >
-                          <div className="flex items-center justify-between">
-                            <span className="font-medium text-slate-900">{ct.person}</span>
-                            {ct.is_primary && <Badge variant="info">Primary</Badge>}
+                        <div key={ct.id} className="flex items-start justify-between gap-3 py-3 last:pb-0">
+                          <div className="min-w-0">
+                            <div className="font-medium text-white">{ct.person}</div>
+                            <div className="mt-0.5 break-all text-zinc-400">{ct.email}</div>
+                            {ct.phone && <div className="mt-0.5 font-mono text-zinc-500">{ct.phone}</div>}
                           </div>
-                          <div className="text-slate-600">{ct.email}</div>
-                          {ct.phone && <div className="text-slate-400">{ct.phone}</div>}
+                          {ct.is_primary && <Badge variant="muted">Primary</Badge>}
                         </div>
                       ))}
                     </div>
                   )}
                 </Card>
 
-                {/* Follow-up Tasks */}
+                {/* Follow-up tasks */}
                 <Card className="p-5">
-                  <div className="mb-3 text-sm font-semibold text-slate-900">
-                    Follow-up Tasks ({detail.tasks.length})
-                  </div>
-                  <form onSubmit={(e) => void handleAddTask(e)} className="mb-3 flex gap-2">
+                  <SectionTitle icon={ListChecks}>Follow-up tasks ({detail.tasks.length})</SectionTitle>
+                  <form onSubmit={handleAddTask} className="mt-3 flex gap-2">
                     <Input
-                      placeholder="Add follow-up task..."
+                      aria-label="New follow-up task"
+                      placeholder="Add a follow-up"
                       value={taskTitle}
                       onChange={(e) => setTaskTitle(e.target.value)}
                     />
-                    <Button type="submit" size="sm">
+                    <Button type="submit" variant="outline" loading={saving === 'task'} disabled={!taskTitle.trim()}>
                       Add
                     </Button>
                   </form>
-                  <div className="space-y-1.5 text-xs">
-                    {detail.tasks.map((t) => (
-                      <button
-                        key={t.id}
-                        type="button"
-                        onClick={() =>
-                          void api
-                            .updateCrmTask(t.id, t.status === 'open' ? 'done' : 'open')
-                            .then(() => loadDetail(detail.account.id))
-                        }
-                        className="flex w-full items-center justify-between rounded border border-slate-100 px-2.5 py-2 text-left hover:bg-slate-50 cursor-pointer"
-                      >
-                        <span className={t.status === 'done' ? 'line-through text-slate-400' : 'text-slate-800'}>
-                          {t.title}
-                        </span>
-                        <CheckCircle2
-                          className={`h-4 w-4 ${t.status === 'done' ? 'text-emerald-600' : 'text-slate-300'}`}
-                        />
-                      </button>
-                    ))}
-                  </div>
+                  {detail.tasks.length > 0 && (
+                    <div className="mt-2 divide-y divide-white/[0.06] text-xs">
+                      {detail.tasks.map((t) => {
+                        const done = t.status === 'done';
+                        return (
+                          <button
+                            key={t.id}
+                            type="button"
+                            role="checkbox"
+                            aria-checked={done}
+                            onClick={() => handleToggleTask(t.id, done ? 'done' : 'open')}
+                            className="yastr-focus flex w-full items-center gap-2.5 rounded py-3 text-left text-zinc-500 transition-colors hover:text-white cursor-pointer"
+                          >
+                            {done ? (
+                              <CheckCircle2 className="yastr-pop h-4 w-4 shrink-0 text-emerald-400" />
+                            ) : (
+                              <Circle className="h-4 w-4 shrink-0" />
+                            )}
+                            <span className={done ? 'text-zinc-500 line-through' : 'text-zinc-100'}>{t.title}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </Card>
 
                 {/* Notes */}
                 <Card className="p-5">
-                  <div className="mb-3 text-sm font-semibold text-slate-900">
-                    Activity Notes ({detail.notes.length})
-                  </div>
-                  <form onSubmit={(e) => void handleAddNote(e)} className="mb-3 flex gap-2">
+                  <SectionTitle icon={StickyNote}>Notes ({detail.notes.length})</SectionTitle>
+                  <form onSubmit={handleAddNote} className="mt-3 flex gap-2">
                     <Input
-                      placeholder="Log a call or account note..."
+                      aria-label="New note"
+                      placeholder="Log a call or note"
                       value={noteBody}
                       onChange={(e) => setNoteBody(e.target.value)}
                     />
-                    <Button type="submit" size="sm">
+                    <Button type="submit" variant="outline" loading={saving === 'note'} disabled={!noteBody.trim()}>
                       Log
                     </Button>
                   </form>
-                  <div className="space-y-2 text-xs">
-                    {detail.notes.map((n) => (
-                      <div key={n.id} className="rounded border border-slate-100 p-2.5">
-                        <p className="text-slate-800">{n.body}</p>
-                        <p className="mt-1 text-[11px] text-slate-400">
-                          {n.author_name} · {formatDateTime(n.created_at)}
-                        </p>
-                      </div>
-                    ))}
-                  </div>
+                  {detail.notes.length > 0 && (
+                    <div className="mt-2 divide-y divide-white/[0.06] text-xs">
+                      {detail.notes.map((n) => (
+                        <div key={n.id} className="py-3 last:pb-0">
+                          <p className="whitespace-pre-line break-words leading-relaxed text-zinc-100">{n.body}</p>
+                          <p className="mt-1 text-[11px] text-zinc-500">
+                            {n.author_name} · {formatDateTime(n.created_at)}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </Card>
               </div>
             </div>
@@ -754,145 +752,142 @@ export function AccountsPage({ initialAccountId, onSelectAccountId }: AccountsPa
 
   // ==================== ACCOUNTS DIRECTORY VIEW ====================
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-lg font-semibold text-slate-900">Accounts</h1>
-          <p className="text-xs text-slate-500">
-            Unified directory across synced ERP accounts and native yastr CRM records.
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-400" />
-            <Input
-              className="h-9 w-56 pl-8 text-xs"
-              placeholder="Search accounts or postcode..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-          </div>
-          <Button size="sm" onClick={() => setShowNewAccount((v) => !v)}>
-            <Plus className="h-3.5 w-3.5" />
-            New Account
-          </Button>
-        </div>
-      </div>
+    <div key="directory" className="yastr-screen-enter space-y-5">
+      <PageHeader
+        title="Accounts"
+        subtitle="Synced ERP accounts and accounts held in yastr, in one directory."
+        actions={
+          <>
+            <div className="relative w-full sm:w-60">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
+              <Input
+                type="search"
+                aria-label="Search accounts"
+                className="pl-8.5"
+                placeholder="Search name or postcode"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
+            <Button
+              variant={showNewAccount ? 'outline' : 'default'}
+              aria-expanded={showNewAccount}
+              onClick={() => setShowNewAccount((v) => !v)}
+            >
+              <Plus className="h-4 w-4" />
+              New account
+            </Button>
+          </>
+        }
+      />
 
       {error && (
-        <div className="rounded-md border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs text-rose-700">
+        <Banner tone="error" onDismiss={() => setError(null)}>
           {error}
-        </div>
+        </Banner>
       )}
 
-      {showNewAccount && (
+      <Reveal open={showNewAccount}>
         <Card className="p-5">
-          <h2 className="mb-3 text-sm font-semibold text-slate-900">Create Native Account</h2>
-          <form onSubmit={(e) => void handleCreateAccount(e)} className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <Input
-              placeholder="Company name *"
-              value={newName}
-              onChange={(e) => setNewName(e.target.value)}
-              required
-            />
-            <Input
-              placeholder="Postcode (e.g. RG1 4AB)"
-              value={newPostcode}
-              onChange={(e) => setNewPostcode(e.target.value)}
-            />
-            <Input
-              type="number"
-              placeholder="Terms (days)"
-              value={newTerms}
-              onChange={(e) => setNewTerms(e.target.value)}
-            />
-            <Input
-              type="number"
-              placeholder="Credit limit (£)"
-              value={newCredit}
-              onChange={(e) => setNewCredit(e.target.value)}
-            />
-            <Input
-              placeholder="Primary contact name"
-              value={newContactName}
-              onChange={(e) => setNewContactName(e.target.value)}
-            />
-            <Input
-              type="email"
-              placeholder="Primary contact email"
-              value={newContactEmail}
-              onChange={(e) => setNewContactEmail(e.target.value)}
-            />
-            <div className="sm:col-span-3 flex justify-end gap-2">
-              <Button type="button" variant="ghost" size="sm" onClick={() => setShowNewAccount(false)}>
+          <SectionTitle>New account</SectionTitle>
+          <form onSubmit={handleCreateAccount} className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            <Field label="Company name">
+              <Input value={newName} onChange={(e) => setNewName(e.target.value)} required />
+            </Field>
+            <Field label="Postcode (optional)">
+              <Input placeholder="RG1 4AB" value={newPostcode} onChange={(e) => setNewPostcode(e.target.value)} />
+            </Field>
+            <Field label="Payment terms (days)">
+              <Input
+                type="number"
+                min="0"
+                step="1"
+                value={newTerms}
+                onChange={(e) => setNewTerms(e.target.value)}
+                required
+              />
+            </Field>
+            <Field label="Credit limit (£)">
+              <Input
+                type="number"
+                min="0"
+                step="0.01"
+                value={newCredit}
+                onChange={(e) => setNewCredit(e.target.value)}
+                required
+              />
+            </Field>
+            <Field label="Main contact (optional)">
+              <Input value={newContactName} onChange={(e) => setNewContactName(e.target.value)} />
+            </Field>
+            <Field label="Contact email (optional)">
+              <Input type="email" value={newContactEmail} onChange={(e) => setNewContactEmail(e.target.value)} />
+            </Field>
+            <FormActions className="sm:col-span-2 lg:col-span-3">
+              <Button type="button" variant="ghost" onClick={() => setShowNewAccount(false)}>
                 Cancel
               </Button>
-              <Button type="submit" size="sm">
-                Create Account
+              <Button type="submit" loading={saving === 'account'}>
+                Create account
               </Button>
-            </div>
+            </FormActions>
           </form>
         </Card>
-      )}
+      </Reveal>
 
       <Card className="overflow-hidden">
-        {loadingList ? (
-          <div className="p-8 text-center text-xs text-slate-500">Loading accounts...</div>
+        {accounts === null ? (
+          <SkeletonRows rows={6} />
         ) : accounts.length === 0 ? (
-          <div className="p-8 text-center text-xs text-slate-500">
-            No accounts found. Create your first native account or run an ERP sync.
-          </div>
+          <EmptyState icon={Building2} title={search ? 'No accounts match that search' : 'No accounts yet'}>
+            {search
+              ? 'Try part of the company name or postcode.'
+              : 'Create an account, import a CSV or connect your accounting system.'}
+          </EmptyState>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-slate-200 bg-slate-50 text-[11px] uppercase tracking-wider text-slate-500">
+            <table className="yastr-table yastr-table-flush">
+              <thead>
                 <tr>
-                  <th className="px-4 py-3">Account</th>
-                  <th className="px-4 py-3">Source</th>
-                  <th className="px-4 py-3">Rep</th>
-                  <th className="px-4 py-3">Open Balance</th>
-                  <th className="px-4 py-3">Tasks</th>
-                  <th className="px-4 py-3">Status</th>
+                  <th>Account</th>
+                  <th className="hidden md:table-cell">Source</th>
+                  <th className="hidden sm:table-cell">Rep</th>
+                  <th className="hidden text-right! sm:table-cell">Open tasks</th>
+                  <th className="hidden sm:table-cell">Chasing</th>
+                  <th className="text-right!">Open balance</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="yastr-stagger">
                 {accounts.map((acct) => (
                   <tr
                     key={acct.id}
-                    onClick={() => {
-                      setSelectedId(acct.id);
-                      onSelectAccountId(acct.id);
-                    }}
-                    className="cursor-pointer transition hover:bg-slate-50"
+                    onClick={() => openAccount(acct.id)}
+                    className="cursor-pointer transition-colors hover:bg-white/[0.04]"
                   >
-                    <td className="px-4 py-3">
-                      <div className="flex items-center gap-2 font-medium text-slate-900">
-                        <Building2 className="h-3.5 w-3.5 text-slate-400" />
+                    <td>
+                      {/* The click bubbles to the row; the button makes the row reachable by keyboard */}
+                      <button type="button" className="yastr-focus rounded text-left font-medium text-white cursor-pointer">
                         {acct.name}
+                      </button>
+                      <div className="text-[11px] text-zinc-500">
+                        {acct.postcode}
+                        {acct.dispute_paused && <span className="text-rose-300 sm:hidden"> Chases paused</span>}
                       </div>
-                      {acct.postcode && <div className="text-[11px] text-slate-400">{acct.postcode}</div>}
                     </td>
-                    <td className="px-4 py-3">
-                      <Badge variant={acct.source_system === 'yastr' ? 'info' : 'default'}>
-                        {acct.source_system === 'yastr' ? 'yastr' : 'ERP'}
-                      </Badge>
-                    </td>
-                    <td className="px-4 py-3 font-mono text-slate-600">{acct.rep_code}</td>
-                    <td className="px-4 py-3 font-medium text-slate-900">
-                      {formatMoney(acct.native_open_balance)}
-                      {acct.native_overdue_count > 0 && (
-                        <span className="ml-1.5 text-[11px] text-rose-600">
-                          ({acct.native_overdue_count} overdue)
-                        </span>
+                    <td className="hidden md:table-cell">{acct.source_system === 'yastr' ? 'yastr' : 'ERP'}</td>
+                    <td className="hidden font-mono sm:table-cell">{acct.rep_code}</td>
+                    <td className="yastr-table-num hidden sm:table-cell">{acct.open_tasks_count}</td>
+                    <td className="hidden sm:table-cell">
+                      {acct.dispute_paused ? (
+                        <Badge variant="high">Paused, dispute</Badge>
+                      ) : (
+                        <span className="text-zinc-400">Active</span>
                       )}
                     </td>
-                    <td className="px-4 py-3 text-slate-600">{acct.open_tasks_count}</td>
-                    <td className="px-4 py-3">
-                      {acct.dispute_paused ? (
-                        <Badge variant="high">Dispute Paused</Badge>
-                      ) : (
-                        <Badge variant="success">Active</Badge>
+                    <td className="yastr-table-num">
+                      <div className="font-medium text-white">{formatMoney(acct.native_open_balance)}</div>
+                      {acct.native_overdue_count > 0 && (
+                        <div className="text-[11px] text-rose-300">{acct.native_overdue_count} overdue</div>
                       )}
                     </td>
                   </tr>

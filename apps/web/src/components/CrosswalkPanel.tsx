@@ -1,12 +1,28 @@
-import { useCallback, useEffect, useState } from 'react';
-import { GitMerge, KeyRound, RefreshCw, ShieldAlert, ShieldCheck, ShieldQuestion } from 'lucide-react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { GitMerge, KeyRound, Link2, ShieldAlert, ShieldCheck, ShieldQuestion } from 'lucide-react';
 import { api, ApiError, type CrosswalkPayload, type CrosswalkRekeySummary } from '../lib/api';
-import { formatDateTime } from '../lib/utils';
-import { Badge, Button, Card, Input } from './ui';
+import { cn, formatDateTime } from '../lib/utils';
+import {
+  Badge,
+  Banner,
+  Button,
+  Card,
+  EmptyState,
+  Field,
+  Input,
+  Panel,
+  Reveal,
+  SectionTitle,
+  Skeleton,
+  TextLink,
+} from './ui';
+
+const MAPPINGS_SHOWN = 15;
+const DUPLICATES_SHOWN = 6;
+const REDIRECTS_SHOWN = 4;
 
 export function CrosswalkPanel({ canManage, canOverride = false }: { canManage: boolean; canOverride?: boolean }) {
   const [data, setData] = useState<CrosswalkPayload | null>(null);
-  const [loading, setLoading] = useState(true);
   const [checking, setChecking] = useState(false);
   const [merging, setMerging] = useState(false);
   const [fromId, setFromId] = useState('');
@@ -20,18 +36,13 @@ export function CrosswalkPanel({ canManage, canOverride = false }: { canManage: 
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
-    if (!canManage) {
-      setLoading(false);
-      return;
-    }
+    if (!canManage) return;
     setError(null);
     try {
       const res = await api.getCrosswalk();
       setData(res.data);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to load crosswalk');
-    } finally {
-      setLoading(false);
     }
   }, [canManage]);
 
@@ -51,20 +62,20 @@ export function CrosswalkPanel({ canManage, canOverride = false }: { canManage: 
       if (res.data.passed) {
         setBanner(
           res.data.waived_gates.length > 0
-            ? `DQ gates passed with owner override: ${res.data.waived_gates.join(', ')} waived. Playbook compilation is unblocked.`
-            : `DQ circuit breakers passed (${res.data.checks.length}/${res.data.checks.length}). Playbook compilation is unblocked.`,
+            ? `Checks passed with an owner override (${res.data.waived_gates.join(', ')}). Playbooks can compile.`
+            : `All ${res.data.checks.length} checks passed. Playbooks can compile.`,
         );
       } else {
-        setError(`DQ circuit breaker TRIPPED: ${res.data.failed_gates.join(', ')}. Action generation is frozen until resolved.`);
+        setError(`Failed: ${res.data.failed_gates.join(', ')}. No new actions will be created until this is fixed.`);
       }
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to run DQ checks');
+      setError(err instanceof ApiError ? err.message : 'Failed to run the data-quality checks');
     } finally {
       setChecking(false);
     }
   }
 
-  async function handleOverride(e: React.FormEvent) {
+  async function handleOverride(e: FormEvent) {
     e.preventDefault();
     setOverriding(true);
     setBanner(null);
@@ -74,7 +85,7 @@ export function CrosswalkPanel({ canManage, canOverride = false }: { canManage: 
       setOverrideReason('');
       await load();
       setBanner(
-        `Override applied until ${formatDateTime(res.data.expires_at)}. Action generation is unfrozen; runs no worse than the accepted values will be recorded as waived.`,
+        `Override applied until ${formatDateTime(res.data.expires_at)}. New actions can be created again, as long as the data gets no worse.`,
       );
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to apply override');
@@ -91,7 +102,7 @@ export function CrosswalkPanel({ canManage, canOverride = false }: { canManage: 
       await load();
       setBanner(
         res.data.frozen
-          ? 'Override revoked. The latest run had tripped, so action generation is frozen again.'
+          ? 'Override revoked. The latest check had failed, so no new actions will be created.'
           : 'Override revoked.',
       );
     } catch (err) {
@@ -111,7 +122,7 @@ export function CrosswalkPanel({ canManage, canOverride = false }: { canManage: 
         setRekeyPreview(null);
         await load();
         setBanner(
-          `Re-keyed ${res.data.rekeyed} legacy match key(s)${res.data.unresolved.length > 0 ? `; ${res.data.unresolved.length} could not be resolved (no name on record)` : ''}. Golden IDs are unchanged.`,
+          `Updated ${res.data.rekeyed} match keys.${res.data.unresolved.length > 0 ? ` ${res.data.unresolved.length} have no name on record and were left alone.` : ''} Golden IDs are unchanged.`,
         );
       }
     } catch (err) {
@@ -121,7 +132,7 @@ export function CrosswalkPanel({ canManage, canOverride = false }: { canManage: 
     }
   }
 
-  async function handleMerge(e: React.FormEvent) {
+  async function handleMerge(e: FormEvent) {
     e.preventDefault();
     setMerging(true);
     setBanner(null);
@@ -137,7 +148,7 @@ export function CrosswalkPanel({ canManage, canOverride = false }: { canManage: 
       setReason('');
       await load();
       setBanner(
-        `Merged ${res.data.from_golden_id} → ${res.data.to_golden_id} (redirect ${res.data.redirect_id}; historical outcomes preserved).`,
+        `Merged ${res.data.from_golden_id} into ${res.data.to_golden_id}. Its history is kept.`,
       );
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to merge entities');
@@ -149,289 +160,290 @@ export function CrosswalkPanel({ canManage, canOverride = false }: { canManage: 
   const isTripped = Boolean(data?.dq_status.frozen);
   const activeOverride = data?.dq_status.override ?? null;
 
+  const StatusIcon = isTripped ? ShieldAlert : activeOverride ? ShieldQuestion : ShieldCheck;
+
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h2 className="text-lg font-semibold text-slate-900">
-            Identity Crosswalk &amp; DQ Circuit Breakers
-          </h2>
-          <p className="text-xs text-slate-500">
-            SPEC 03 — Immutable golden IDs, explicit merge redirects, and data-quality gates that freeze action generation on corrupt syncs.
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          {data && (
-            <Badge variant={isTripped ? 'high' : activeOverride ? 'medium' : 'success'}>
-              {isTripped ? 'Circuit Breaker Tripped' : activeOverride ? 'Overridden by owner' : `DQ Status: ${data.dq_status.status}`}
-            </Badge>
-          )}
-          <Button variant="outline" size="sm" disabled={checking} onClick={() => void handleRunDq()}>
-            <RefreshCw className={`h-3.5 w-3.5 ${checking ? 'animate-spin' : ''}`} />
-            {checking ? 'Checking...' : 'Run DQ Gates'}
-          </Button>
-        </div>
-      </div>
-
+    <div className="space-y-5">
       {banner && (
-        <div className="rounded-md border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-800">
+        <Banner tone="success" onDismiss={() => setBanner(null)}>
           {banner}
-        </div>
+        </Banner>
       )}
-
       {error && (
-        <div className="rounded-md border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-700">
+        <Banner tone="error" onDismiss={() => setError(null)}>
           {error}
-        </div>
+        </Banner>
       )}
 
-      {loading || !data ? (
-        <Card className="p-6 text-center text-xs text-slate-500">Loading crosswalk &amp; DQ gates...</Card>
+      {!data ? (
+        !error && (
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-2" role="status" aria-label="Loading crosswalk">
+            <Skeleton className="h-64 rounded-2xl" />
+            <Skeleton className="h-64 rounded-2xl" />
+          </div>
+        )
       ) : (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          {/* DQ Gates Card */}
-          <Card className="p-5 space-y-3">
-            <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-              {isTripped ? (
-                <ShieldAlert className="h-4 w-4 text-rose-600" />
-              ) : activeOverride ? (
-                <ShieldQuestion className="h-4 w-4 text-amber-600" />
-              ) : (
-                <ShieldCheck className="h-4 w-4 text-emerald-600" />
-              )}
-              Data-Quality Circuit Breakers
-            </div>
+        <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-2">
+          {/* Data quality */}
+          <Card className="min-w-0 space-y-4 p-5">
+            <SectionTitle
+              hint="If a check fails, yastr stops creating actions until the data is fixed."
+              actions={
+                <Button variant="outline" size="sm" loading={checking} onClick={() => void handleRunDq()}>
+                  Run checks
+                </Button>
+              }
+            >
+              <StatusIcon
+                className={cn(
+                  'h-4 w-4 shrink-0',
+                  isTripped ? 'text-rose-300' : activeOverride ? 'text-amber-300' : 'text-emerald-300',
+                )}
+              />
+              Data quality
+            </SectionTitle>
+
             {data.dq_status.error_message && (
-              <div
-                className={`rounded border px-3 py-2 text-xs ${
-                  isTripped ? 'border-rose-200 bg-rose-50 text-rose-700' : 'border-amber-200 bg-amber-50 text-amber-800'
-                }`}
-              >
-                {data.dq_status.error_message}
-              </div>
+              <Banner tone={isTripped ? 'error' : 'warning'}>{data.dq_status.error_message}</Banner>
             )}
             {activeOverride && (
-              <div className="flex flex-wrap items-start justify-between gap-2 rounded border border-amber-200 bg-amber-50/60 px-3 py-2 text-xs text-amber-900">
-                <div className="min-w-0">
-                  <div className="font-medium">
-                    Owner override active until {formatDateTime(activeOverride.expires_at)}
+              <Banner tone="warning">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="font-medium">Overridden until {formatDateTime(activeOverride.expires_at)}</div>
+                    <div className="mt-0.5">
+                      {activeOverride.reason}. Accepted{' '}
+                      {Object.entries(activeOverride.accepted)
+                        .map(([k, v]) => `${k} ≤ ${v}`)
+                        .join(', ')}
+                    </div>
                   </div>
-                  <div className="text-amber-800">
-                    {activeOverride.reason} · accepted{' '}
-                    {Object.entries(activeOverride.accepted)
-                      .map(([k, v]) => `${k} ≤ ${v}`)
-                      .join(', ')}
-                  </div>
+                  {canOverride && (
+                    <TextLink className="shrink-0" onClick={() => void handleRevoke(activeOverride.id)}>
+                      Revoke
+                    </TextLink>
+                  )}
                 </div>
-                {canOverride && (
-                  <button
-                    type="button"
-                    className="font-medium underline cursor-pointer"
-                    onClick={() => void handleRevoke(activeOverride.id)}
-                  >
-                    Revoke
-                  </button>
-                )}
-              </div>
+              </Banner>
             )}
             {isTripped && canOverride && (
-              <form onSubmit={(e) => void handleOverride(e)} className="space-y-1.5 rounded border border-slate-200 p-2.5">
-                <div className="text-[11px] text-slate-500">
-                  Checked the data and it is genuinely correct (e.g. a deliberate bulk clean-up)? Accept the current
-                  values to unfreeze. This is audited and expires after {data.dq_status.thresholds.override_ttl_days} day(s).
-                </div>
-                <div className="flex gap-2">
-                  <Input
-                    required
-                    minLength={10}
-                    placeholder="Why is this safe? (min 10 characters)"
-                    value={overrideReason}
-                    onChange={(e) => setOverrideReason(e.target.value)}
-                  />
-                  <Button type="submit" size="sm" variant="outline" disabled={overriding}>
-                    {overriding ? 'Applying...' : 'Override'}
-                  </Button>
-                </div>
-              </form>
-            )}
-            {data.dq_status.checks.length === 0 ? (
-              <p className="text-xs text-slate-400">
-                No DQ gate checks recorded yet. Click &ldquo;Run DQ Gates&rdquo; to evaluate the ledger.
-              </p>
-            ) : (
-              <div className="space-y-2">
-                {data.dq_status.checks.map((chk) => (
-                  <div
-                    key={chk.check_name}
-                    className="flex items-center justify-between rounded-md border border-slate-200 px-3 py-2 text-xs"
+              <Panel>
+                <form onSubmit={(e) => void handleOverride(e)} className="space-y-3">
+                  <Field
+                    label="Is the data right anyway? Say why"
+                    hint={`At least 10 characters. Logged, and expires after ${data.dq_status.thresholds.override_ttl_days} day${data.dq_status.thresholds.override_ttl_days === 1 ? '' : 's'}.`}
                   >
-                    <span className="font-mono text-slate-800">{chk.check_name}</span>
+                    <Input
+                      required
+                      minLength={10}
+                      placeholder="e.g. A planned bulk clean-up of old accounts"
+                      value={overrideReason}
+                      onChange={(e) => setOverrideReason(e.target.value)}
+                    />
+                  </Field>
+                  <div className="flex justify-end">
+                    <Button type="submit" size="sm" variant="outline" loading={overriding}>
+                      Override the check
+                    </Button>
+                  </div>
+                </form>
+              </Panel>
+            )}
+
+            {data.dq_status.checks.length === 0 ? (
+              <p className="text-xs text-zinc-500">No checks have run yet.</p>
+            ) : (
+              <div className="divide-y divide-white/[0.06] text-xs">
+                {data.dq_status.checks.map((chk) => (
+                  <div key={chk.check_name} className="flex items-center justify-between gap-3 py-2.5">
+                    <span className="min-w-0 break-words text-zinc-200">{chk.check_name.replace(/_/g, ' ')}</span>
                     <Badge variant={chk.passed ? 'success' : chk.waived ? 'medium' : 'high'}>
-                      {chk.actual_value} ({chk.threshold}){chk.waived ? ' · waived' : ''}
+                      <span className="font-mono tabular-nums">{chk.actual_value}</span>&nbsp;
+                      <span className="opacity-80">({chk.threshold})</span>
+                      {chk.waived ? ' waived' : ''}
                     </Badge>
                   </div>
                 ))}
               </div>
             )}
             {data.dq_status.checked_at && (
-              <p className="text-[11px] text-slate-400">
-                Last evaluated: {formatDateTime(data.dq_status.checked_at)} ({data.dq_status.latest_run_id})
+              <p className="text-[11px] text-zinc-500">
+                Last checked {formatDateTime(data.dq_status.checked_at)} (
+                <span className="break-all font-mono">{data.dq_status.latest_run_id}</span>)
               </p>
             )}
           </Card>
 
-          {/* Entity Merge / Redirects Card */}
-          <Card className="p-5 space-y-3">
-            <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-              <GitMerge className="h-4 w-4 text-slate-500" />
-              Merge Duplicate Golden IDs
-            </div>
-            <form onSubmit={(e) => void handleMerge(e)} className="space-y-2.5">
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                <Input
-                  required
-                  placeholder="From golden_id (duplicate)"
-                  value={fromId}
-                  onChange={(e) => setFromId(e.target.value)}
-                />
-                <Input
-                  required
-                  placeholder="To golden_id (canonical)"
-                  value={toId}
-                  onChange={(e) => setToId(e.target.value)}
-                />
+          {/* Merge */}
+          <Card className="min-w-0 space-y-4 p-5">
+            <SectionTitle icon={GitMerge} hint="Joins two records for the same customer. The duplicate's history moves across.">
+              Merge duplicates
+            </SectionTitle>
+            <form onSubmit={(e) => void handleMerge(e)} className="space-y-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <Field label="Duplicate ID">
+                  <Input required className="font-mono text-xs" value={fromId} onChange={(e) => setFromId(e.target.value)} />
+                </Field>
+                <Field label="ID to keep">
+                  <Input required className="font-mono text-xs" value={toId} onChange={(e) => setToId(e.target.value)} />
+                </Field>
               </div>
-              <div className="flex gap-2">
+              <Field label="Reason">
                 <Input
                   required
-                  placeholder="Merge reason (e.g. Same company in Sage and Xero)"
+                  placeholder="e.g. Same company in Sage and Xero"
                   value={reason}
                   onChange={(e) => setReason(e.target.value)}
                 />
-                <Button type="submit" size="sm" disabled={merging}>
-                  {merging ? 'Merging...' : 'Merge'}
+              </Field>
+              <div className="flex justify-end">
+                <Button type="submit" variant="outline" size="sm" loading={merging}>
+                  Merge records
                 </Button>
               </div>
             </form>
 
             {data.duplicate_candidates.length > 0 && (
-              <div className="space-y-1.5 border-t border-slate-100 pt-2.5">
-                <div className="text-[11px] font-medium uppercase tracking-wider text-amber-700">
-                  Duplicate Candidates ({data.duplicate_candidates.length})
-                </div>
-                {data.duplicate_candidates.slice(0, 6).map((grp) => (
-                  <div
-                    key={grp.customers.map((c) => c.id).join('|')}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded border border-amber-200 bg-amber-50/50 px-2.5 py-1.5 text-[11px]"
-                  >
-                    <span className="min-w-0 flex-1 truncate font-mono text-amber-900" title={grp.reasons.join(' · ')}>
-                      <span className="mr-1.5 rounded bg-amber-100 px-1 py-px text-[10px] font-semibold">
-                        {Math.round(grp.score * 100)}%
-                      </span>
-                      {grp.customers.map((c) => `${c.name} (${c.id.slice(0, 10)})`).join(' ↔ ')}
-                      <span className="ml-1.5 text-amber-700/80">· {grp.reasons.join(' · ')}</span>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setFromId(grp.customers[1]!.id);
-                        setToId(grp.customers[0]!.id);
-                        setReason(`Duplicate match (${Math.round(grp.score * 100)}%): ${grp.reasons.join(', ')}`);
-                      }}
-                      className="font-medium text-amber-900 underline cursor-pointer"
+              <div className="border-t border-white/[0.06] pt-4">
+                <h3 className="text-xs font-medium text-zinc-300">
+                  Possible duplicates
+                  <span className="font-normal text-zinc-500">
+                    {' '}
+                    ({Math.min(DUPLICATES_SHOWN, data.duplicate_candidates.length)} of {data.duplicate_candidates.length})
+                  </span>
+                </h3>
+                <div className="mt-1 divide-y divide-white/[0.06] text-xs">
+                  {data.duplicate_candidates.slice(0, DUPLICATES_SHOWN).map((grp) => (
+                    <div
+                      key={grp.customers.map((c) => c.id).join('|')}
+                      className="flex items-start justify-between gap-3 py-2.5"
                     >
-                      Prefill merge
-                    </button>
-                  </div>
-                ))}
+                      <div className="min-w-0">
+                        <div className="text-zinc-100">{grp.customers.map((c) => c.name).join(' and ')}</div>
+                        <div className="mt-0.5 text-[11px] text-zinc-500">
+                          <span className="font-mono tabular-nums text-amber-300">{Math.round(grp.score * 100)}%</span>{' '}
+                          match: {grp.reasons.join(', ')}
+                        </div>
+                      </div>
+                      <TextLink
+                        className="shrink-0"
+                        onClick={() => {
+                          setFromId(grp.customers[1]!.id);
+                          setToId(grp.customers[0]!.id);
+                          setReason(`Duplicate match (${Math.round(grp.score * 100)}%): ${grp.reasons.join(', ')}`);
+                        }}
+                      >
+                        Fill in
+                      </TextLink>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
 
             {data.redirects.length > 0 && (
-              <div className="space-y-1 border-t border-slate-100 pt-2.5">
-                <div className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
-                  Recorded Redirects ({data.redirects.length})
+              <div className="border-t border-white/[0.06] pt-4">
+                <h3 className="text-xs font-medium text-zinc-300">
+                  Past merges
+                  <span className="font-normal text-zinc-500">
+                    {' '}
+                    ({Math.min(REDIRECTS_SHOWN, data.redirects.length)} of {data.redirects.length})
+                  </span>
+                </h3>
+                <div className="mt-1 divide-y divide-white/[0.06] text-[11px]">
+                  {data.redirects.slice(0, REDIRECTS_SHOWN).map((r) => (
+                    <div key={r.id} className="py-2">
+                      <div className="break-all font-mono text-zinc-300">
+                        {r.from_golden_id} → {r.to_golden_id}
+                      </div>
+                      <div className="text-zinc-500">{r.reason}</div>
+                    </div>
+                  ))}
                 </div>
-                {data.redirects.slice(0, 4).map((r) => (
-                  <div key={r.id} className="font-mono text-[10px] text-slate-600 truncate">
-                    {r.from_golden_id.slice(0, 14)} → {r.to_golden_id.slice(0, 14)} · {r.reason}
-                  </div>
-                ))}
               </div>
             )}
           </Card>
 
-          {/* Minted Crosswalk Mappings */}
-          <Card className="p-5 space-y-3 lg:col-span-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-semibold text-slate-900">
-                Crosswalk Registry ({data.mappings.length} source mappings)
-              </h3>
-              <Button variant="outline" size="sm" disabled={rekeying} onClick={() => void handleRekey(true)}>
-                <KeyRound className="h-3.5 w-3.5" />
-                {rekeying ? 'Scanning...' : 'Check legacy match keys'}
-              </Button>
-            </div>
-            {rekeyPreview && (
-              <div className="space-y-1.5 rounded border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
-                <div>
-                  Scanned {rekeyPreview.scanned} mappings: {rekeyPreview.legacy_rows} use the pre-B2.1 engine key format,{' '}
-                  {rekeyPreview.rekeyed} would be re-keyed
-                  {rekeyPreview.unresolved.length > 0 ? `, ${rekeyPreview.unresolved.length} have no name on record` : ''}.
-                </div>
-                {rekeyPreview.samples.slice(0, 3).map((smp) => (
-                  <div key={`${smp.golden_id}:${smp.from}`} className="font-mono text-[11px] text-slate-500 truncate">
-                    {smp.from} → {smp.to}
-                  </div>
-                ))}
-                <div className="flex gap-3">
-                  {rekeyPreview.rekeyed > 0 && (
-                    <button
-                      type="button"
-                      className="font-medium text-slate-900 underline cursor-pointer"
-                      disabled={rekeying}
-                      onClick={() => void handleRekey(false)}
-                    >
-                      Apply re-key
-                    </button>
-                  )}
-                  <button type="button" className="text-slate-500 underline cursor-pointer" onClick={() => setRekeyPreview(null)}>
-                    Close
-                  </button>
-                </div>
-              </div>
-            )}
-            {data.mappings.length === 0 ? (
-              <p className="text-xs text-slate-400">
-                No cross-system identity mappings minted yet. Sync Xero, QuickBooks, or Sage to populate the crosswalk.
-              </p>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="border-b border-slate-200 text-[11px] uppercase text-slate-400">
-                    <tr>
-                      <th className="py-2 pr-3 font-medium">Source System</th>
-                      <th className="py-2 px-2 font-medium">Source ID</th>
-                      <th className="py-2 px-2 font-medium">Golden ID</th>
-                      <th className="py-2 px-2 font-medium">Match Key</th>
-                      <th className="py-2 pl-2 font-medium">First Seen</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {data.mappings.slice(0, 15).map((m) => (
-                      <tr key={`${m.source_system}:${m.entity_type}:${m.source_id}`}>
-                        <td className="py-2 pr-3">
-                          <Badge variant="muted">{m.source_system}</Badge>
-                        </td>
-                        <td className="py-2 px-2 font-mono text-slate-600">{m.source_id}</td>
-                        <td className="py-2 px-2 font-mono font-semibold text-slate-900">{m.golden_id}</td>
-                        <td className="py-2 px-2 font-mono text-slate-500">{m.match_key}</td>
-                        <td className="py-2 pl-2 font-mono text-[11px] text-slate-400">{m.first_seen_run_id}</td>
-                      </tr>
+          {/* Registry */}
+          <Card className="min-w-0 overflow-hidden lg:col-span-2">
+            <div className="space-y-4 p-5">
+              <SectionTitle
+                icon={Link2}
+                hint="Which record in each accounting system belongs to which yastr customer."
+                actions={
+                  <Button variant="outline" size="sm" loading={rekeying && !rekeyPreview} onClick={() => void handleRekey(true)}>
+                    <KeyRound className="h-3.5 w-3.5" />
+                    Check old match keys
+                  </Button>
+                }
+              >
+                Identity crosswalk ({data.mappings.length})
+              </SectionTitle>
+              <Reveal open={rekeyPreview !== null}>
+                {rekeyPreview && (
+                  <Panel className="space-y-2.5 text-xs text-zinc-300">
+                    <p>
+                      Scanned {rekeyPreview.scanned}: {rekeyPreview.legacy_rows} use the old key format,{' '}
+                      {rekeyPreview.rekeyed} can be updated
+                      {rekeyPreview.unresolved.length > 0 && <>, {rekeyPreview.unresolved.length} have no name on record</>}.
+                    </p>
+                    {rekeyPreview.samples.slice(0, 3).map((smp) => (
+                      <div key={`${smp.golden_id}:${smp.from}`} className="break-all font-mono text-[11px] text-zinc-400">
+                        {smp.from} → {smp.to}
+                      </div>
                     ))}
-                  </tbody>
-                </table>
-              </div>
+                    <div className="flex justify-end gap-2">
+                      <Button variant="ghost" size="sm" onClick={() => setRekeyPreview(null)}>
+                        Close
+                      </Button>
+                      {rekeyPreview.rekeyed > 0 && (
+                        <Button variant="outline" size="sm" loading={rekeying} onClick={() => void handleRekey(false)}>
+                          Update {rekeyPreview.rekeyed} keys
+                        </Button>
+                      )}
+                    </div>
+                  </Panel>
+                )}
+              </Reveal>
+            </div>
+            {data.mappings.length === 0 ? (
+              <EmptyState icon={Link2} title="No linked records yet">
+                Sync Xero, QuickBooks or Sage and yastr will match their records to your customers.
+              </EmptyState>
+            ) : (
+              <>
+                <div className="overflow-x-auto">
+                  <table className="yastr-table yastr-table-flush">
+                    <thead>
+                      <tr>
+                        <th>System</th>
+                        <th>Source ID</th>
+                        <th>Golden ID</th>
+                        <th>Match key</th>
+                        <th>First seen in run</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {data.mappings.slice(0, MAPPINGS_SHOWN).map((m) => (
+                        <tr key={`${m.source_system}:${m.entity_type}:${m.source_id}`} className="whitespace-nowrap">
+                          <td>
+                            <Badge variant="muted">{m.source_system}</Badge>
+                          </td>
+                          <td className="font-mono">{m.source_id}</td>
+                          <td className="font-mono text-white!">{m.golden_id}</td>
+                          <td className="font-mono">{m.match_key}</td>
+                          <td className="font-mono text-zinc-500!">{m.first_seen_run_id}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                {data.mappings.length > MAPPINGS_SHOWN && (
+                  <p className="border-t border-white/[0.06] px-5 py-3 text-[11px] text-zinc-500">
+                    First {MAPPINGS_SHOWN} of {data.mappings.length}.
+                  </p>
+                )}
+              </>
             )}
           </Card>
         </div>

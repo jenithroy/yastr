@@ -20,11 +20,11 @@
     --text-muted: #737373;
 
     /* Workspace motion tokens */
-    --ease-out-expo: cubic-bezier(0.22, 1, 0.36, 1);
+    --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
     --ease-snappy: cubic-bezier(0.2, 0, 0, 1);
     --dur-micro: 140ms;
-    --dur-ui: 220ms;
-    --dur-enter: 360ms;
+    --dur-ui: 180ms;
+    --dur-enter: 200ms;
     --dur-chart: 680ms;
   }
 
@@ -45,16 +45,6 @@
 
 .yastr-landing .font-mono {
   font-variant-numeric: tabular-nums;
-}
-
-@keyframes schematicDashFlow {
-  to {
-    stroke-dashoffset: -28;
-  }
-}
-
-.schematic-flow {
-  animation: schematicDashFlow 2.6s linear infinite;
 }
 
 .mono-grid-bg {
@@ -167,9 +157,20 @@
 }
 
 /* ==================== WORKSPACE: PLAIN BLUE-BLACK GRADIENT + NEUTRAL CARBON GLASS ==================== */
+
+/* Page scrollbar: dark, with its width always reserved so screens never shift sideways.
+   Scoped with :has() so public routes keep the browser default. */
+html:has(.yastr-workspace) {
+  color-scheme: dark;
+  scrollbar-gutter: stable;
+  background-color: #03060c;
+}
+
 .yastr-workspace {
   color-scheme: dark;
   color: #f4f4f5;
+  /* Tailwind's zinc-500 is 4:1 on this canvas; lift it so small meta text clears WCAG AA. */
+  --color-zinc-500: #8b8b95;
   background-color: #03060c;
   /* Single calm plain linear gradient from midnight blue to obsidian black */
   background-image: linear-gradient(145deg, #0b1930 0%, #060b16 42%, #020307 100%);
@@ -204,6 +205,15 @@
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03);
 }
 
+/* Opaque glass for dialogs, menus and sticky bars that sit over other content */
+.yastr-glass-solid {
+  background: #0c0f16;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 24px 60px -16px rgba(0, 0, 0, 0.9);
+}
+
 .yastr-sidebar-shell {
   background: linear-gradient(
     165deg,
@@ -230,50 +240,250 @@
   box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.08);
 }
 
-/* Restrained 2% primary blue accent — crisp, zero neon haze */
+/* ==================== CONTROLS ==================== */
+.yastr-btn {
+  transition:
+    transform var(--dur-micro) var(--ease-snappy),
+    background-color var(--dur-micro) var(--ease-snappy),
+    border-color var(--dur-micro) var(--ease-snappy),
+    color var(--dur-micro) var(--ease-snappy);
+}
+.yastr-btn:active {
+  transform: scale(0.98);
+}
+
+/* The one blue on a screen: flat, lit from the top edge, no glow. White text stays above 4.5:1. */
 .yastr-accent-primary {
-  background: linear-gradient(135deg, #2563eb 0%, #3b82f6 100%);
+  background-color: #2563eb;
   color: #ffffff;
   box-shadow:
-    0 4px 16px -4px rgba(37, 99, 235, 0.45),
-    inset 0 1px 0 rgba(255, 255, 255, 0.22);
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 1px 2px rgba(0, 0, 0, 0.5);
+}
+.yastr-btn.yastr-accent-primary:hover {
+  background-color: #2f6cf0;
+}
+
+.yastr-raised {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 1px 2px rgba(0, 0, 0, 0.35);
+}
+
+.yastr-field {
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background-color: rgba(255, 255, 255, 0.04);
+  color: #f4f4f5;
+  transition:
+    border-color var(--dur-micro) var(--ease-snappy),
+    background-color var(--dur-micro) var(--ease-snappy),
+    box-shadow var(--dur-micro) var(--ease-snappy);
+}
+.yastr-field::placeholder {
+  color: var(--color-zinc-500);
+}
+.yastr-field:hover:not(:disabled) {
+  border-color: rgba(255, 255, 255, 0.2);
+}
+.yastr-field:focus {
+  outline: none;
+  border-color: rgba(96, 165, 250, 0.7);
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.22);
+}
+.yastr-field:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.yastr-select {
+  appearance: none;
+  -webkit-appearance: none;
+  background-color: #10131a;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%23a1a1aa' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4.5 6.5 3.5 3.5 3.5-3.5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0.6rem center;
+  text-overflow: ellipsis;
+}
+/* Windows paints the open list from these, not from the closed control */
+.yastr-workspace option,
+.yastr-workspace optgroup {
+  background-color: #10131a;
+  color: #f4f4f5;
+}
+
+.yastr-check {
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-grid;
+  place-content: center;
+  width: 1rem;
+  height: 1rem;
+  flex-shrink: 0;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: 0.3rem;
+  background-color: rgba(255, 255, 255, 0.05);
+  cursor: pointer;
+  transition:
+    background-color var(--dur-micro) var(--ease-snappy),
+    border-color var(--dur-micro) var(--ease-snappy);
+}
+.yastr-check::before {
+  content: '';
+  width: 0.625rem;
+  height: 0.625rem;
+  background-color: #09090b;
+  clip-path: polygon(14% 47%, 4% 58%, 39% 91%, 97% 22%, 86% 12%, 38% 69%);
+  transform: scale(0);
+  transition: transform var(--dur-micro) var(--ease-out-expo);
+}
+.yastr-check:hover:not(:disabled) {
+  border-color: rgba(255, 255, 255, 0.5);
+}
+.yastr-check:checked {
+  background-color: #fafafa;
+  border-color: #fafafa;
+}
+.yastr-check:checked::before {
+  transform: scale(1);
+}
+.yastr-check:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.yastr-focus:focus-visible,
+.yastr-check:focus-visible {
+  outline: 2px solid #60a5fa;
+  outline-offset: 2px;
+}
+
+/* Text-sized links keep their look but get a taller area to click or tap */
+.yastr-hit {
+  position: relative;
+}
+.yastr-hit::after {
+  content: '';
+  position: absolute;
+  inset: -0.375rem -0.25rem;
+}
+
+/* Horizontal strips (tabs, filters) scroll inside themselves instead of widening the page */
+.yastr-scroll-x {
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.yastr-scroll-x::-webkit-scrollbar {
+  display: none;
+}
+
+@layer components {
+  .yastr-table {
+    width: 100%;
+    border-collapse: collapse;
+    text-align: left;
+    font-size: 0.75rem;
+    line-height: 1.125rem;
+  }
+  .yastr-table th {
+    padding: 0.5rem 0.75rem;
+    font-size: 0.6875rem;
+    font-weight: 500;
+    white-space: nowrap;
+    color: var(--color-zinc-500);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+  }
+  .yastr-table td {
+    padding: 0.625rem 0.75rem;
+    color: #d4d4d8;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  }
+  .yastr-table tbody tr:last-child > td {
+    border-bottom: 0;
+  }
+  .yastr-table :is(th, td):first-child {
+    padding-left: 0;
+  }
+  .yastr-table :is(th, td):last-child {
+    padding-right: 0;
+  }
+  /* Edge to edge inside a card, for tables whose rows are clickable */
+  .yastr-table-flush :is(th, td):first-child {
+    padding-left: 1.25rem;
+  }
+  .yastr-table-flush :is(th, td):last-child {
+    padding-right: 1.25rem;
+  }
+  .yastr-table-num {
+    text-align: right;
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
 }
 
 /* ==================== 60FPS GPU MOTION & ANIMATIONS ==================== */
-@keyframes yastrScreenEnter {
+@keyframes yastrSettle {
   from {
     opacity: 0;
-    transform: translateY(8px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
+    transform: translateY(6px);
   }
 }
+@keyframes yastrSettleOut {
+  to {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+@keyframes yastrFadeIn {
+  from { opacity: 0; }
+}
+@keyframes yastrFadeOut {
+  to { opacity: 0; }
+}
 
+/* `backwards` fill only: a leftover transform would trap position: fixed and sticky children */
 .yastr-screen-enter {
-  animation: yastrScreenEnter var(--dur-enter) var(--ease-out-expo) both;
+  animation: yastrSettle var(--dur-enter) var(--ease-out-expo) backwards;
 }
 
-@keyframes yastrCardReveal {
-  from {
-    opacity: 0;
-    transform: translateY(10px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
+.yastr-fade-in {
+  animation: yastrFadeIn var(--dur-ui) var(--ease-snappy) backwards;
 }
 
 .yastr-stagger > * {
-  animation: yastrCardReveal var(--dur-enter) var(--ease-out-expo) both;
+  animation: yastrSettle var(--dur-enter) var(--ease-out-expo) backwards;
+  animation-delay: 240ms;
 }
 .yastr-stagger > *:nth-child(1) { animation-delay: 0ms; }
-.yastr-stagger > *:nth-child(2) { animation-delay: 45ms; }
-.yastr-stagger > *:nth-child(3) { animation-delay: 90ms; }
-.yastr-stagger > *:nth-child(4) { animation-delay: 135ms; }
-.yastr-stagger > *:nth-child(5) { animation-delay: 180ms; }
+.yastr-stagger > *:nth-child(2) { animation-delay: 35ms; }
+.yastr-stagger > *:nth-child(3) { animation-delay: 70ms; }
+.yastr-stagger > *:nth-child(4) { animation-delay: 105ms; }
+.yastr-stagger > *:nth-child(5) { animation-delay: 140ms; }
+.yastr-stagger > *:nth-child(6) { animation-delay: 175ms; }
+.yastr-stagger > *:nth-child(7) { animation-delay: 210ms; }
+
+/* Inline forms and panels: enter with the settle, leave with a quicker fade */
+.yastr-reveal[data-state='open'] {
+  animation: yastrSettle var(--dur-enter) var(--ease-out-expo) backwards;
+}
+.yastr-reveal[data-state='closed'] {
+  pointer-events: none;
+  animation: yastrSettleOut 130ms var(--ease-snappy) forwards;
+}
+
+/* A handled row fades before the list reloads without it */
+.yastr-leaving {
+  pointer-events: none;
+  animation: yastrFadeOut 160ms var(--ease-snappy) forwards;
+}
+
+@keyframes yastrPop {
+  0% { transform: scale(0.6); }
+  60% { transform: scale(1.12); }
+}
+.yastr-pop {
+  animation: yastrPop 220ms var(--ease-out-expo);
+}
 
 @keyframes yastrChartDraw {
   from {
@@ -290,27 +500,47 @@
   animation: yastrChartDraw var(--dur-chart) var(--ease-out-expo) both;
 }
 
-@keyframes yastrFadeIn {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-
 .yastr-chart-area {
-  animation: yastrFadeIn 520ms var(--ease-out-expo) 120ms both;
+  animation: yastrFadeIn 520ms var(--ease-out-expo) 120ms backwards;
 }
 
 @keyframes yastrBarGrow {
   from {
     transform: scaleX(0);
   }
-  to {
-    transform: scaleX(1);
-  }
 }
 
 .yastr-bar-grow {
   transform-origin: left center;
-  animation: yastrBarGrow 540ms var(--ease-out-expo) both;
+  animation: yastrBarGrow 540ms var(--ease-out-expo) backwards;
+}
+
+/* Ontology graph. The dash flow repaints rather than composites, so it only ever runs on the
+   handful of edges touching the selected node. */
+@keyframes yastrEdgeFlow {
+  to { stroke-dashoffset: -28; }
+}
+.yastr-edge-flow {
+  animation: yastrEdgeFlow 2.4s linear infinite;
+}
+.yastr-node {
+  cursor: pointer;
+  outline: none;
+}
+.yastr-node .yastr-node-box {
+  transition:
+    stroke var(--dur-micro) var(--ease-snappy),
+    fill var(--dur-micro) var(--ease-snappy);
+}
+.yastr-node:hover .yastr-node-box {
+  fill: #1a1f2b;
+}
+.yastr-node:hover .yastr-node-box:not(.yastr-node-selected) {
+  stroke: rgba(255, 255, 255, 0.45);
+}
+.yastr-node:focus-visible .yastr-node-box {
+  stroke: #60a5fa;
+  stroke-width: 2.5;
 }
 
 @keyframes yastrModalIn {
@@ -318,18 +548,28 @@
     opacity: 0;
     transform: translateY(8px) scale(0.975);
   }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
 }
 
 .yastr-modal-backdrop {
-  animation: yastrFadeIn 160ms var(--ease-snappy) both;
+  animation: yastrFadeIn 160ms var(--ease-snappy) backwards;
+}
+.yastr-modal-panel {
+  animation: yastrModalIn 210ms var(--ease-out-expo) backwards;
+}
+.yastr-modal-backdrop[data-state='closed'] {
+  pointer-events: none;
+  animation: yastrFadeOut 140ms var(--ease-snappy) forwards;
 }
 
-.yastr-modal-panel {
-  animation: yastrModalIn 210ms var(--ease-out-expo) both;
+dialog.yastr-dialog {
+  margin: auto;
+  padding: 0;
+  color: #f4f4f5;
+  color-scheme: dark;
+}
+dialog.yastr-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.7);
+  animation: yastrFadeIn 160ms var(--ease-snappy) backwards;
 }
 
 @keyframes yastrDrawerIn {
@@ -337,34 +577,30 @@
     transform: translateX(-18px);
     opacity: 0;
   }
+}
+@keyframes yastrDrawerOut {
   to {
-    transform: translateX(0);
-    opacity: 1;
+    transform: translateX(-18px);
+    opacity: 0;
   }
 }
 
 .yastr-drawer-enter {
-  animation: yastrDrawerIn 240ms var(--ease-out-expo) both;
+  animation: yastrDrawerIn 240ms var(--ease-out-expo) backwards;
+}
+[data-state='closed'] > .yastr-drawer-enter {
+  animation: yastrDrawerOut 140ms var(--ease-snappy) forwards;
 }
 
 @keyframes yastrShimmer {
-  0% {
-    background-position: -200% 0;
-  }
-  100% {
-    background-position: 200% 0;
+  50% {
+    opacity: 0.45;
   }
 }
 
 .yastr-shimmer {
-  background: linear-gradient(
-    90deg,
-    rgba(255, 255, 255, 0.03) 25%,
-    rgba(255, 255, 255, 0.085) 50%,
-    rgba(255, 255, 255, 0.03) 75%
-  );
-  background-size: 200% 100%;
-  animation: yastrShimmer 1.6s linear infinite;
+  background: rgba(255, 255, 255, 0.06);
+  animation: yastrShimmer 1.6s ease-in-out infinite;
 }
 
 @keyframes yastrToastIn {
@@ -372,9 +608,11 @@
     opacity: 0;
     transform: translateX(16px) scale(0.98);
   }
+}
+@keyframes yastrToastOut {
   to {
-    opacity: 1;
-    transform: translateX(0) scale(1);
+    opacity: 0;
+    transform: translateX(16px) scale(0.98);
   }
 }
 
@@ -384,7 +622,10 @@
 }
 
 .yastr-toast-enter {
-  animation: yastrToastIn 240ms var(--ease-out-expo) both;
+  animation: yastrToastIn 240ms var(--ease-out-expo) backwards;
+}
+.yastr-toast-enter[data-state='closed'] {
+  animation: yastrToastOut 160ms var(--ease-snappy) forwards;
 }
 
 .yastr-toast-progress {
@@ -393,102 +634,39 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .yastr-screen-enter,
-  .yastr-stagger > *,
-  .yastr-chart-line,
-  .yastr-chart-area,
-  .yastr-bar-grow,
-  .yastr-modal-backdrop,
-  .yastr-modal-panel,
-  .yastr-drawer-enter,
-  .yastr-shimmer,
-  .yastr-toast-enter,
-  .yastr-toast-progress {
+  .yastr-workspace *,
+  .yastr-workspace *::before,
+  .yastr-workspace *::after,
+  .yastr-dialog::backdrop {
     animation: none !important;
     transition: none !important;
   }
-}
-
-/* Harmonize legacy light utility classes inside workspace subpages with NEUTRAL zinc/carbon */
-.yastr-workspace :where(.text-slate-900, .text-slate-800):not(.yastr-light-surface):not(.yastr-light-surface *) {
-  color: #fafafa;
-}
-.yastr-workspace :where(.text-slate-700):not(.yastr-light-surface):not(.yastr-light-surface *) {
-  color: #d4d4d8;
-}
-.yastr-workspace :where(.text-slate-600, .text-slate-500):not(.yastr-light-surface):not(.yastr-light-surface *) {
-  color: #a1a1aa;
-}
-.yastr-workspace :where(.text-slate-400):not(.yastr-light-surface):not(.yastr-light-surface *) {
-  color: #71717a;
-}
-.yastr-workspace :where(.border-slate-200, .border-slate-300):not(.yastr-light-surface):not(.yastr-light-surface *) {
-  border-color: rgba(255, 255, 255, 0.09);
-}
-.yastr-workspace :where(.border-slate-100):not(.yastr-light-surface):not(.yastr-light-surface *) {
-  border-color: rgba(255, 255, 255, 0.06);
-}
-.yastr-workspace :where(.divide-slate-100 > :not(:first-child), .divide-slate-200 > :not(:first-child)):not(.yastr-light-surface *) {
-  border-color: rgba(255, 255, 255, 0.06);
-}
-.yastr-workspace :where(.bg-white):not(.yastr-light-surface):not(.yastr-light-surface *) {
-  background-color: rgba(12, 14, 19, 0.78);
-}
-.yastr-workspace :where(.bg-slate-50, .bg-slate-50\/70, .bg-slate-50\/80, .bg-slate-100):not(.yastr-light-surface):not(.yastr-light-surface *) {
-  background-color: rgba(255, 255, 255, 0.03);
-}
-.yastr-workspace :where(.hover\:bg-slate-50:hover, .hover\:bg-slate-100:hover):not(.yastr-light-surface):not(.yastr-light-surface *) {
-  background-color: rgba(255, 255, 255, 0.07);
-}
-.yastr-workspace :where(.bg-slate-900):not(.yastr-light-surface):not(.yastr-light-surface *) {
-  background-image: linear-gradient(135deg, #2563eb 0%, #3b82f6 100%);
-  color: #ffffff;
-}
-.yastr-workspace :where(.bg-emerald-50, .bg-emerald-50\/40, .bg-emerald-50\/50) {
-  background-color: rgba(16, 185, 129, 0.10);
-  border-color: rgba(52, 211, 153, 0.22);
-}
-.yastr-workspace :where(.text-emerald-900, .text-emerald-800, .text-emerald-700, .text-emerald-700\/80) {
-  color: #6ee7b7;
-}
-.yastr-workspace :where(.bg-rose-50, .bg-rose-50\/60) {
-  background-color: rgba(244, 63, 94, 0.10);
-  border-color: rgba(251, 113, 133, 0.24);
-}
-.yastr-workspace :where(.text-rose-800, .text-rose-700, .text-rose-600) {
-  color: #fda4af;
-}
-.yastr-workspace :where(.bg-amber-50, .bg-amber-50\/60) {
-  background-color: rgba(245, 158, 11, 0.10);
-  border-color: rgba(251, 191, 36, 0.24);
-}
-.yastr-workspace :where(.text-amber-900, .text-amber-800, .text-amber-700) {
-  color: #fcd34d;
-}
-.yastr-workspace :where(.bg-indigo-50, .bg-indigo-50\/30) {
-  background-color: rgba(59, 130, 246, 0.10);
-  border-color: rgba(96, 165, 250, 0.22);
-}
-.yastr-workspace :where(.text-indigo-700, .text-indigo-800) {
-  color: #93c5fd;
-}
-.yastr-workspace select,
-.yastr-workspace option {
-  background-color: #0d1017;
-  color: #f4f4f5;
+  .yastr-btn:active,
+  .yastr-glass-interactive:hover {
+    transform: none;
+  }
 }
 
 .yastr-workspace ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
-.yastr-workspace ::-webkit-scrollbar-track {
+html:has(.yastr-workspace)::-webkit-scrollbar {
+  width: 10px;
+}
+.yastr-workspace ::-webkit-scrollbar-track,
+html:has(.yastr-workspace)::-webkit-scrollbar-track {
   background: transparent;
 }
-.yastr-workspace ::-webkit-scrollbar-thumb {
+.yastr-workspace ::-webkit-scrollbar-thumb,
+html:has(.yastr-workspace)::-webkit-scrollbar-thumb {
   background: rgba(255, 255, 255, 0.14);
   border-radius: 9999px;
 }
-.yastr-workspace ::-webkit-scrollbar-thumb:hover {
+html:has(.yastr-workspace)::-webkit-scrollbar-thumb {
+  border: 2px solid #03060c;
+}
+.yastr-workspace ::-webkit-scrollbar-thumb:hover,
+html:has(.yastr-workspace)::-webkit-scrollbar-thumb:hover {
   background: rgba(255, 255, 255, 0.26);
 }

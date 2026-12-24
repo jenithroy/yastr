@@ -7,6 +7,7 @@ interface ToastItem {
   id: string;
   kind: ToastKind;
   message: string;
+  leaving?: boolean;
 }
 
 interface ToastContextValue {
@@ -25,7 +26,8 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const dismiss = useCallback((id: string) => {
-    setToasts((prev) => prev.filter((t) => t.id !== id));
+    setToasts((prev) => prev.map((t) => (t.id === id ? { ...t, leaving: true } : t)));
+    window.setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), 160);
   }, []);
 
   const pushToast = useCallback(
@@ -45,12 +47,13 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       {toasts.length > 0 && (
         <div
           aria-live="polite"
-          className="pointer-events-none fixed bottom-5 right-5 z-50 flex w-full max-w-sm flex-col gap-2"
+          className="pointer-events-none fixed inset-x-4 top-20 z-50 flex flex-col gap-2 sm:left-auto sm:right-5 sm:w-full sm:max-w-sm"
         >
           {toasts.map((t) => (
             <div
               key={t.id}
-              className="yastr-toast-enter pointer-events-auto relative overflow-hidden rounded-2xl border border-white/12 bg-[#0c0e14]/95 px-4 py-3 text-xs text-zinc-100 shadow-2xl backdrop-blur-xl"
+              data-state={t.leaving ? 'closed' : 'open'}
+              className="yastr-toast-enter yastr-glass-solid pointer-events-auto relative overflow-hidden rounded-2xl px-4 py-3 text-xs text-zinc-100"
             >
               <div className="flex items-start gap-2.5">
                 {t.kind === 'success' ? (
@@ -58,13 +61,13 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                 ) : t.kind === 'error' ? (
                   <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
                 ) : (
-                  <Info className="mt-0.5 h-4 w-4 shrink-0 text-blue-400" />
+                  <Info className="mt-0.5 h-4 w-4 shrink-0 text-zinc-400" />
                 )}
                 <span className="flex-1 leading-relaxed text-zinc-200">{t.message}</span>
                 <button
                   type="button"
                   onClick={() => dismiss(t.id)}
-                  className="rounded-md p-0.5 text-zinc-500 hover:text-white cursor-pointer"
+                  className="yastr-focus -m-1 rounded-lg p-1.5 text-zinc-500 transition-colors hover:text-white cursor-pointer"
                   aria-label="Dismiss notification"
                 >
                   <X className="h-3.5 w-3.5" />
@@ -76,7 +79,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                     ? 'bg-emerald-400/70'
                     : t.kind === 'error'
                       ? 'bg-rose-400/70'
-                      : 'bg-blue-400/70'
+                      : 'bg-white/40'
                 }`}
               />
             </div>

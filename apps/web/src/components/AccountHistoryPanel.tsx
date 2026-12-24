@@ -3,7 +3,7 @@ import { History, TrendingDown } from 'lucide-react';
 import { api, ApiError, type CustomerHistoryPayload } from '../lib/api';
 import { formatCompactGbp, formatDays, formatShortDate } from '../lib/utils';
 import { StatTile, type SparkPoint } from './Sparkline';
-import { Card } from './ui';
+import { Banner, Card, Reveal, SectionTitle, Skeleton, TextLink } from './ui';
 
 /**
  * Customer metrics over time (Phase B3): payment-drift banner, trend tiles with 30-day change, and a
@@ -31,10 +31,19 @@ export function AccountHistoryPanel({ customerId, refreshKey }: { customerId: st
   }, [customerId, refreshKey]);
 
   if (error) {
-    return <Card className="p-4 text-xs text-rose-700">{error}</Card>;
+    return <Banner tone="error">{error}</Banner>;
   }
   if (!data) {
-    return <Card className="p-4 text-xs text-slate-400">Loading history...</Card>;
+    return (
+      <Card className="space-y-4 p-5" role="status" aria-label="Loading history">
+        <Skeleton className="h-4 w-40" />
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          {[0, 1, 2, 3].map((i) => (
+            <Skeleton key={i} className="h-32" />
+          ))}
+        </div>
+      </Card>
+    );
   }
   if (!data.available || !data.current) {
     return null;
@@ -50,35 +59,30 @@ export function AccountHistoryPanel({ customerId, refreshKey }: { customerId: st
   const drift = data.payment_drift;
 
   return (
-    <Card className="space-y-3 p-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <History className="h-4 w-4 text-slate-500" />
-          <h3 className="text-sm font-semibold text-slate-900">History</h3>
-          <span className="text-[11px] text-slate-400">
-            {pts.length} point{pts.length === 1 ? '' : 's'} since {formatShortDate(pts[0]?.date)}
-          </span>
-        </div>
-        <button
-          type="button"
-          className="cursor-pointer text-[11px] text-slate-500 underline underline-offset-2 hover:text-slate-900"
-          onClick={() => setShowTable((v) => !v)}
-        >
-          {showTable ? 'Hide table' : 'Show table'}
-        </button>
-      </div>
+    <Card className="space-y-4 p-5">
+      <SectionTitle
+        icon={History}
+        hint={`${pts.length} snapshot${pts.length === 1 ? '' : 's'} since ${formatShortDate(pts[0]?.date)}`}
+        actions={
+          <TextLink aria-expanded={showTable} className="text-xs" onClick={() => setShowTable((v) => !v)}>
+            {showTable ? 'Hide table' : 'Show table'}
+          </TextLink>
+        }
+      >
+        History
+      </SectionTitle>
 
       {drift &&
         (drift.drifting ? (
-          <div className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-            <TrendingDown className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-            <div>
-              <span className="font-semibold">Payment drift: </span>
-              {drift.reason}. This is an early warning, before invoices go badly overdue.
-            </div>
-          </div>
+          <Banner tone="warning">
+            <span className="inline-flex items-center gap-1 font-semibold">
+              <TrendingDown className="h-3.5 w-3.5" />
+              Payment drift:
+            </span>{' '}
+            {drift.reason}. This is an early warning, before invoices go badly overdue.
+          </Banner>
         ) : (
-          <div className="text-[11px] text-slate-500">Payment pattern: {drift.reason}.</div>
+          <p className="text-xs text-zinc-400">Payment pattern: {drift.reason}.</p>
         ))}
 
       <div className={`grid grid-cols-1 gap-3 sm:grid-cols-2 ${showCredit ? 'xl:grid-cols-4' : 'xl:grid-cols-3'}`}>
@@ -130,7 +134,7 @@ export function AccountHistoryPanel({ customerId, refreshKey }: { customerId: st
         />
       </div>
 
-      <div className="text-[11px] text-slate-500">
+      <div className="text-xs text-zinc-400">
         {cur.days_since_last_order === null
           ? 'No purchases recorded yet.'
           : `Last ${cur.purchase_source === 'orders' ? 'order' : 'invoice'} ${cur.days_since_last_order} days ago${
@@ -138,39 +142,45 @@ export function AccountHistoryPanel({ customerId, refreshKey }: { customerId: st
             }.`}
       </div>
 
-      {showTable && (
-        <div className="max-h-64 overflow-auto">
-          <table className="w-full text-left text-[11px]">
-            <thead className="sticky top-0 border-b border-slate-200 bg-white text-slate-400">
+      <Reveal open={showTable}>
+        <div className="max-h-72 overflow-auto rounded-xl border border-white/[0.07]">
+          <table className="yastr-table yastr-table-flush">
+            <thead className="sticky top-0 bg-[#12151c]">
               <tr>
-                <th className="py-1.5 pr-2 font-medium">Date</th>
-                <th className="px-2 py-1.5 font-medium">Source</th>
-                <th className="px-2 py-1.5 font-medium">Days late</th>
-                <th className="px-2 py-1.5 font-medium">Overdue</th>
-                {showCredit && <th className="px-2 py-1.5 font-medium">Credit used</th>}
-                <th className="px-2 py-1.5 font-medium">Revenue 12m</th>
-                <th className="py-1.5 pl-2 font-medium">Since last purchase</th>
+                <th>Date</th>
+                <th>Source</th>
+                <th className="text-right!">Days late</th>
+                <th className="text-right!">Overdue</th>
+                {showCredit && <th className="text-right!">Credit used</th>}
+                <th className="text-right!">Revenue 12m</th>
+                <th className="text-right!">Since last purchase</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 text-slate-700">
+            <tbody>
               {[...pts].reverse().map((p) => (
                 <tr key={p.date}>
-                  <td className="py-1.5 pr-2">{formatShortDate(p.date)}</td>
-                  <td className="px-2 py-1.5 text-slate-400">{p.source}</td>
-                  <td className="px-2 py-1.5">
+                  <td className="whitespace-nowrap">{formatShortDate(p.date)}</td>
+                  <td>{p.source}</td>
+                  <td className="yastr-table-num">
                     {p.days_late_avg === null ? '—' : formatDays(p.days_late_avg)}
                     {p.payment_drift ? ' · drift' : ''}
                   </td>
-                  <td className="px-2 py-1.5">{formatCompactGbp(p.overdue_balance.amount)}</td>
-                  {showCredit && <td className="px-2 py-1.5">{p.credit_used ? formatCompactGbp(p.credit_used.amount) : '—'}</td>}
-                  <td className="px-2 py-1.5">{formatCompactGbp(p.revenue_12m.amount)}</td>
-                  <td className="py-1.5 pl-2">{p.days_since_last_order === null ? '—' : `${p.days_since_last_order} days`}</td>
+                  <td className="yastr-table-num">{formatCompactGbp(p.overdue_balance.amount)}</td>
+                  {showCredit && (
+                    <td className="yastr-table-num">
+                      {p.credit_used ? formatCompactGbp(p.credit_used.amount) : '—'}
+                    </td>
+                  )}
+                  <td className="yastr-table-num">{formatCompactGbp(p.revenue_12m.amount)}</td>
+                  <td className="yastr-table-num">
+                    {p.days_since_last_order === null ? '—' : `${p.days_since_last_order} days`}
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
-      )}
+      </Reveal>
     </Card>
   );
 }

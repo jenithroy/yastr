@@ -1,5 +1,5 @@
-import { useState, type ChangeEvent } from 'react';
-import { CheckCircle2, Download, FileSpreadsheet, Upload } from 'lucide-react';
+import { useRef, useState, type ChangeEvent } from 'react';
+import { Download, FileSpreadsheet, Upload } from 'lucide-react';
 import { api, ApiError, describeFrozenCompile } from '../lib/api';
 import {
   guessColumnIndex,
@@ -10,7 +10,7 @@ import {
   SAMPLE_INVOICES_CSV,
   type ParsedCsv,
 } from '../lib/csv';
-import { Badge, Button, Card } from './ui';
+import { Banner, Button, Card, Field, Reveal, SectionTitle, Segmented, Select } from './ui';
 
 type ImportMode = 'invoices' | 'customers';
 
@@ -53,11 +53,22 @@ function downloadCsv(filename: string, content: string) {
   URL.revokeObjectURL(url);
 }
 
+const IMPORT_MODES = [
+  { id: 'invoices', label: 'Invoices' },
+  { id: 'customers', label: 'Customers' },
+] as const;
+
+function skippedNote(skipped: number, needs: string): string {
+  if (skipped === 0) return '';
+  return ` ${skipped} row${skipped === 1 ? ' was' : 's were'} skipped for missing ${needs}.`;
+}
+
 interface CsvImporterProps {
   onImported?: () => void;
 }
 
 export function CsvImporter({ onImported }: CsvImporterProps) {
+  const fileRef = useRef<HTMLInputElement>(null);
   const [mode, setMode] = useState<ImportMode>('invoices');
   const [fileName, setFileName] = useState<string | null>(null);
   const [parsed, setParsed] = useState<ParsedCsv | null>(null);
@@ -109,7 +120,7 @@ export function CsvImporter({ onImported }: CsvImporterProps) {
 
     for (const f of fields) {
       if (f.required && (mapping[f.key] ?? -1) < 0) {
-        setError(`Please map required column: ${f.label}`);
+        setError(`Choose the column that holds ${f.label.toLowerCase()}.`);
         return;
       }
     }
@@ -143,13 +154,13 @@ export function CsvImporter({ onImported }: CsvImporterProps) {
           .filter((x): x is NonNullable<typeof x> => x !== null);
 
         if (rows.length === 0) {
-          setError('No valid customer rows found in CSV.');
+          setError('No rows have a customer name.');
           return;
         }
 
         const res = await api.importCrmCustomers(rows);
         setResultMsg(
-          `Imported ${res.data.rows_processed} rows: ${res.data.created} created, ${res.data.updated} updated, ${res.data.contacts_added} contacts added.`,
+          `Imported ${res.data.rows_processed} customers: ${res.data.created} new, ${res.data.updated} updated, ${res.data.contacts_added} contacts added.${skippedNote(parsed.rows.length - rows.length, 'a name')}`,
         );
       } else {
         const rows = parsed.rows
@@ -178,19 +189,20 @@ export function CsvImporter({ onImported }: CsvImporterProps) {
           .filter((x): x is NonNullable<typeof x> => x !== null);
 
         if (rows.length === 0) {
-          setError('No valid invoice rows found. Check that dates are YYYY-MM-DD or DD/MM/YYYY and amounts are positive numbers.');
+          setError('No rows could be read. Dates must be YYYY-MM-DD or DD/MM/YYYY, and amounts must be above zero.');
           return;
         }
 
         const res = await api.importCrmInvoices(rows, true);
+        const skipped = skippedNote(parsed.rows.length - rows.length, 'or unreadable details');
         const frozenMsg = describeFrozenCompile(res.data.compile);
         if (frozenMsg) {
-          setError(`Imported ${res.data.rows_processed} invoices, but no chases were compiled. ${frozenMsg}`);
+          setError(`Imported ${res.data.rows_processed} invoices, but no chases were created.${skipped} ${frozenMsg}`);
           onImported?.();
           return;
         }
         setResultMsg(
-          `Imported ${res.data.rows_processed} invoices (${res.data.invoices_created} new, ${res.data.invoices_updated} updated, ${res.data.customers_created} accounts auto-created) — ${res.data.compile.overdue_actions_upserted} new chases compiled to Inbox${res.data.outcomes_recovered > 0 ? `, ${res.data.outcomes_recovered} £ recoveries logged` : ''}.`,
+          `Imported ${res.data.rows_processed} invoices: ${res.data.invoices_created} new, ${res.data.invoices_updated} updated, ${res.data.customers_created} new accounts. ${res.data.compile.overdue_actions_upserted} new chases are in the Inbox.${res.data.outcomes_recovered > 0 ? ` ${res.data.outcomes_recovered} recoveries logged.` : ''}${skipped}`,
         );
       }
       onImported?.();
@@ -201,177 +213,128 @@ export function CsvImporter({ onImported }: CsvImporterProps) {
     }
   }
 
-  return (
-    <Card className="p-5 space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-            <FileSpreadsheet className="h-4 w-4 text-slate-500" />
-            Self-Serve CSV Importer
-          </div>
-          <p className="mt-0.5 text-xs text-slate-500">
-            Upload any Excel, Sage, or Xero CSV export. Invoices automatically compile overdue chases into the Action Inbox.
-          </p>
-        </div>
+  const sample = mode === 'invoices' ? SAMPLE_INVOICES_CSV : SAMPLE_CUSTOMERS_CSV;
 
-        <div className="flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 p-1">
-          <button
-            type="button"
-            onClick={() => handleSwitchMode('invoices')}
-            className={`rounded px-3 py-1 text-xs font-medium transition cursor-pointer ${
-              mode === 'invoices' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-white'
-            }`}
-          >
-            Invoices CSV
-          </button>
-          <button
-            type="button"
-            onClick={() => handleSwitchMode('customers')}
-            className={`rounded px-3 py-1 text-xs font-medium transition cursor-pointer ${
-              mode === 'customers' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-white'
-            }`}
-          >
-            Customers CSV
-          </button>
-        </div>
-      </div>
+  return (
+    <Card className="space-y-4 p-5">
+      <SectionTitle
+        icon={FileSpreadsheet}
+        hint="Works with exports from Excel, Sage, Xero or QuickBooks. Overdue invoices go straight to the Inbox as drafts."
+        actions={
+          <Segmented
+            kind="filter"
+            ariaLabel="What to import"
+            value={mode}
+            onChange={(next) => {
+              if (next !== mode) handleSwitchMode(next);
+            }}
+            options={IMPORT_MODES}
+          />
+        }
+      >
+        Import a CSV
+      </SectionTitle>
 
       <div className="flex flex-wrap items-center gap-2">
-        <label className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 shadow-xs transition hover:bg-slate-50 cursor-pointer">
-          <Upload className="h-3.5 w-3.5" />
-          <span>{fileName ? `Replace (${fileName})` : `Choose ${mode} CSV`}</span>
-          <input type="file" accept=".csv,text/csv" className="hidden" onChange={handleFileChange} />
-        </label>
-
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={() =>
-            downloadCsv(
-              mode === 'invoices' ? 'yastr-sample-invoices.csv' : 'yastr-sample-customers.csv',
-              mode === 'invoices' ? SAMPLE_INVOICES_CSV : SAMPLE_CUSTOMERS_CSV,
-            )
-          }
-        >
-          <Download className="h-3.5 w-3.5" />
-          Download Sample CSV
+        <input ref={fileRef} type="file" accept=".csv,text/csv" className="hidden" onChange={handleFileChange} />
+        <Button variant={parsed ? 'outline' : 'default'} onClick={() => fileRef.current?.click()}>
+          <Upload className="h-4 w-4" />
+          {parsed ? 'Choose another file' : `Choose ${mode} file`}
         </Button>
-
         <Button
-          type="button"
           variant="ghost"
-          size="sm"
-          onClick={() =>
-            loadCsvText(
-              mode === 'invoices' ? 'sample-invoices.csv' : 'sample-customers.csv',
-              mode === 'invoices' ? SAMPLE_INVOICES_CSV : SAMPLE_CUSTOMERS_CSV,
-              mode,
-            )
-          }
+          onClick={() => loadCsvText(`sample-${mode}.csv`, sample, mode)}
         >
-          Load Sample Preview
+          Try the sample
+        </Button>
+        <Button variant="ghost" onClick={() => downloadCsv(`yastr-sample-${mode}.csv`, sample)}>
+          <Download className="h-4 w-4" />
+          Download sample
         </Button>
       </div>
 
-      {error && (
-        <div className="rounded-md border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs text-rose-700">
-          {error}
-        </div>
-      )}
+      {error && <Banner tone="error">{error}</Banner>}
+      {resultMsg && <Banner tone="success">{resultMsg}</Banner>}
 
-      {resultMsg && (
-        <div className="flex items-center gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-800">
-          <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
-          <span>{resultMsg}</span>
-        </div>
-      )}
-
-      {parsed && (
-        <div className="space-y-4 border-t border-slate-100 pt-4">
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-medium text-slate-800">
-              Column Mapping ({parsed.rows.length} rows detected)
-            </span>
-            <Badge variant="muted">{fileName}</Badge>
-          </div>
-
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-            {fields.map((f) => (
-              <label key={f.key} className="block text-[11px] text-slate-600">
-                <span className="mb-1 block font-medium">
-                  {f.label}
-                  {f.required ? ' *' : ''}
-                </span>
-                <select
-                  value={mapping[f.key] ?? -1}
-                  onChange={(e) =>
-                    setMapping((prev) => ({
-                      ...prev,
-                      [f.key]: Number.parseInt(e.target.value, 10),
-                    }))
-                  }
-                  className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800"
-                >
-                  <option value={-1}>— Not mapped —</option>
-                  {parsed.headers.map((h, idx) => (
-                    <option key={`${h}-${idx}`} value={idx}>
-                      {h}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ))}
-          </div>
-
-          {/* Preview first 5 rows */}
-          <div className="overflow-x-auto rounded-md border border-slate-200">
-            <table className="w-full text-left text-[11px]">
-              <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
-                <tr>
-                  {parsed.headers.map((h, idx) => (
-                    <th key={idx} className="px-3 py-2 font-medium">
-                      {h}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {parsed.rows.slice(0, 5).map((r, rIdx) => (
-                  <tr key={rIdx}>
-                    {parsed.headers.map((_, cIdx) => (
-                      <td key={cIdx} className="px-3 py-1.5 text-slate-700 whitespace-nowrap">
-                        {r[cIdx] ?? ''}
-                      </td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-
-          <div className="flex justify-end gap-2">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={() => {
-                setParsed(null);
-                setFileName(null);
-              }}
+      <Reveal open={parsed !== null}>
+        {parsed && (
+          <div className="space-y-4 border-t border-white/[0.06] pt-5">
+            <SectionTitle
+              hint={
+                <>
+                  <span className="break-all">{fileName}</span>, {parsed.rows.length} row
+                  {parsed.rows.length === 1 ? '' : 's'}. Check each field points at the right column.
+                </>
+              }
             >
-              Clear
-            </Button>
-            <Button type="button" size="sm" disabled={submitting} onClick={() => void handleImport()}>
-              {submitting
-                ? 'Importing & Compiling...'
-                : mode === 'invoices'
-                  ? `Import ${parsed.rows.length} Invoices & Compile`
-                  : `Import ${parsed.rows.length} Customers`}
-            </Button>
+              Match your columns
+            </SectionTitle>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              {fields.map((f) => (
+                <Field key={f.key} label={f.required ? f.label : `${f.label} (optional)`}>
+                  <Select
+                    value={mapping[f.key] ?? -1}
+                    onChange={(e) =>
+                      setMapping((prev) => ({ ...prev, [f.key]: Number.parseInt(e.target.value, 10) }))
+                    }
+                  >
+                    <option value={-1}>Not in this file</option>
+                    {parsed.headers.map((h, idx) => (
+                      <option key={`${h}-${idx}`} value={idx}>
+                        {h}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+              ))}
+            </div>
+
+            <div>
+              <div className="overflow-x-auto rounded-xl border border-white/[0.07]">
+                <table className="yastr-table yastr-table-flush">
+                  <thead>
+                    <tr>
+                      {parsed.headers.map((h, idx) => (
+                        <th key={idx}>{h}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {parsed.rows.slice(0, 5).map((r, rIdx) => (
+                      <tr key={rIdx}>
+                        {parsed.headers.map((_, cIdx) => (
+                          <td key={cIdx} className="whitespace-nowrap">
+                            {r[cIdx] ?? ''}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {parsed.rows.length > 5 && (
+                <p className="mt-1.5 text-[11px] text-zinc-500">First 5 of {parsed.rows.length} rows.</p>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <Button
+                variant="ghost"
+                onClick={() => {
+                  setParsed(null);
+                  setFileName(null);
+                }}
+              >
+                Clear
+              </Button>
+              <Button loading={submitting} onClick={() => void handleImport()}>
+                Import {parsed.rows.length} {parsed.rows.length === 1 ? mode.slice(0, -1) : mode}
+              </Button>
+            </div>
           </div>
-        </div>
-      )}
+        )}
+      </Reveal>
     </Card>
   );
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
   ArrowRight,
   Calculator,
@@ -10,9 +10,9 @@ import {
   Link2,
   Lock,
   Network,
+  Pause,
   Play,
   Plus,
-  RefreshCw,
   Shield,
   SlidersHorizontal,
   Terminal,
@@ -26,15 +26,44 @@ import {
   ApiError,
   type OntologyEntityCustomProperty,
   type OntologyManifestPayload,
+  type OntologyQueryItem,
   type OntologyQueryPayload,
   type OntologySchemaGraphPayload,
+  type OntologySchemaNode,
   type OntologySelectableEntity,
   type OntologyTraversalNode,
   type OntologyTraversalPayload,
   type OntologyTriggerItem,
   type OntologyTriggerRunPayload,
 } from '../lib/api';
+import { playbookLabel } from '../lib/playbooks';
+import { cn, formatDateTime, formatMoney } from '../lib/utils';
+import { DOMAINS, RING_LIMIT, SchemaGraph, TraversalGraph } from '../components/OntologyGraphs';
+import { useToast } from '../components/Toast';
+import {
+  Badge,
+  Banner,
+  Button,
+  Card,
+  Checkbox,
+  EmptyState,
+  Field,
+  IconButton,
+  Input,
+  PageHeader,
+  Panel,
+  RefreshButton,
+  Reveal,
+  SectionTitle,
+  Segmented,
+  Select,
+  Skeleton,
+  SkeletonRows,
+  TextLink,
+} from '../components/ui';
 
+type ExplorerMode = 'schema' | 'traverse' | 'api' | 'triggers';
+type TraversableType = 'customer' | 'product' | 'supplier';
 type CustomPropValueType = 'string' | 'number' | 'boolean' | 'enum' | 'date';
 type DerivedUnitType = 'number' | 'gbp' | 'pct' | 'days' | 'ratio';
 type QueryObjectType = 'customer' | 'product' | 'supplier' | 'invoice' | 'action';
@@ -81,18 +110,40 @@ const DERIVED_FORMULA_PRESETS: Record<
     },
   ],
 };
-import { formatMoney } from '../lib/utils';
-import { useToast } from '../components/Toast';
-import { Badge, Button, Card, Input, PageHeader, Skeleton } from '../components/ui';
 
-type ExplorerMode = 'schema' | 'traverse' | 'api' | 'triggers';
-type TraversableType = 'customer' | 'product' | 'supplier';
+const MODES = [
+  { id: 'schema', label: 'Schema & Lineage', icon: Network },
+  { id: 'traverse', label: 'Entity Traversal', icon: GitBranch },
+  { id: 'api', label: 'Query & Agent API', icon: Terminal },
+  { id: 'triggers', label: 'Declarative Triggers', icon: Zap },
+] as const;
 
-const DOMAIN_COLORS: Record<string, { dot: string; label: string }> = {
-  supply: { dot: 'bg-amber-400', label: 'Supply & Inventory' },
-  commercial: { dot: 'bg-blue-400', label: 'Commercial' },
-  financial: { dot: 'bg-emerald-400', label: 'Financial Ledger' },
-  execution: { dot: 'bg-rose-400', label: 'Executable Actions' },
+const QUERY_OPS: Array<{ id: QueryOp; label: string }> = [
+  { id: 'contains', label: 'contains' },
+  { id: 'eq', label: 'is (=)' },
+  { id: 'neq', label: 'is not (≠)' },
+  { id: 'gt', label: 'more than (>)' },
+  { id: 'gte', label: 'at least (≥)' },
+  { id: 'lt', label: 'less than (<)' },
+  { id: 'lte', label: 'at most (≤)' },
+];
+
+/** The operator as it reads mid-sentence: "at least", without the symbol. */
+function operatorText(op: string): string {
+  return QUERY_OPS.find((o) => o.id === op)?.label.replace(/ \(.+\)$/, '') ?? op;
+}
+
+const EFFECT_LABELS: Record<OntologyTriggerItem['effect_type'], string> = {
+  create_task: 'Create a follow-up task',
+  set_dispute_pause: 'Pause automated chases',
+  set_custom_property: 'Set a custom property',
+};
+
+const RUN_STATUS_LABELS: Record<OntologyTriggerRunPayload['results'][number]['status'], string> = {
+  fired: 'Fired',
+  would_fire: 'Would fire',
+  skipped_already_fired: 'Already fired',
+  error: 'Error',
 };
 
 function renderPropValue(val: unknown): string {
@@ -104,341 +155,72 @@ function renderPropValue(val: unknown): string {
   return String(val);
 }
 
-function SchemaGraphCanvas({
-  graph,
-  selectedType,
-  onSelectType,
-}: {
-  graph: OntologySchemaGraphPayload;
-  selectedType: string | null;
-  onSelectType: (type: string) => void;
-}) {
-  const nodeMap = useMemo(() => new Map(graph.nodes.map((n) => [n.type, n])), [graph.nodes]);
+/** Numbers for numeric comparisons, booleans for true/false, text for everything else. */
+function typedFilterValue(raw: string, op: QueryOp): string | number | boolean {
+  if (raw === 'true') return true;
+  if (raw === 'false') return false;
+  if (raw !== '' && ['gt', 'gte', 'lt', 'lte'].includes(op) && !Number.isNaN(Number(raw))) return Number(raw);
+  return raw;
+}
 
+function shellQuote(json: string): string {
+  return `'${json.replace(/'/g, `'\\''`)}'`;
+}
+
+/** Every field a filter or trigger can use on one record type. */
+function FieldOptions({ node }: { node: OntologySchemaNode | undefined }) {
+  if (!node) return null;
   return (
-    <div className="relative w-full overflow-x-auto">
-      <svg
-        viewBox="0 0 1000 500"
-        className="h-[460px] w-full min-w-[740px]"
-        role="img"
-        aria-label="Compiled business ontology schema graph"
+    <>
+      {node.visible_fields.map((f) => (
+        <option key={f} value={f}>
+          {f}
+        </option>
+      ))}
+      {(node.custom_properties ?? []).map((cp) => (
+        <option key={`custom.${cp.key}`} value={`custom.${cp.key}`}>
+          custom.{cp.key}
+        </option>
+      ))}
+      {(node.custom_derived_functions ?? []).map((df) => (
+        <option key={`derived.${df.key}`} value={`derived.${df.key}`}>
+          derived.{df.key}
+        </option>
+      ))}
+    </>
+  );
+}
+
+function CodeBlock({ title, code, onCopy }: { title: string; code: string; onCopy: () => void }) {
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-medium text-zinc-300">{title}</span>
+        <Button type="button" variant="ghost" size="sm" className="-my-1" onClick={onCopy}>
+          <Copy className="h-3.5 w-3.5" />
+          Copy
+        </Button>
+      </div>
+      <pre
+        tabIndex={0}
+        className="yastr-focus overflow-x-auto rounded-xl border border-white/[0.08] bg-black/40 p-3 font-mono text-[11px] leading-relaxed text-zinc-300"
       >
-        <defs>
-          <marker
-            id="ontArrow"
-            viewBox="0 0 10 10"
-            refX="8"
-            refY="5"
-            markerWidth="6"
-            markerHeight="6"
-            orient="auto-start-reverse"
-          >
-            <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="rgba(255,255,255,0.28)" />
-          </marker>
-          <marker
-            id="ontArrowActive"
-            viewBox="0 0 10 10"
-            refX="8"
-            refY="5"
-            markerWidth="6"
-            markerHeight="6"
-            orient="auto-start-reverse"
-          >
-            <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#60a5fa" />
-          </marker>
-        </defs>
-
-        {/* Directional Schema Edges */}
-        {graph.edges.map((edge) => {
-          const from = nodeMap.get(edge.from);
-          const to = nodeMap.get(edge.to);
-          if (!from || !to) return null;
-          const isHighlighted = selectedType === edge.from || selectedType === edge.to;
-          const dx = to.x - from.x;
-          const dy = to.y - from.y;
-          const dist = Math.max(1, Math.hypot(dx, dy));
-          const sx = from.x + (dx / dist) * 66;
-          const sy = from.y + (dy / dist) * 26;
-          const tx = to.x - (dx / dist) * 68;
-          const ty = to.y - (dy / dist) * 28;
-          const mx = (sx + tx) / 2;
-          const my = (sy + ty) / 2 - 12;
-
-          return (
-            <g key={edge.id}>
-              <path
-                d={`M ${sx.toFixed(1)} ${sy.toFixed(1)} Q ${mx.toFixed(1)} ${my.toFixed(1)}, ${tx.toFixed(1)} ${ty.toFixed(1)}`}
-                fill="none"
-                stroke={isHighlighted ? '#60a5fa' : 'rgba(255, 255, 255, 0.14)'}
-                strokeWidth={isHighlighted ? 1.8 : 1.1}
-                strokeDasharray={isHighlighted ? '5 4' : undefined}
-                className={isHighlighted ? 'schematic-flow' : undefined}
-                markerEnd={isHighlighted ? 'url(#ontArrowActive)' : 'url(#ontArrow)'}
-              />
-              <text
-                x={mx}
-                y={my - 2}
-                textAnchor="middle"
-                fill={isHighlighted ? '#93c5fd' : '#71717a'}
-                fontSize="9"
-                fontFamily="ui-monospace, SFMono-Regular, monospace"
-              >
-                {edge.link_type}
-              </text>
-            </g>
-          );
-        })}
-
-        {/* Object Type Nodes */}
-        {graph.nodes.map((node) => {
-          const isSelected = selectedType === node.type;
-          const domainDotFill =
-            node.domain === 'supply'
-              ? '#fbbf24'
-              : node.domain === 'financial'
-                ? '#34d399'
-                : node.domain === 'execution'
-                  ? '#fb7185'
-                  : '#60a5fa';
-          return (
-            <g
-              key={node.type}
-              transform={`translate(${node.x - 74}, ${node.y - 28})`}
-              onClick={() => onSelectType(node.type)}
-              className="cursor-pointer"
-            >
-              <rect
-                width="148"
-                height="56"
-                rx="14"
-                fill={isSelected ? 'rgba(37, 99, 235, 0.22)' : 'rgba(14, 17, 24, 0.92)'}
-                stroke={isSelected ? '#60a5fa' : 'rgba(255, 255, 255, 0.14)'}
-                strokeWidth={isSelected ? 1.8 : 1}
-              />
-              <circle cx="16" cy="20" r="4" fill={domainDotFill} />
-              <text
-                x="28"
-                y="24"
-                fill="#ffffff"
-                fontSize="12"
-                fontWeight="600"
-                fontFamily="Inter, sans-serif"
-              >
-                {node.label}
-              </text>
-              <text
-                x="16"
-                y="43"
-                fill="#a1a1aa"
-                fontSize="10"
-                fontFamily="ui-monospace, SFMono-Regular, monospace"
-              >
-                {node.count} {node.count === 1 ? 'record' : 'records'}
-              </text>
-              {node.hidden_fields_count > 0 && (
-                <text
-                  x="136"
-                  y="43"
-                  textAnchor="end"
-                  fill="#fbbf24"
-                  fontSize="9"
-                  fontFamily="ui-monospace, SFMono-Regular, monospace"
-                >
-                  -{node.hidden_fields_count}f
-                </text>
-              )}
-            </g>
-          );
-        })}
-      </svg>
+        {code}
+      </pre>
     </div>
   );
 }
 
-function EntityTraversalCanvas({
-  traversal,
-  selectedNodeId,
-  onSelectNode,
-}: {
-  traversal: OntologyTraversalPayload;
-  selectedNodeId: string;
-  onSelectNode: (node: OntologyTraversalNode) => void;
-}) {
-  const cx = 440;
-  const cy = 240;
-
-  const positionedNodes = useMemo(() => {
-    const outer = traversal.nodes.slice(0, 14);
-    const total = Math.max(1, outer.length);
-    return outer.map((node, i) => {
-      const angle = (i / total) * Math.PI * 2 - Math.PI / 2;
-      const rx = total > 8 ? 310 : 275;
-      const ry = total > 8 ? 175 : 158;
-      return {
-        node,
-        x: cx + Math.cos(angle) * rx,
-        y: cy + Math.sin(angle) * ry,
-      };
-    });
-  }, [traversal.nodes]);
-
-  const posMap = useMemo(() => {
-    const m = new Map<string, { x: number; y: number }>();
-    m.set(traversal.root.id, { x: cx, y: cy });
-    for (const p of positionedNodes) m.set(p.node.id, { x: p.x, y: p.y });
-    return m;
-  }, [traversal.root.id, positionedNodes]);
-
-  const typeAccent = (t: string) => {
-    if (t === 'invoice' || t === 'payment') return '#34d399';
-    if (t === 'action') return '#fb7185';
-    if (t === 'product' || t === 'supplier') return '#fbbf24';
-    if (t === 'account') return '#a78bfa';
-    return '#60a5fa';
-  };
-
+function Tag({ children, className }: { children: ReactNode; className?: string }) {
   return (
-    <div className="relative w-full overflow-x-auto">
-      <svg
-        viewBox="0 0 880 480"
-        className="h-[460px] w-full min-w-[680px]"
-        role="img"
-        aria-label={`Live entity graph centered on ${traversal.root.label}`}
-      >
-        {/* Edges */}
-        {traversal.edges.map((edge) => {
-          const a = posMap.get(edge.from_id);
-          const b = posMap.get(edge.to_id);
-          if (!a || !b) return null;
-          const isSelected = selectedNodeId === edge.from_id || selectedNodeId === edge.to_id;
-          const mx = (a.x + b.x) / 2;
-          const my = (a.y + b.y) / 2;
-          return (
-            <g key={edge.id}>
-              <line
-                x1={a.x}
-                y1={a.y}
-                x2={b.x}
-                y2={b.y}
-                stroke={
-                  edge.kind === 'custom'
-                    ? '#60a5fa'
-                    : isSelected
-                      ? 'rgba(255,255,255,0.45)'
-                      : 'rgba(255,255,255,0.14)'
-                }
-                strokeWidth={edge.kind === 'custom' || isSelected ? 1.8 : 1.1}
-                strokeDasharray={edge.kind === 'custom' ? '5 3' : undefined}
-              />
-              <text
-                x={mx}
-                y={my - 4}
-                textAnchor="middle"
-                fill={edge.kind === 'custom' ? '#93c5fd' : '#71717a'}
-                fontSize="8.5"
-                fontFamily="ui-monospace, SFMono-Regular, monospace"
-              >
-                {edge.link_type}
-              </text>
-            </g>
-          );
-        })}
-
-        {/* Orbiting Connected Nodes */}
-        {positionedNodes.map(({ node, x, y }) => {
-          const isSelected = selectedNodeId === node.id;
-          const shortLabel = node.label.length > 20 ? `${node.label.slice(0, 19)}…` : node.label;
-          return (
-            <g
-              key={node.id}
-              transform={`translate(${x - 74}, ${y - 24})`}
-              onClick={() => onSelectNode(node)}
-              className="cursor-pointer"
-            >
-              <rect
-                width="148"
-                height="48"
-                rx="12"
-                fill={isSelected ? 'rgba(37, 99, 235, 0.22)' : 'rgba(13, 16, 23, 0.94)'}
-                stroke={isSelected ? '#60a5fa' : 'rgba(255, 255, 255, 0.14)'}
-                strokeWidth={isSelected ? 1.7 : 1}
-              />
-              <circle cx="14" cy="17" r="3.5" fill={typeAccent(node.type)} />
-              <text
-                x="24"
-                y="20"
-                fill="#ffffff"
-                fontSize="10.5"
-                fontWeight="600"
-                fontFamily="Inter, sans-serif"
-              >
-                {shortLabel}
-              </text>
-              <text
-                x="14"
-                y="36"
-                fill="#a1a1aa"
-                fontSize="9"
-                fontFamily="ui-monospace, SFMono-Regular, monospace"
-              >
-                {node.type.toUpperCase()}
-                {node.status ? ` · ${node.status}` : ''}
-              </text>
-            </g>
-          );
-        })}
-
-        {/* Center Root Golden Entity */}
-        <g
-          transform={`translate(${cx - 94}, ${cy - 34})`}
-          onClick={() => onSelectNode(traversal.root)}
-          className="cursor-pointer"
-        >
-          <rect
-            width="188"
-            height="68"
-            rx="16"
-            fill="rgba(22, 34, 62, 0.95)"
-            stroke={selectedNodeId === traversal.root.id ? '#60a5fa' : 'rgba(96, 165, 250, 0.55)'}
-            strokeWidth="2"
-          />
-          <text
-            x="94"
-            y="22"
-            textAnchor="middle"
-            fill="#93c5fd"
-            fontSize="9"
-            fontWeight="600"
-            fontFamily="ui-monospace, SFMono-Regular, monospace"
-          >
-            {traversal.root.type.toUpperCase()} // ROOT
-          </text>
-          <text
-            x="94"
-            y="42"
-            textAnchor="middle"
-            fill="#ffffff"
-            fontSize="12.5"
-            fontWeight="600"
-            fontFamily="Inter, sans-serif"
-          >
-            {traversal.root.label.length > 22
-              ? `${traversal.root.label.slice(0, 21)}…`
-              : traversal.root.label}
-          </text>
-          <text
-            x="94"
-            y="57"
-            textAnchor="middle"
-            fill="#a1a1aa"
-            fontSize="9.5"
-            fontFamily="ui-monospace, SFMono-Regular, monospace"
-          >
-            {traversal.root.subtitle.slice(0, 28)}
-          </text>
-        </g>
-      </svg>
-    </div>
+    <span
+      className={cn(
+        'inline-flex max-w-full items-center gap-1 break-all rounded-md border border-white/10 bg-white/[0.04] px-2 py-0.5 font-mono text-[11px] text-zinc-300',
+        className,
+      )}
+    >
+      {children}
+    </span>
   );
 }
 
@@ -455,14 +237,17 @@ export function OntologyPage({
   const [graph, setGraph] = useState<OntologySchemaGraphPayload | null>(null);
   const [selectedSchemaType, setSelectedSchemaType] = useState<string>('customer');
   const [loadingGraph, setLoadingGraph] = useState(true);
+  const [graphError, setGraphError] = useState<string | null>(null);
 
   // Traversal state
   const [entityType, setEntityType] = useState<TraversableType>('customer');
-  const [entities, setEntities] = useState<OntologySelectableEntity[]>([]);
+  const [entities, setEntities] = useState<OntologySelectableEntity[] | null>(null);
   const [selectedEntityId, setSelectedEntityId] = useState<string>('');
   const [traversal, setTraversal] = useState<OntologyTraversalPayload | null>(null);
   const [inspectedNode, setInspectedNode] = useState<OntologyTraversalNode | null>(null);
   const [loadingTraversal, setLoadingTraversal] = useState(false);
+  const entityRequest = useRef(0);
+  const traversalRequest = useRef(0);
 
   // Custom link creation state
   const [showLinkForm, setShowLinkForm] = useState(false);
@@ -512,9 +297,10 @@ export function OntologyPage({
     tools: string[];
   } | null>(null);
   const [testingMcp, setTestingMcp] = useState(false);
+  const openedApiTab = useRef(false);
 
   // Pillar 6: Declarative Triggers state
-  const [triggers, setTriggers] = useState<OntologyTriggerItem[]>([]);
+  const [triggers, setTriggers] = useState<OntologyTriggerItem[] | null>(null);
   const [loadingTriggers, setLoadingTriggers] = useState(false);
   const [trgName, setTrgName] = useState('');
   const [trgObjType, setTrgObjType] = useState<TraversableType>('customer');
@@ -527,69 +313,70 @@ export function OntologyPage({
   const [trgTitleTemplate, setTrgTitleTemplate] = useState(
     'Review {{name}} account terms & exposure',
   );
-  const [trgDueDays, setTrgDueDays] = useState(3);
+  const [trgDueDays, setTrgDueDays] = useState('3');
   const [trgPropKey, setTrgPropKey] = useState('');
   const [trgPropVal, setTrgPropVal] = useState('');
   const [savingTrigger, setSavingTrigger] = useState(false);
-  const [runningTriggerId, setRunningTriggerId] = useState<string | null>(null);
+  const [runningTrigger, setRunningTrigger] = useState<{ id: string; dryRun: boolean } | null>(null);
   const [lastTriggerRun, setLastTriggerRun] = useState<OntologyTriggerRunPayload | null>(null);
 
   const loadGraph = useCallback(async () => {
     setLoadingGraph(true);
+    setGraphError(null);
     try {
       const res = await api.getOntologyGraph();
       setGraph(res.data);
-      if (res.data.nodes.length > 0 && !res.data.nodes.some((n) => n.type === selectedSchemaType)) {
-        setSelectedSchemaType(res.data.nodes[0]!.type);
-      }
+      setSelectedSchemaType((prev) =>
+        res.data.nodes.some((n) => n.type === prev) ? prev : (res.data.nodes[0]?.type ?? prev),
+      );
     } catch (err) {
-      pushToast('error', err instanceof ApiError ? err.message : 'Failed to load ontology graph');
+      setGraphError(err instanceof ApiError ? err.message : 'Failed to load the ontology');
     } finally {
       setLoadingGraph(false);
     }
-  }, [pushToast, selectedSchemaType]);
+  }, []);
 
   useEffect(() => {
     void loadGraph();
   }, [loadGraph]);
 
-  const loadEntitiesForType = useCallback(
-    async (t: TraversableType, preferredId?: string) => {
-      try {
-        const res = await api.listOntologyEntities(t);
-        setEntities(res.data.items);
-        const nextId =
-          preferredId && res.data.items.some((i) => i.id === preferredId)
-            ? preferredId
-            : (res.data.items[0]?.id ?? '');
-        setSelectedEntityId(nextId);
-      } catch {
-        setEntities([]);
-        setSelectedEntityId('');
-      }
-    },
-    [],
-  );
+  /** Switch the record type and pick a record in one step, so a stale id is never requested. */
+  const openEntityType = useCallback(async (t: TraversableType, preferredId?: string) => {
+    const request = ++entityRequest.current;
+    setEntityType(t);
+    setEntities(null);
+    setSelectedEntityId('');
+    setShowLinkForm(false);
+    let items: OntologySelectableEntity[] = [];
+    try {
+      items = (await api.listOntologyEntities(t)).data.items;
+    } catch (err) {
+      if (request !== entityRequest.current) return;
+      pushToast('error', err instanceof ApiError ? err.message : `Failed to load ${t} records`);
+    }
+    if (request !== entityRequest.current) return;
+    setEntities(items);
+    const nextId = items.find((i) => i.id === preferredId)?.id ?? items[0]?.id ?? '';
+    setSelectedEntityId(nextId);
+    if (!nextId) {
+      setTraversal(null);
+      setInspectedNode(null);
+    }
+  }, [pushToast]);
 
   useEffect(() => {
-    if (mode === 'traverse') {
-      void loadEntitiesForType(entityType);
+    if (mode === 'traverse' && entities === null && entityRequest.current === 0) {
+      void openEntityType(entityType);
     }
-  }, [mode, entityType, loadEntitiesForType]);
+  }, [mode, entities, entityType, openEntityType]);
 
   const buildCurrentQueryPayload = useCallback(() => {
     const trimmedVal = queryValue.trim();
-    let typedVal: string | number | boolean = trimmedVal;
-    if (trimmedVal === 'true') typedVal = true;
-    else if (trimmedVal === 'false') typedVal = false;
-    else if (trimmedVal !== '' && !Number.isNaN(Number(trimmedVal)) && ['gt', 'gte', 'lt', 'lte'].includes(queryOp)) {
-      typedVal = Number(trimmedVal);
-    }
     return {
       object_type: queryObjType,
       filters:
         queryField && trimmedVal !== ''
-          ? [{ field: queryField, op: queryOp, value: typedVal }]
+          ? [{ field: queryField, op: queryOp, value: typedFilterValue(trimmedVal, queryOp) }]
           : [],
       include_links: queryIncludeLinks,
       include_custom_properties: true,
@@ -618,12 +405,18 @@ export function OntologyPage({
         }),
         api.callMcpRpc<{ tools: Array<{ name: string }> }>('tools/list'),
       ]);
+      const failure = initRes.error ?? toolsRes.error;
+      if (failure || !initRes.result || !toolsRes.result) {
+        setMcpHandshake(null);
+        pushToast('error', failure?.message ?? 'The MCP server replied without a result');
+        return;
+      }
       setMcpHandshake({
-        protocolVersion: initRes.result?.protocolVersion ?? '2025-03-26',
-        serverName: initRes.result?.serverInfo?.name ?? 'yastr-ontology-mcp',
-        tools: (toolsRes.result?.tools ?? []).map((t) => t.name),
+        protocolVersion: initRes.result.protocolVersion,
+        serverName: initRes.result.serverInfo.name,
+        tools: toolsRes.result.tools.map((t) => t.name),
       });
-      pushToast('success', 'Live MCP handshake & tool discovery succeeded.');
+      pushToast('success', 'MCP handshake and tool discovery succeeded');
     } catch (err) {
       pushToast('error', err instanceof ApiError ? err.message : 'MCP handshake failed');
     } finally {
@@ -631,16 +424,18 @@ export function OntologyPage({
     }
   }, [pushToast]);
 
+  // First visit to the API tab: fetch the manifest and show an unfiltered query
   useEffect(() => {
-    if (mode !== 'api') return;
+    if (mode !== 'api' || openedApiTab.current) return;
+    openedApiTab.current = true;
     api
       .getOntologyManifest()
       .then((res) => setManifest(res.data))
-      .catch(() => {});
-    if (!queryResult) {
-      void runPlaygroundQuery();
-    }
-  }, [mode, queryResult, runPlaygroundQuery]);
+      .catch((err) => {
+        pushToast('error', err instanceof ApiError ? err.message : 'Failed to load the API manifest');
+      });
+    void runPlaygroundQuery();
+  }, [mode, runPlaygroundQuery, pushToast]);
 
   const loadTriggers = useCallback(async () => {
     if (!canEditLinks) return;
@@ -661,22 +456,15 @@ export function OntologyPage({
     }
   }, [mode, loadTriggers]);
 
-  async function handleCreateTrigger(e: React.FormEvent) {
+  async function handleCreateTrigger(e: FormEvent) {
     e.preventDefault();
     if (!trgName.trim() || !trgField.trim() || trgValue.trim() === '') return;
-    let typedVal: string | number | boolean = trgValue.trim();
-    if (typedVal === 'true') typedVal = true;
-    else if (typedVal === 'false') typedVal = false;
-    else if (!Number.isNaN(Number(typedVal)) && ['gt', 'gte', 'lt', 'lte'].includes(trgOp)) {
-      typedVal = Number(typedVal);
-    }
-
     const effect =
       trgEffectType === 'create_task'
         ? {
             effect_type: 'create_task' as const,
             title_template: trgTitleTemplate.trim(),
-            due_in_days: Number(trgDueDays) || 3,
+            due_in_days: Number(trgDueDays),
           }
         : trgEffectType === 'set_dispute_pause'
           ? {
@@ -695,10 +483,10 @@ export function OntologyPage({
       await api.createOntologyTrigger({
         name: trgName.trim(),
         object_type: trgObjType,
-        conditions: [{ field: trgField, op: trgOp, value: typedVal }],
+        conditions: [{ field: trgField, op: trgOp, value: typedFilterValue(trgValue.trim(), trgOp) }],
         effect,
       });
-      pushToast('success', `Created declarative trigger "${trgName.trim()}".`);
+      pushToast('success', `Created trigger "${trgName.trim()}"`);
       setTrgName('');
       await loadTriggers();
     } catch (err) {
@@ -709,21 +497,21 @@ export function OntologyPage({
   }
 
   async function handleRunTrigger(id: string, dryRun: boolean) {
-    setRunningTriggerId(id);
+    setRunningTrigger({ id, dryRun });
     try {
       const res = await api.runOntologyTrigger(id, dryRun);
       setLastTriggerRun(res.data);
       pushToast(
         dryRun ? 'info' : 'success',
         dryRun
-          ? `Dry-run matched ${res.data.matched_count} ${res.data.object_type}(s).`
-          : `Executed trigger: ${res.data.fired_count} fired, ${res.data.skipped_already_fired} skipped (idempotent).`,
+          ? `Dry run matched ${res.data.matched_count} ${res.data.object_type} record${res.data.matched_count === 1 ? '' : 's'}. Nothing was changed.`
+          : `Trigger run: ${res.data.fired_count} fired, ${res.data.skipped_already_fired} had already fired`,
       );
       if (!dryRun) await loadTriggers();
     } catch (err) {
       pushToast('error', err instanceof ApiError ? err.message : 'Trigger execution failed');
     } finally {
-      setRunningTriggerId(null);
+      setRunningTrigger(null);
     }
   }
 
@@ -739,7 +527,7 @@ export function OntologyPage({
   async function handleDeleteTrigger(id: string) {
     try {
       await api.deleteOntologyTrigger(id);
-      pushToast('info', 'Declarative trigger removed.');
+      pushToast('info', 'Trigger deleted');
       if (lastTriggerRun?.trigger_id === id) setLastTriggerRun(null);
       await loadTriggers();
     } catch (err) {
@@ -749,14 +537,11 @@ export function OntologyPage({
 
   const runTraversal = useCallback(
     async (t: TraversableType, id: string) => {
-      if (!id) {
-        setTraversal(null);
-        setInspectedNode(null);
-        return;
-      }
+      const request = ++traversalRequest.current;
       setLoadingTraversal(true);
       try {
         const res = await api.traverseOntologyEntity(t, id);
+        if (request !== traversalRequest.current) return;
         setTraversal(res.data);
         setInspectedNode(res.data.root);
         const drafts: Record<string, string> = {};
@@ -765,10 +550,12 @@ export function OntologyPage({
         }
         setPropDrafts(drafts);
       } catch (err) {
+        if (request !== traversalRequest.current) return;
         setTraversal(null);
-        pushToast('error', err instanceof ApiError ? err.message : 'Unable to traverse entity');
+        setInspectedNode(null);
+        pushToast('error', err instanceof ApiError ? err.message : 'Unable to load that record');
       } finally {
-        setLoadingTraversal(false);
+        if (request === traversalRequest.current) setLoadingTraversal(false);
       }
     },
     [pushToast],
@@ -794,7 +581,7 @@ export function OntologyPage({
       });
   }, [showLinkForm, targetType]);
 
-  async function handleCreateLink(e: React.FormEvent) {
+  async function handleCreateLink(e: FormEvent) {
     e.preventDefault();
     if (!traversal || !targetId || !linkLabel.trim()) return;
     setSavingLink(true);
@@ -806,7 +593,7 @@ export function OntologyPage({
         to_type: targetType,
         to_id: targetId,
       });
-      pushToast('success', `Linked ${traversal.root.label} —[${linkLabel.trim().toUpperCase()}]→ target.`);
+      pushToast('success', `Linked ${traversal.root.label} as ${linkLabel.trim().toUpperCase()}`);
       setShowLinkForm(false);
       await Promise.all([runTraversal(entityType, traversal.root.id), loadGraph()]);
     } catch (err) {
@@ -820,7 +607,7 @@ export function OntologyPage({
     if (!traversal) return;
     try {
       await api.deleteOntologyLink(linkId);
-      pushToast('info', 'Custom ontology link removed.');
+      pushToast('info', 'Custom link deleted');
       await Promise.all([runTraversal(entityType, traversal.root.id), loadGraph()]);
     } catch (err) {
       pushToast('error', err instanceof ApiError ? err.message : 'Failed to delete link');
@@ -836,7 +623,7 @@ export function OntologyPage({
       .slice(0, 40);
   }
 
-  async function handleCreatePropertyDef(e: React.FormEvent) {
+  async function handleCreatePropertyDef(e: FormEvent) {
     e.preventDefault();
     if (!selectedSchemaNode || !selectedSchemaNode.traversable) return;
     const key = propKey.trim();
@@ -863,7 +650,7 @@ export function OntologyPage({
         enum_options: enumOptions,
         hidden_roles: hiddenRoles,
       });
-      pushToast('success', `Defined {{custom_${key}}} on ${selectedSchemaNode.label}.`);
+      pushToast('success', `Added ${label} to ${selectedSchemaNode.label}`);
       setPropLabel('');
       setPropKey('');
       setPropKeyTouched(false);
@@ -881,14 +668,14 @@ export function OntologyPage({
   async function handleDeletePropertyDef(defId: string, key: string) {
     try {
       await api.deleteOntologyProperty(defId);
-      pushToast('info', `Removed custom property "${key}".`);
+      pushToast('info', `Deleted custom property "${key}"`);
       await loadGraph();
     } catch (err) {
       pushToast('error', err instanceof ApiError ? err.message : 'Failed to delete property');
     }
   }
 
-  async function handleCreateDerivedFn(e: React.FormEvent) {
+  async function handleCreateDerivedFn(e: FormEvent) {
     e.preventDefault();
     if (!selectedSchemaNode || !selectedSchemaNode.traversable) return;
     if (!fnKey.trim() || !fnLabel.trim() || !fnExpr.trim()) return;
@@ -901,7 +688,7 @@ export function OntologyPage({
         expression: fnExpr.trim(),
         output_unit: fnUnit,
       });
-      pushToast('success', `Compiled derived function ${fnKey.trim()}() on ${selectedSchemaNode.label}.`);
+      pushToast('success', `Added formula ${fnLabel.trim()} to ${selectedSchemaNode.label}`);
       setFnLabel('');
       setFnKey('');
       setFnKeyTouched(false);
@@ -918,7 +705,7 @@ export function OntologyPage({
   async function handleDeleteDerivedFn(fnId: string, key: string) {
     try {
       await api.deleteOntologyDerivedFunction(fnId);
-      pushToast('info', `Removed derived function "${key}()".`);
+      pushToast('info', `Deleted formula "${key}"`);
       await loadGraph();
     } catch (err) {
       pushToast('error', err instanceof ApiError ? err.message : 'Failed to delete derived function');
@@ -936,7 +723,7 @@ export function OntologyPage({
     } else if (prop.value_type === 'number') {
       const n = Number(rawString);
       if (!Number.isFinite(n)) {
-        pushToast('error', `"${prop.label}" requires a valid number.`);
+        pushToast('error', `${prop.label} needs a number`);
         return;
       }
       payloadValue = n;
@@ -952,8 +739,8 @@ export function OntologyPage({
       pushToast(
         'success',
         payloadValue === null
-          ? `Cleared ${prop.label}.`
-          : `Saved ${prop.label} = ${String(payloadValue)}.`,
+          ? `Cleared ${prop.label}`
+          : `Saved ${prop.label}`,
       );
       await runTraversal(entityType, traversal.root.id);
     } catch (err) {
@@ -973,108 +760,96 @@ export function OntologyPage({
     return filtered.length > 0 ? filtered : ['customer'];
   }, [graph]);
 
+  const nodeOf = (type: string) => graph?.nodes.find((n) => n.type === type);
+  const typeLabel = (type: string) => nodeOf(type)?.label ?? type;
+
+  async function copyText(text: string, message: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      pushToast('success', message);
+    } catch {
+      pushToast('error', 'Your browser blocked the copy. Select the text and copy it instead.');
+    }
+  }
+
+  function refresh() {
+    void loadGraph();
+    if (mode === 'triggers') void loadTriggers();
+    if (mode === 'traverse' && selectedEntityId) void runTraversal(entityType, selectedEntityId);
+    if (mode === 'api') void runPlaygroundQuery();
+  }
+
+  const origin = window.location.origin;
+  const mcpConfig = JSON.stringify(
+    {
+      mcpServers: {
+        yastr: {
+          type: 'http',
+          url: `${origin}/api/v1/mcp`,
+          headers: { Authorization: 'Bearer yst_YOUR_API_KEY' },
+        },
+      },
+    },
+    null,
+    2,
+  );
+  const curl = (path: string, body: unknown) =>
+    [
+      `curl -X POST ${origin}${path} \\`,
+      '  -H "Authorization: Bearer $YASTR_API_KEY" \\',
+      '  -H "Content-Type: application/json" \\',
+      `  -d ${shellQuote(JSON.stringify(body))}`,
+    ].join('\n');
+  const queryCurl = curl('/api/v1/ontology/query', buildCurrentQueryPayload());
+  const executeCurl = curl('/api/v1/ontology/actions/execute', {
+    action_type: 'approve_action',
+    action_id: 'act_...',
+    dry_run: true,
+  });
+
   return (
     <div className="space-y-5">
       <PageHeader
-        eyebrow="SPEC 01 & 03 // COMPILED BUSINESS ONTOLOGY"
         title="Ontology Explorer"
-        subtitle="Inspect typed objects, RBAC field masks, derived functions, and traverse live entity subgraphs backed by the D1 Property Graph."
-        actions={
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex rounded-full border border-white/10 bg-white/[0.03] p-1 text-xs">
-              <button
-                type="button"
-                onClick={() => setMode('schema')}
-                className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 font-medium transition-all duration-150 cursor-pointer ${
-                  mode === 'schema'
-                    ? 'yastr-light-surface bg-white text-zinc-950 font-semibold'
-                    : 'text-zinc-400 hover:text-white'
-                }`}
-              >
-                <Network className="h-3.5 w-3.5" />
-                Schema &amp; Lineage
-              </button>
-              <button
-                type="button"
-                onClick={() => setMode('traverse')}
-                className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 font-medium transition-all duration-150 cursor-pointer ${
-                  mode === 'traverse'
-                    ? 'yastr-light-surface bg-white text-zinc-950 font-semibold'
-                    : 'text-zinc-400 hover:text-white'
-                }`}
-              >
-                <GitBranch className="h-3.5 w-3.5" />
-                Entity Traversal
-              </button>
-              <button
-                type="button"
-                onClick={() => setMode('api')}
-                className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 font-medium transition-all duration-150 cursor-pointer ${
-                  mode === 'api'
-                    ? 'yastr-light-surface bg-white text-zinc-950 font-semibold'
-                    : 'text-zinc-400 hover:text-white'
-                }`}
-              >
-                <Terminal className="h-3.5 w-3.5" />
-                Query &amp; Agent API
-              </button>
-              {canEditLinks && (
-                <button
-                  type="button"
-                  onClick={() => setMode('triggers')}
-                  className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 font-medium transition-all duration-150 cursor-pointer ${
-                    mode === 'triggers'
-                      ? 'yastr-light-surface bg-white text-zinc-950 font-semibold'
-                      : 'text-zinc-400 hover:text-white'
-                  }`}
-                >
-                  <Zap className="h-3.5 w-3.5" />
-                  Declarative Triggers
-                </button>
-              )}
-            </div>
-            <Button variant="outline" size="sm" onClick={() => void loadGraph()}>
-              <RefreshCw className={`h-3.5 w-3.5 ${loadingGraph ? 'animate-spin' : ''}`} />
-              Refresh
-            </Button>
-          </div>
-        }
+        subtitle="What each record type holds, who can see it, and how your live records connect."
+        actions={<RefreshButton loading={loadingGraph || loadingTriggers} onClick={refresh} />}
       />
 
-      {loadingGraph || !graph ? (
-        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-          <Card className="lg:col-span-8 p-6">
-            <Skeleton className="h-[440px] w-full" />
-          </Card>
-          <Card className="lg:col-span-4 p-6 space-y-3">
-            <Skeleton className="h-5 w-36" />
-            <Skeleton className="h-24 w-full" />
-            <Skeleton className="h-32 w-full" />
-          </Card>
-        </div>
+      <Segmented
+        ariaLabel="Ontology views"
+        value={mode}
+        onChange={setMode}
+        options={canEditLinks ? MODES : MODES.filter((m) => m.id !== 'triggers')}
+      />
+
+      {graphError && <Banner tone="error">{graphError}</Banner>}
+
+      {!graph ? (
+        !graphError && (
+          <div className="grid grid-cols-1 gap-5 xl:grid-cols-12" role="status" aria-label="Loading">
+            <Skeleton className="h-[500px] rounded-2xl xl:col-span-8" />
+            <Skeleton className="h-[500px] rounded-2xl xl:col-span-4" />
+          </div>
+        )
       ) : mode === 'schema' ? (
-        <div key="mode-schema" className="yastr-screen-enter grid grid-cols-1 gap-5 lg:grid-cols-12">
-          {/* Left 8 cols: Interactive Schema Graph */}
-          <Card className="lg:col-span-8 p-5 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-3 text-[11px] text-zinc-400">
-                {Object.entries(DOMAIN_COLORS).map(([k, v]) => (
+        <div key="mode-schema" className="yastr-screen-enter grid grid-cols-1 items-start gap-5 xl:grid-cols-12">
+          <Card className="min-w-0 space-y-4 p-5 xl:col-span-8">
+            <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 text-[11px] text-zinc-400">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                {Object.entries(DOMAINS).map(([k, v]) => (
                   <span key={k} className="inline-flex items-center gap-1.5">
-                    <span className={`h-2 w-2 rounded-full ${v.dot}`} />
+                    <span className="h-2 w-2 rounded-full" style={{ backgroundColor: v.fill }} />
                     {v.label}
                   </span>
                 ))}
               </div>
-              <div className="flex items-center gap-2 font-mono text-[10px] text-zinc-500">
-                <span>{graph.total_objects} live objects</span>
-                <span>·</span>
-                <span>{graph.custom_links_count} custom links</span>
-                <span>·</span>
-                <span>{graph.storage_engine}</span>
-              </div>
+              <span>
+                <span className="font-mono tabular-nums text-zinc-200">{graph.total_objects}</span> live records ·{' '}
+                <span className="font-mono tabular-nums text-zinc-200">{graph.custom_links_count}</span> custom links
+              </span>
             </div>
 
-            <SchemaGraphCanvas
+            <SchemaGraph
               graph={graph}
               selectedType={selectedSchemaNode?.type ?? null}
               onSelectType={(t) => {
@@ -1085,1558 +860,1037 @@ export function OntologyPage({
             />
           </Card>
 
-          {/* Right 4 cols: Object Type Inspector */}
-          <Card className="lg:col-span-4 p-5 space-y-4">
+          <Card className="min-w-0 p-5 xl:col-span-4">
             {selectedSchemaNode ? (
-              <>
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="font-mono text-[10px] uppercase tracking-wider text-zinc-500">
-                      OBJECT TYPE // {selectedSchemaNode.domain}
-                    </div>
-                    <h2 className="mt-0.5 text-lg font-semibold text-white">
-                      {selectedSchemaNode.label}
-                    </h2>
+              <div key={selectedSchemaNode.type} className="yastr-screen-enter space-y-5">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <h2 className="text-lg font-semibold text-white">{selectedSchemaNode.label}</h2>
+                    <p className="text-xs text-zinc-400">
+                      {DOMAINS[selectedSchemaNode.domain].label} ·{' '}
+                      <span className="font-mono tabular-nums">{selectedSchemaNode.count}</span> live
+                    </p>
                   </div>
-                  <Badge variant="info">{selectedSchemaNode.count} live</Badge>
+                  {selectedSchemaNode.traversable && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        setMode('traverse');
+                        void openEntityType(selectedSchemaNode.type as TraversableType);
+                      }}
+                    >
+                      Traverse
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </Button>
+                  )}
                 </div>
 
-                {/* RBAC Field Visibility */}
-                <div className="rounded-xl border border-white/[0.08] bg-white/[0.03] p-3 space-y-2">
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="flex items-center gap-1.5 font-medium text-zinc-200">
-                      <Shield className="h-3.5 w-3.5 text-zinc-400" />
-                      Visible Properties ({graph.role})
-                    </span>
-                    {selectedSchemaNode.hidden_fields_count > 0 && (
-                      <Badge variant="medium">
-                        {selectedSchemaNode.hidden_fields_count} stripped
-                      </Badge>
-                    )}
-                  </div>
+                <section className="space-y-2">
+                  <SectionTitle
+                    icon={Shield}
+                    actions={
+                      selectedSchemaNode.hidden_fields_count > 0 && (
+                        <Badge variant="medium">{selectedSchemaNode.hidden_fields_count} hidden from you</Badge>
+                      )
+                    }
+                  >
+                    Fields you can see
+                  </SectionTitle>
                   <div className="flex flex-wrap gap-1.5">
                     {selectedSchemaNode.visible_fields.map((f) => (
-                      <span
-                        key={f}
-                        className="rounded-md border border-white/10 bg-white/[0.04] px-2 py-0.5 font-mono text-[10px] text-zinc-300"
-                      >
-                        {f}
-                      </span>
+                      <Tag key={f}>{f}</Tag>
                     ))}
                   </div>
-                </div>
+                </section>
 
-                {/* Derived Functions (Built-in + Pillar 5 Company Formulas) */}
-                <div className="space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-zinc-400">
-                      <Calculator className="h-3 w-3 text-zinc-400" />
-                      Derived Functions (
-                      {selectedSchemaNode.derived_functions.length +
-                        (selectedSchemaNode.custom_derived_functions?.length ?? 0)}
-                      )
-                    </span>
-                    {canEditLinks && selectedSchemaNode.traversable && (
-                      <button
-                        type="button"
-                        onClick={() => setShowFnForm((v) => !v)}
-                        className="inline-flex items-center gap-1 rounded-full border border-white/12 bg-white/[0.04] px-2.5 py-1 text-[11px] font-medium text-zinc-200 hover:bg-white/[0.08] cursor-pointer"
-                      >
-                        <Plus className="h-3 w-3" />
-                        Formula
-                      </button>
-                    )}
-                  </div>
+                {selectedSchemaNode.bound_playbooks.length > 0 && (
+                  <section className="space-y-2">
+                    <SectionTitle icon={Zap}>Playbooks that use it</SectionTitle>
+                    <div className="flex flex-wrap gap-1.5">
+                      {selectedSchemaNode.bound_playbooks.map((pb) => (
+                        <Badge key={pb}>{playbookLabel(pb)}</Badge>
+                      ))}
+                    </div>
+                  </section>
+                )}
 
-                  {showFnForm && canEditLinks && selectedSchemaNode.traversable && (
-                    <form
-                      onSubmit={(e) => void handleCreateDerivedFn(e)}
-                      className="rounded-xl border border-white/10 bg-white/[0.03] p-3 space-y-2.5 text-xs"
-                    >
-                      {/* One-click presets */}
-                      <div className="flex flex-wrap gap-1.5">
-                        {DERIVED_FORMULA_PRESETS[selectedSchemaNode.type as TraversableType].map(
-                          (preset) => (
-                            <button
-                              key={preset.key}
-                              type="button"
-                              onClick={() => {
-                                setFnLabel(preset.label);
-                                setFnKey(preset.key);
-                                setFnKeyTouched(true);
-                                setFnExpr(preset.expression);
-                                setFnUnit(preset.unit);
-                              }}
-                              className="rounded-full border border-blue-500/25 bg-blue-500/[0.08] px-2.5 py-0.5 text-[10px] text-blue-200 hover:bg-blue-500/20 cursor-pointer"
-                            >
-                              + {preset.label}
-                            </button>
-                          ),
-                        )}
-                      </div>
-
-                      <div className="grid grid-cols-2 gap-2">
-                        <div>
-                          <label className="mb-1 block text-[10px] text-zinc-400">Label</label>
-                          <Input
-                            value={fnLabel}
-                            onChange={(e) => {
-                              const v = e.target.value;
-                              setFnLabel(v);
-                              if (!fnKeyTouched) setFnKey(slugifyKey(v));
-                            }}
-                            placeholder="Credit Utilization %"
-                            required
-                          />
-                        </div>
-                        <div>
-                          <label className="mb-1 block text-[10px] text-zinc-400">Key</label>
-                          <Input
-                            value={fnKey}
-                            onChange={(e) => {
-                              setFnKeyTouched(true);
-                              setFnKey(e.target.value.toLowerCase());
-                            }}
-                            placeholder="credit_util_pct"
-                            pattern="^[a-z][a-z0-9_]{1,40}$"
-                            required
-                          />
-                        </div>
-                      </div>
-
-                      <div>
-                        <label className="mb-1 block text-[10px] text-zinc-400">
-                          Formula Expression (arithmetic + min/max/round/clamp/coalesce)
-                        </label>
-                        <Input
-                          value={fnExpr}
-                          onChange={(e) => setFnExpr(e.target.value)}
-                          placeholder="round((open_balance_gbp / credit_limit_gbp) * 100, 1)"
-                          className="font-mono text-[11px]"
-                          required
-                        />
-                      </div>
-
-                      <div>
-                        <label className="mb-1 block text-[10px] text-zinc-400">Output Unit</label>
-                        <select
-                          value={fnUnit}
-                          onChange={(e) => setFnUnit(e.target.value as DerivedUnitType)}
-                          className="h-9 w-full rounded-xl border border-white/12 bg-white/[0.04] px-3 text-xs text-zinc-100"
-                        >
-                          <option value="pct">Percentage (%)</option>
-                          <option value="gbp">Currency (£ GBP)</option>
-                          <option value="ratio">Ratio (x)</option>
-                          <option value="days">Days (d)</option>
-                          <option value="number">Plain Number</option>
-                        </select>
-                      </div>
-
-                      <div className="flex items-center gap-2 pt-0.5">
-                        <Button type="submit" size="sm" disabled={savingFnDef}>
-                          {savingFnDef ? 'Compiling...' : 'Save Formula'}
-                        </Button>
+                {/* Derived functions: built in, plus this company's own formulas */}
+                <section className="space-y-2.5">
+                  <SectionTitle
+                    icon={Calculator}
+                    actions={
+                      canEditLinks &&
+                      selectedSchemaNode.traversable && (
                         <Button
-                          type="button"
-                          variant="ghost"
+                          variant="outline"
                           size="sm"
-                          onClick={() => setShowFnForm(false)}
+                          aria-expanded={showFnForm}
+                          onClick={() => setShowFnForm((v) => !v)}
                         >
-                          Cancel
+                          <Plus className="h-3.5 w-3.5" />
+                          Formula
                         </Button>
-                      </div>
-                    </form>
+                      )
+                    }
+                  >
+                    Derived values (
+                    {selectedSchemaNode.derived_functions.length +
+                      (selectedSchemaNode.custom_derived_functions?.length ?? 0)}
+                    )
+                  </SectionTitle>
+
+                  {canEditLinks && selectedSchemaNode.traversable && (
+                    <Reveal open={showFnForm}>
+                      <Panel>
+                        <form onSubmit={(e) => void handleCreateDerivedFn(e)} className="space-y-3">
+                          <div>
+                            <div className="mb-1.5 text-xs font-medium text-zinc-300">Start from an example</div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {DERIVED_FORMULA_PRESETS[selectedSchemaNode.type as TraversableType].map((preset) => (
+                                <Button
+                                  key={preset.key}
+                                  type="button"
+                                  variant="subtle"
+                                  size="sm"
+                                  onClick={() => {
+                                    setFnLabel(preset.label);
+                                    setFnKey(preset.key);
+                                    setFnKeyTouched(true);
+                                    setFnExpr(preset.expression);
+                                    setFnUnit(preset.unit);
+                                  }}
+                                >
+                                  {preset.label}
+                                </Button>
+                              ))}
+                            </div>
+                          </div>
+                          <Field label="Name">
+                            <Input
+                              value={fnLabel}
+                              onChange={(e) => {
+                                setFnLabel(e.target.value);
+                                if (!fnKeyTouched) setFnKey(slugifyKey(e.target.value));
+                              }}
+                              placeholder="Credit utilisation"
+                              required
+                            />
+                          </Field>
+                          <Field label="Formula" hint="Arithmetic plus min, max, round, clamp and coalesce.">
+                            <Input
+                              value={fnExpr}
+                              onChange={(e) => setFnExpr(e.target.value)}
+                              placeholder="open_balance_gbp / credit_limit_gbp"
+                              className="font-mono text-xs"
+                              required
+                            />
+                          </Field>
+                          <div className="grid grid-cols-2 gap-3">
+                            <Field label="Key">
+                              <Input
+                                value={fnKey}
+                                onChange={(e) => {
+                                  setFnKeyTouched(true);
+                                  setFnKey(e.target.value.toLowerCase());
+                                }}
+                                placeholder="credit_util"
+                                pattern="^[a-z][a-z0-9_]{1,40}$"
+                                title="Lowercase letters, numbers and underscores, starting with a letter"
+                                className="font-mono text-xs"
+                                required
+                              />
+                            </Field>
+                            <Field label="Shown as">
+                              <Select value={fnUnit} onChange={(e) => setFnUnit(e.target.value as DerivedUnitType)}>
+                                <option value="pct">Percentage (%)</option>
+                                <option value="gbp">Pounds (£)</option>
+                                <option value="ratio">Ratio (x)</option>
+                                <option value="days">Days</option>
+                                <option value="number">Number</option>
+                              </Select>
+                            </Field>
+                          </div>
+                          <div className="flex justify-end gap-2">
+                            <Button type="button" variant="ghost" size="sm" onClick={() => setShowFnForm(false)}>
+                              Cancel
+                            </Button>
+                            <Button type="submit" size="sm" loading={savingFnDef}>
+                              Save formula
+                            </Button>
+                          </div>
+                        </form>
+                      </Panel>
+                    </Reveal>
                   )}
 
                   {selectedSchemaNode.derived_functions.length === 0 &&
                   (selectedSchemaNode.custom_derived_functions?.length ?? 0) === 0 ? (
-                    <p className="text-xs text-zinc-500">No derived metrics attached to this object.</p>
+                    <p className="text-xs text-zinc-500">No derived values on this record type.</p>
                   ) : (
-                    <div className="space-y-1.5">
+                    <div className="space-y-2">
                       {selectedSchemaNode.derived_functions.map((fn) => (
-                        <div
-                          key={fn.name}
-                          className="rounded-xl border border-white/[0.07] bg-white/[0.025] px-3 py-2 text-xs"
-                        >
-                          <div className="font-mono font-medium text-blue-300">{fn.name}()</div>
-                          <div className="mt-0.5 text-[11px] text-zinc-400">{fn.description}</div>
-                        </div>
+                        <Panel key={fn.name} className="py-2.5 text-xs">
+                          <div className="break-all font-mono font-medium text-zinc-100">{fn.name}</div>
+                          <div className="mt-0.5 leading-relaxed text-zinc-400">{fn.description}</div>
+                        </Panel>
                       ))}
                       {(selectedSchemaNode.custom_derived_functions ?? []).map((cf) => (
-                        <div
-                          key={cf.id}
-                          className="rounded-xl border border-emerald-500/20 bg-emerald-500/[0.04] px-3 py-2 text-xs space-y-1"
-                        >
+                        <Panel key={cf.id} className="space-y-1.5 py-2.5 text-xs">
                           <div className="flex items-center justify-between gap-2">
-                            <div className="min-w-0">
-                              <span className="font-medium text-zinc-100">{cf.label}</span>
-                              <span className="ml-2 rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[9.5px] uppercase text-emerald-300">
-                                {cf.output_unit}
-                              </span>
-                            </div>
+                            <span className="min-w-0 font-medium text-zinc-100">
+                              {cf.label} <span className="font-normal text-zinc-500">({cf.output_unit})</span>
+                            </span>
                             {canEditLinks && (
-                              <button
-                                type="button"
+                              <IconButton
+                                label={`Delete formula ${cf.label}`}
+                                className="-my-1 -mr-2 hover:text-rose-300"
                                 onClick={() => void handleDeleteDerivedFn(cf.id, cf.key)}
-                                className="text-zinc-500 hover:text-rose-300 cursor-pointer"
-                                title="Delete derived function"
                               >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
+                                <Trash2 className="h-4 w-4" />
+                              </IconButton>
                             )}
                           </div>
-                          <div className="font-mono text-[10px] text-zinc-300 break-all">
-                            = {cf.expression}
-                          </div>
-                          <div className="flex flex-wrap items-center gap-1.5 font-mono text-[9.5px]">
-                            <span className="text-blue-300">{cf.template_var}</span>
-                            <span className="text-zinc-500">·</span>
-                            <span className="text-zinc-400">{cf.filter_field}</span>
+                          <div className="break-all font-mono text-[11px] text-zinc-300">= {cf.expression}</div>
+                          <div className="flex flex-wrap gap-1.5">
+                            <Tag>{cf.template_var}</Tag>
+                            <Tag>{cf.filter_field}</Tag>
                             {cf.auto_masked_roles.length > 0 && (
-                              <span className="inline-flex items-center gap-1 rounded bg-amber-500/10 px-1.5 py-0.5 text-amber-300">
-                                <Lock className="h-2.5 w-2.5" />
-                                auto-masked: {cf.auto_masked_roles.join(', ')}
-                              </span>
+                              <Badge variant="medium">
+                                <Lock className="mr-1 h-3 w-3" />
+                                Hidden from {cf.auto_masked_roles.join(', ')}
+                              </Badge>
                             )}
                           </div>
-                        </div>
+                        </Panel>
                       ))}
                     </div>
                   )}
-                </div>
+                </section>
 
-                {/* Bound Playbooks */}
-                {selectedSchemaNode.bound_playbooks.length > 0 && (
-                  <div className="space-y-1.5">
-                    <div className="font-mono text-[10px] uppercase tracking-wider text-zinc-500">
-                      Bound Executable Playbooks
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {selectedSchemaNode.bound_playbooks.map((pb) => (
-                        <Badge key={pb} variant="default">
-                          {pb}
-                        </Badge>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {/* Pillar 2: Extensible Custom Properties Designer */}
+                {/* Custom properties */}
                 {selectedSchemaNode.traversable && (
-                  <div className="space-y-2.5 border-t border-white/[0.07] pt-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-zinc-400">
-                        <SlidersHorizontal className="h-3 w-3 text-zinc-400" />
-                        Custom Properties ({selectedSchemaNode.custom_properties?.length ?? 0})
-                      </span>
-                      {canEditLinks && (
-                        <button
-                          type="button"
-                          onClick={() => setShowPropForm((v) => !v)}
-                          className="inline-flex items-center gap-1 rounded-full border border-white/12 bg-white/[0.04] px-2.5 py-1 text-[11px] font-medium text-zinc-200 hover:bg-white/[0.08] cursor-pointer"
-                        >
-                          <Plus className="h-3 w-3" />
-                          Define
-                        </button>
-                      )}
-                    </div>
-
-                    {showPropForm && canEditLinks && (
-                      <form
-                        onSubmit={(e) => void handleCreatePropertyDef(e)}
-                        className="rounded-xl border border-white/10 bg-white/[0.03] p-3 space-y-2.5 text-xs"
-                      >
-                        <div className="grid grid-cols-2 gap-2">
-                          <div>
-                            <label className="mb-1 block text-[10px] text-zinc-400">Label</label>
-                            <Input
-                              value={propLabel}
-                              onChange={(e) => {
-                                const val = e.target.value;
-                                setPropLabel(val);
-                                if (!propKeyTouched) setPropKey(slugifyKey(val));
-                              }}
-                              placeholder="Account Tier"
-                              required
-                            />
-                          </div>
-                          <div>
-                            <label className="mb-1 block text-[10px] text-zinc-400">Key (snake_case)</label>
-                            <Input
-                              value={propKey}
-                              onChange={(e) => {
-                                setPropKeyTouched(true);
-                                setPropKey(e.target.value.toLowerCase());
-                              }}
-                              placeholder="account_tier"
-                              pattern="^[a-z][a-z0-9_]{1,40}$"
-                              required
-                            />
-                          </div>
-                        </div>
-
-                        <div>
-                          <label className="mb-1 block text-[10px] text-zinc-400">Data Type</label>
-                          <select
-                            value={propType}
-                            onChange={(e) => setPropType(e.target.value as CustomPropValueType)}
-                            className="h-9 w-full rounded-xl border border-white/12 bg-white/[0.04] px-3 text-xs text-zinc-100"
-                          >
-                            <option value="enum">Enum (allowed values)</option>
-                            <option value="string">Text (string)</option>
-                            <option value="number">Number</option>
-                            <option value="boolean">Boolean (Yes / No)</option>
-                            <option value="date">Date (YYYY-MM-DD)</option>
-                          </select>
-                        </div>
-
-                        {propType === 'enum' && (
-                          <div>
-                            <label className="mb-1 block text-[10px] text-zinc-400">
-                              Options (comma-separated)
-                            </label>
-                            <Input
-                              value={propEnumRaw}
-                              onChange={(e) => setPropEnumRaw(e.target.value)}
-                              placeholder="VIP, Standard, Wholesale"
-                              required
-                            />
-                          </div>
-                        )}
-
-                        <div className="space-y-1">
-                          <div className="text-[10px] text-zinc-400">RBAC Mask (hide from roles)</div>
-                          <div className="flex flex-wrap gap-3 text-[11px] text-zinc-300">
-                            <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                              <input
-                                type="checkbox"
-                                checked={propHideSalesRep}
-                                onChange={(e) => setPropHideSalesRep(e.target.checked)}
-                                className="rounded border-white/20 bg-transparent"
-                              />
-                              sales_rep
-                            </label>
-                            <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                              <input
-                                type="checkbox"
-                                checked={propHideCreditControl}
-                                onChange={(e) => setPropHideCreditControl(e.target.checked)}
-                                className="rounded border-white/20 bg-transparent"
-                              />
-                              credit_control
-                            </label>
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-2 pt-1">
-                          <Button type="submit" size="sm" disabled={savingPropDef}>
-                            {savingPropDef ? 'Saving...' : 'Save Property'}
-                          </Button>
+                  <section className="space-y-2.5">
+                    <SectionTitle
+                      icon={SlidersHorizontal}
+                      actions={
+                        canEditLinks && (
                           <Button
-                            type="button"
-                            variant="ghost"
+                            variant="outline"
                             size="sm"
-                            onClick={() => setShowPropForm(false)}
+                            aria-expanded={showPropForm}
+                            onClick={() => setShowPropForm((v) => !v)}
                           >
-                            Cancel
+                            <Plus className="h-3.5 w-3.5" />
+                            Define
                           </Button>
-                        </div>
-                      </form>
+                        )
+                      }
+                    >
+                      Custom properties ({selectedSchemaNode.custom_properties?.length ?? 0})
+                    </SectionTitle>
+
+                    {canEditLinks && (
+                      <Reveal open={showPropForm}>
+                        <Panel>
+                          <form onSubmit={(e) => void handleCreatePropertyDef(e)} className="space-y-3">
+                            <div className="grid grid-cols-2 gap-3">
+                              <Field label="Name">
+                                <Input
+                                  value={propLabel}
+                                  onChange={(e) => {
+                                    setPropLabel(e.target.value);
+                                    if (!propKeyTouched) setPropKey(slugifyKey(e.target.value));
+                                  }}
+                                  placeholder="Account tier"
+                                  required
+                                />
+                              </Field>
+                              <Field label="Key">
+                                <Input
+                                  value={propKey}
+                                  onChange={(e) => {
+                                    setPropKeyTouched(true);
+                                    setPropKey(e.target.value.toLowerCase());
+                                  }}
+                                  placeholder="account_tier"
+                                  pattern="^[a-z][a-z0-9_]{1,40}$"
+                                  title="Lowercase letters, numbers and underscores, starting with a letter"
+                                  className="font-mono text-xs"
+                                  required
+                                />
+                              </Field>
+                            </div>
+                            <Field label="Type">
+                              <Select
+                                value={propType}
+                                onChange={(e) => setPropType(e.target.value as CustomPropValueType)}
+                              >
+                                <option value="enum">Choice from a list</option>
+                                <option value="string">Text</option>
+                                <option value="number">Number</option>
+                                <option value="boolean">Yes / No</option>
+                                <option value="date">Date</option>
+                              </Select>
+                            </Field>
+                            {propType === 'enum' && (
+                              <Field label="Choices, separated by commas">
+                                <Input value={propEnumRaw} onChange={(e) => setPropEnumRaw(e.target.value)} required />
+                              </Field>
+                            )}
+                            <fieldset>
+                              <legend className="mb-1.5 text-xs font-medium text-zinc-300">Hide from</legend>
+                              <div className="flex flex-wrap gap-x-5 gap-y-2">
+                                <Checkbox
+                                  label="Sales reps"
+                                  checked={propHideSalesRep}
+                                  onChange={(e) => setPropHideSalesRep(e.target.checked)}
+                                />
+                                <Checkbox
+                                  label="Credit control"
+                                  checked={propHideCreditControl}
+                                  onChange={(e) => setPropHideCreditControl(e.target.checked)}
+                                />
+                              </div>
+                            </fieldset>
+                            <div className="flex justify-end gap-2">
+                              <Button type="button" variant="ghost" size="sm" onClick={() => setShowPropForm(false)}>
+                                Cancel
+                              </Button>
+                              <Button type="submit" size="sm" loading={savingPropDef}>
+                                Save property
+                              </Button>
+                            </div>
+                          </form>
+                        </Panel>
+                      </Reveal>
                     )}
 
-                    {!selectedSchemaNode.custom_properties ||
-                    selectedSchemaNode.custom_properties.length === 0 ? (
-                      <p className="text-[11px] text-zinc-500">
-                        No custom properties yet. Define typed fields to use in playbooks via{' '}
-                        <code className="font-mono text-zinc-300">{'{{custom_key}}'}</code>.
+                    {(selectedSchemaNode.custom_properties?.length ?? 0) === 0 ? (
+                      <p className="text-xs leading-relaxed text-zinc-500">
+                        None yet. Define one to use it in playbook drafts as{' '}
+                        <code className="font-mono text-zinc-400">{'{{custom_key}}'}</code>.
                       </p>
                     ) : (
-                      <div className="space-y-1.5">
-                        {selectedSchemaNode.custom_properties.map((cp) => (
-                          <div
-                            key={cp.id}
-                            className="rounded-xl border border-white/[0.08] bg-white/[0.025] px-3 py-2 text-xs"
-                          >
+                      <div className="space-y-2">
+                        {selectedSchemaNode.custom_properties!.map((cp) => (
+                          <Panel key={cp.id} className="space-y-1.5 py-2.5 text-xs">
                             <div className="flex items-center justify-between gap-2">
-                              <div className="min-w-0">
-                                <span className="font-medium text-zinc-100">{cp.label}</span>
-                                <span className="ml-2 rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[9.5px] uppercase text-zinc-400">
-                                  {cp.value_type}
-                                </span>
-                              </div>
+                              <span className="min-w-0 font-medium text-zinc-100">
+                                {cp.label} <span className="font-normal text-zinc-500">({cp.value_type})</span>
+                              </span>
                               {canEditLinks && (
-                                <button
-                                  type="button"
+                                <IconButton
+                                  label={`Delete property ${cp.label}`}
+                                  className="-my-1 -mr-2 hover:text-rose-300"
                                   onClick={() => void handleDeletePropertyDef(cp.id, cp.key)}
-                                  className="text-zinc-500 hover:text-rose-300 cursor-pointer"
-                                  title="Delete property definition"
                                 >
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                </button>
+                                  <Trash2 className="h-4 w-4" />
+                                </IconButton>
                               )}
                             </div>
-                            <div className="mt-1 flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
-                              <span className="text-blue-300">{cp.template_var}</span>
+                            <div className="flex flex-wrap gap-1.5">
+                              <Tag>{cp.template_var}</Tag>
                               {cp.hidden_roles.length > 0 && (
-                                <span className="inline-flex items-center gap-1 rounded bg-amber-500/10 px-1.5 py-0.5 text-amber-300">
-                                  <Lock className="h-2.5 w-2.5" />
-                                  masked: {cp.hidden_roles.join(', ')}
-                                </span>
+                                <Badge variant="medium">
+                                  <Lock className="mr-1 h-3 w-3" />
+                                  Hidden from {cp.hidden_roles.join(', ')}
+                                </Badge>
                               )}
                             </div>
-                          </div>
+                          </Panel>
                         ))}
                       </div>
                     )}
-                  </div>
+                  </section>
                 )}
-
-                {selectedSchemaNode.traversable && (
-                  <Button
-                    variant="default"
-                    size="sm"
-                    className="w-full"
-                    onClick={() => {
-                      setEntityType(selectedSchemaNode.type as TraversableType);
-                      setMode('traverse');
-                    }}
-                  >
-                    Traverse Live {selectedSchemaNode.label}s
-                    <ArrowRight className="h-3.5 w-3.5" />
-                  </Button>
-                )}
-              </>
+              </div>
             ) : (
-              <p className="text-xs text-zinc-500">Select any object node to inspect its schema.</p>
+              <EmptyState icon={Network} title="Select a record type">
+                Its fields, derived values and custom properties appear here.
+              </EmptyState>
             )}
           </Card>
         </div>
       ) : mode === 'traverse' ? (
-        <div key="mode-traverse" className="yastr-screen-enter space-y-4">
-          {/* Traversal Control Bar */}
-          <Card className="p-4 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="inline-flex rounded-full border border-white/10 bg-white/[0.03] p-1 text-xs">
-                {allowedTraversableTypes.map((t) => (
-                  <button
-                    key={t}
-                    type="button"
-                    onClick={() => setEntityType(t)}
-                    className={`rounded-full px-3 py-1 capitalize font-medium transition cursor-pointer ${
-                      entityType === t
-                        ? 'yastr-accent-primary'
-                        : 'text-zinc-400 hover:text-white'
-                    }`}
-                  >
-                    {t}
-                  </button>
-                ))}
-              </div>
-
-              <select
-                aria-label="Select entity to traverse"
-                value={selectedEntityId}
-                onChange={(e) => setSelectedEntityId(e.target.value)}
-                className="h-9 min-w-[240px] rounded-xl border border-white/12 bg-white/[0.04] px-3 text-xs text-zinc-100"
-              >
-                {entities.length === 0 ? (
-                  <option value="">No live {entityType}s yet</option>
-                ) : (
-                  entities.map((ent) => (
-                    <option key={ent.id} value={ent.id}>
-                      {ent.label} {ent.subtitle ? `(${ent.subtitle})` : ''}
-                    </option>
-                  ))
-                )}
-              </select>
-            </div>
-
+        <div key="mode-traverse" className="yastr-screen-enter space-y-5">
+          <div className="flex flex-wrap items-end gap-3">
+            <Segmented
+              kind="filter"
+              ariaLabel="Record type"
+              value={entityType}
+              onChange={(t) => {
+                if (t !== entityType) void openEntityType(t);
+              }}
+              options={allowedTraversableTypes.map((t) => ({ id: t, label: typeLabel(t) }))}
+            />
+            <Select
+              aria-label="Record to explore"
+              value={selectedEntityId}
+              disabled={!entities || entities.length === 0}
+              onChange={(e) => setSelectedEntityId(e.target.value)}
+              className="w-full sm:w-80"
+            >
+              {entities === null ? (
+                <option value="">Loading records…</option>
+              ) : entities.length === 0 ? (
+                <option value="">No records of this type yet</option>
+              ) : (
+                entities.map((ent) => (
+                  <option key={ent.id} value={ent.id}>
+                    {ent.label} {ent.subtitle ? `(${ent.subtitle})` : ''}
+                  </option>
+                ))
+              )}
+            </Select>
             {canEditLinks && traversal && (
               <Button
                 variant="outline"
-                size="sm"
+                className="sm:ml-auto"
+                aria-expanded={showLinkForm}
                 onClick={() => setShowLinkForm((v) => !v)}
               >
-                <Plus className="h-3.5 w-3.5" />
-                Add Custom Link
+                <Plus className="h-4 w-4" />
+                Add custom link
               </Button>
             )}
-          </Card>
+          </div>
 
-          {/* Optional Custom Link Form */}
-          {showLinkForm && traversal && (
-            <Card className="p-4">
-              <form
-                onSubmit={(e) => void handleCreateLink(e)}
-                className="grid grid-cols-1 gap-2.5 sm:grid-cols-4 items-end text-xs"
-              >
-                <div>
-                  <label className="mb-1 block text-[11px] text-zinc-400">Link Type</label>
-                  <Input
-                    value={linkLabel}
-                    onChange={(e) => setLinkLabel(e.target.value)}
-                    placeholder="e.g. PARENT_ACCOUNT"
-                    required
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[11px] text-zinc-400">Target Object Type</label>
-                  <select
-                    value={targetType}
-                    onChange={(e) => setTargetType(e.target.value as TraversableType)}
-                    className="h-9 w-full rounded-xl border border-white/12 bg-white/[0.04] px-3 text-xs text-zinc-100"
-                  >
-                    {allowedTraversableTypes.map((t) => (
-                      <option key={t} value={t}>
-                        {t}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="mb-1 block text-[11px] text-zinc-400">Target Entity</label>
-                  <select
-                    value={targetId}
-                    onChange={(e) => setTargetId(e.target.value)}
-                    className="h-9 w-full rounded-xl border border-white/12 bg-white/[0.04] px-3 text-xs text-zinc-100"
-                  >
-                    {targetEntities.map((te) => (
-                      <option key={te.id} value={te.id}>
-                        {te.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Button type="submit" size="sm" disabled={savingLink || !targetId}>
-                    <Link2 className="h-3.5 w-3.5" />
-                    {savingLink ? 'Linking...' : 'Create Link'}
-                  </Button>
-                  <Button type="button" variant="ghost" size="sm" onClick={() => setShowLinkForm(false)}>
-                    Cancel
-                  </Button>
-                </div>
-              </form>
-            </Card>
+          {traversal && (
+            <Reveal open={showLinkForm}>
+              <Card className="p-5">
+                <SectionTitle hint={`From ${traversal.root.label} to another record.`}>New custom link</SectionTitle>
+                <form
+                  onSubmit={(e) => void handleCreateLink(e)}
+                  className="mt-4 grid grid-cols-1 items-end gap-3 sm:grid-cols-3 xl:grid-cols-[1fr_1fr_1.5fr_auto]"
+                >
+                  <Field label="Link name">
+                    <Input
+                      value={linkLabel}
+                      onChange={(e) => setLinkLabel(e.target.value)}
+                      placeholder="PARENT_ACCOUNT"
+                      className="font-mono text-xs"
+                      required
+                    />
+                  </Field>
+                  <Field label="Link to a">
+                    <Select value={targetType} onChange={(e) => setTargetType(e.target.value as TraversableType)}>
+                      {allowedTraversableTypes.map((t) => (
+                        <option key={t} value={t}>
+                          {typeLabel(t)}
+                        </option>
+                      ))}
+                    </Select>
+                  </Field>
+                  <Field label="Record">
+                    <Select value={targetId} onChange={(e) => setTargetId(e.target.value)}>
+                      {targetEntities.map((te) => (
+                        <option key={te.id} value={te.id}>
+                          {te.label}
+                        </option>
+                      ))}
+                    </Select>
+                  </Field>
+                  <div className="flex justify-end gap-2 sm:col-span-3 xl:col-span-1">
+                    <Button type="button" variant="ghost" onClick={() => setShowLinkForm(false)}>
+                      Cancel
+                    </Button>
+                    <Button type="submit" loading={savingLink} disabled={!targetId}>
+                      <Link2 className="h-4 w-4" />
+                      Create link
+                    </Button>
+                  </div>
+                </form>
+              </Card>
+            </Reveal>
           )}
 
-          {/* Live Traversal Canvas + Node Inspector */}
-          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-            <Card className="lg:col-span-8 p-5">
-              {loadingTraversal ? (
-                <Skeleton className="h-[460px] w-full" />
-              ) : !traversal ? (
-                <div className="flex h-[420px] flex-col items-center justify-center text-center">
-                  <Database className="h-6 w-6 text-zinc-500" />
-                  <p className="mt-2 text-xs font-medium text-zinc-200">
-                    No {entityType} entities available to traverse
+          <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-12">
+            <Card className="min-w-0 p-5 xl:col-span-8">
+              {traversal ? (
+                <div
+                  className={cn('space-y-4 transition-opacity duration-150', loadingTraversal && 'opacity-50')}
+                  aria-busy={loadingTraversal}
+                >
+                  <p className="text-[11px] text-zinc-400">
+                    {traversal.nodes.length > RING_LIMIT ? (
+                      <>
+                        <span className="hidden sm:inline">Showing {RING_LIMIT} of </span>
+                        <span className="font-mono tabular-nums text-zinc-200">{traversal.nodes.length}</span> connected
+                        records
+                      </>
+                    ) : (
+                      <>
+                        <span className="font-mono tabular-nums text-zinc-200">{traversal.summary.connected_nodes}</span>{' '}
+                        connected records
+                      </>
+                    )}{' '}
+                    · <span className="font-mono tabular-nums text-zinc-200">{traversal.summary.custom_edges}</span> custom
+                    links. Select one to inspect it.
                   </p>
-                  <p className="mt-1 max-w-md text-[11px] text-zinc-500">
-                    Load the sample UK wholesale dataset from Overview or import a CSV to explore live entity relationships.
-                  </p>
-                </div>
-              ) : (
-                <>
-                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2 font-mono text-[10px] text-zinc-500">
-                    <span>
-                      {traversal.summary.connected_nodes} connected nodes · {traversal.summary.compiled_edges} compiled edges · {traversal.summary.custom_edges} custom links
-                    </span>
-                    <span>Click any node to inspect</span>
+                  <div key={traversal.root.id} className="yastr-screen-enter">
+                    <TraversalGraph
+                      traversal={traversal}
+                      selectedNodeId={inspectedNode?.id ?? traversal.root.id}
+                      onSelectNode={setInspectedNode}
+                    />
                   </div>
-                  <EntityTraversalCanvas
-                    traversal={traversal}
-                    selectedNodeId={inspectedNode?.id ?? traversal.root.id}
-                    onSelectNode={setInspectedNode}
-                  />
-                </>
+                </div>
+              ) : loadingTraversal || entities === null ? (
+                <Skeleton className="h-[480px]" />
+              ) : (
+                <EmptyState
+                  icon={Database}
+                  title={`No ${typeLabel(entityType).toLowerCase()} records to explore`}
+                  className="py-24"
+                >
+                  Load the sample dataset from Overview, or import a CSV, to see how records connect.
+                </EmptyState>
               )}
             </Card>
 
-            <Card className="lg:col-span-4 p-5 space-y-4">
+            <Card className="min-w-0 p-5 xl:col-span-4">
               {inspectedNode && traversal ? (
-                <>
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="font-mono text-[10px] uppercase tracking-wider text-zinc-500">
-                        {inspectedNode.type}
-                      </div>
-                      <h3 className="mt-0.5 truncate text-base font-semibold text-white">
-                        {inspectedNode.label}
-                      </h3>
-                      <p className="text-xs text-zinc-400">{inspectedNode.subtitle}</p>
+                <div key={inspectedNode.id} className="yastr-screen-enter space-y-5">
+                  <div>
+                    <div className="flex items-center gap-1.5">
+                      <Badge variant="muted">{typeLabel(inspectedNode.type)}</Badge>
+                      {inspectedNode.status && <Badge>{inspectedNode.status}</Badge>}
                     </div>
-                    {inspectedNode.status && <Badge variant="muted">{inspectedNode.status}</Badge>}
-                  </div>
-
-                  {/* Real RBAC-governed properties */}
-                  <div className="rounded-xl border border-white/[0.08] bg-white/[0.025] divide-y divide-white/[0.06] text-xs">
-                    {Object.entries(inspectedNode.properties)
-                      .filter(([k]) => !k.startsWith('custom:'))
-                      .map(([k, v]) => (
-                        <div key={k} className="flex items-center justify-between gap-2 px-3 py-2">
-                          <span className="font-mono text-[11px] text-zinc-500">{k}</span>
-                          <span className="font-mono text-zinc-200 truncate">{renderPropValue(v)}</span>
-                        </div>
-                      ))}
-                  </div>
-
-                  {/* Pillar 5: Live Evaluated Derived Functions (on root entity) */}
-                  {inspectedNode.id === traversal.root.id &&
-                    traversal.derived_values &&
-                    traversal.derived_values.length > 0 && (
-                      <div className="space-y-2 border-t border-white/[0.07] pt-3">
-                        <div className="flex items-center justify-between">
-                          <span className="font-mono text-[10px] uppercase tracking-wider text-zinc-400">
-                            Computed Derived Metrics
-                          </span>
-                          <span className="font-mono text-[9.5px] text-emerald-400">live AST</span>
-                        </div>
-                        <div className="space-y-1.5">
-                          {traversal.derived_values.map((dv) => (
-                            <div
-                              key={dv.key}
-                              className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/20 bg-emerald-500/[0.04] px-3 py-2 text-xs"
-                            >
-                              <div className="min-w-0">
-                                <div className="font-medium text-zinc-100">{dv.label}</div>
-                                <div className="truncate font-mono text-[9.5px] text-zinc-500">
-                                  {dv.expression}
-                                </div>
-                              </div>
-                              <span className="font-mono text-sm font-semibold text-emerald-300 shrink-0">
-                                {dv.formatted}
-                              </span>
-                            </div>
-                          ))}
-                        </div>
+                    <h2 className="mt-2 break-words text-base font-semibold leading-snug text-white">
+                      {inspectedNode.label}
+                    </h2>
+                    <p className="mt-0.5 text-xs text-zinc-400">{inspectedNode.subtitle}</p>
+                    {(inspectedNode.type === 'customer' ||
+                      (inspectedNode.traversable && inspectedNode.id !== traversal.root.id)) && (
+                      <div className="mt-3 flex flex-wrap gap-2">
+                        {inspectedNode.traversable && inspectedNode.id !== traversal.root.id && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() =>
+                              void openEntityType(inspectedNode.type as TraversableType, inspectedNode.id)
+                            }
+                          >
+                            Traverse from here
+                            <ArrowRight className="h-3.5 w-3.5" />
+                          </Button>
+                        )}
+                        {inspectedNode.type === 'customer' && (
+                          <Button variant="outline" size="sm" onClick={() => onOpenCustomer(inspectedNode.id)}>
+                            Open account
+                          </Button>
+                        )}
                       </div>
                     )}
+                  </div>
 
-                  {/* Pillar 2: Live Entity Custom Properties Editor (on root entity) */}
-                  {inspectedNode.id === traversal.root.id &&
-                    traversal.custom_properties &&
-                    traversal.custom_properties.length > 0 && (
-                      <div className="space-y-2.5 border-t border-white/[0.07] pt-3">
-                        <div className="flex items-center justify-between">
-                          <span className="font-mono text-[10px] uppercase tracking-wider text-zinc-400">
-                            Custom Properties
-                          </span>
-                          <span className="font-mono text-[9.5px] text-zinc-500">
-                            interpolated in playbooks
-                          </span>
-                        </div>
-                        <div className="space-y-2">
-                          {traversal.custom_properties.map((cp) => {
-                            const draft = propDrafts[cp.key] ?? '';
-                            const savedStr =
-                              cp.value === null || cp.value === undefined ? '' : String(cp.value);
-                            const isDirty = draft !== savedStr;
-                            const isBusy = savingPropKey === cp.key;
+                  <Panel className="py-1">
+                    <dl className="divide-y divide-white/[0.06] text-xs">
+                      {Object.entries(inspectedNode.properties)
+                        .filter(([k]) => !k.startsWith('custom:'))
+                        .map(([k, v]) => (
+                          <div key={k} className="flex items-start justify-between gap-4 py-2">
+                            <dt className="shrink-0 text-zinc-500">{k.replace(/_/g, ' ')}</dt>
+                            <dd className="min-w-0 break-words text-right font-mono tabular-nums text-zinc-100">
+                              {renderPropValue(v)}
+                            </dd>
+                          </div>
+                        ))}
+                    </dl>
+                  </Panel>
 
-                            return (
-                              <div
-                                key={cp.key}
-                                className="rounded-xl border border-white/[0.08] bg-white/[0.025] p-2.5 space-y-1.5"
+                  {inspectedNode.id === traversal.root.id && (traversal.derived_values?.length ?? 0) > 0 && (
+                    <section className="space-y-2.5">
+                      <SectionTitle icon={Calculator}>Derived values</SectionTitle>
+                      <Panel className="py-1">
+                        <dl className="divide-y divide-white/[0.06] text-xs">
+                          {traversal.derived_values!.map((dv) => (
+                            <div key={dv.key} className="flex items-start justify-between gap-4 py-2">
+                              <dt className="min-w-0">
+                                <div className="text-zinc-200">{dv.label}</div>
+                                <div className="mt-0.5 break-all font-mono text-[11px] text-zinc-500">{dv.expression}</div>
+                              </dt>
+                              <dd className="shrink-0 font-mono font-medium tabular-nums text-white">{dv.formatted}</dd>
+                            </div>
+                          ))}
+                        </dl>
+                      </Panel>
+                    </section>
+                  )}
+
+                  {inspectedNode.id === traversal.root.id && (traversal.custom_properties?.length ?? 0) > 0 && (
+                    <section className="space-y-2.5">
+                      <SectionTitle icon={SlidersHorizontal}>Custom properties</SectionTitle>
+                      {traversal.custom_properties!.map((cp) => {
+                        const draft = propDrafts[cp.key] ?? '';
+                        const saved = cp.value === null || cp.value === undefined ? '' : String(cp.value);
+                        const isBusy = savingPropKey === cp.key;
+                        const setDraftValue = (v: string) => setPropDrafts((prev) => ({ ...prev, [cp.key]: v }));
+                        const choices =
+                          cp.value_type === 'boolean'
+                            ? [
+                                { value: 'true', label: 'Yes' },
+                                { value: 'false', label: 'No' },
+                              ]
+                            : cp.enum_options.map((o) => ({ value: o, label: o }));
+
+                        return (
+                          <Field key={cp.key} label={cp.label}>
+                            {cp.value_type === 'enum' || cp.value_type === 'boolean' ? (
+                              <Select
+                                value={draft}
+                                disabled={isBusy}
+                                onChange={(e) => {
+                                  setDraftValue(e.target.value);
+                                  void handleSaveEntityProperty(cp, e.target.value);
+                                }}
                               >
-                                <div className="flex items-center justify-between gap-2">
-                                  <label className="text-[11px] font-medium text-zinc-200">
-                                    {cp.label}
-                                  </label>
-                                  <span className="font-mono text-[9.5px] text-zinc-500">
-                                    {`{{custom_${cp.key}}}`}
-                                  </span>
-                                </div>
-                                <div className="flex items-center gap-1.5">
-                                  {cp.value_type === 'enum' ? (
-                                    <select
-                                      aria-label={cp.label}
-                                      value={draft}
+                                <option value="">Not set</option>
+                                {choices.map((c) => (
+                                  <option key={c.value} value={c.value}>
+                                    {c.label}
+                                  </option>
+                                ))}
+                              </Select>
+                            ) : (
+                              <span className="flex items-center gap-1.5">
+                                <Input
+                                  type={cp.value_type === 'string' ? 'text' : cp.value_type}
+                                  step={cp.value_type === 'number' ? 'any' : undefined}
+                                  value={draft}
+                                  disabled={isBusy}
+                                  placeholder="Not set"
+                                  onChange={(e) => setDraftValue(e.target.value)}
+                                />
+                                {draft !== saved ? (
+                                  <IconButton
+                                    label={`Save ${cp.label}`}
+                                    disabled={isBusy}
+                                    className="border-white/15 bg-white/[0.08] text-white"
+                                    onClick={() => void handleSaveEntityProperty(cp, draft)}
+                                  >
+                                    <Check className="h-4 w-4" />
+                                  </IconButton>
+                                ) : (
+                                  saved !== '' && (
+                                    <IconButton
+                                      label={`Clear ${cp.label}`}
                                       disabled={isBusy}
-                                      onChange={(e) => {
-                                        const v = e.target.value;
-                                        setPropDrafts((prev) => ({ ...prev, [cp.key]: v }));
-                                        void handleSaveEntityProperty(cp, v);
+                                      onClick={() => {
+                                        setDraftValue('');
+                                        void handleSaveEntityProperty(cp, '');
                                       }}
-                                      className="h-8 flex-1 rounded-lg border border-white/12 bg-white/[0.04] px-2.5 text-xs text-zinc-100"
                                     >
-                                      <option value="">— Unset —</option>
-                                      {cp.enum_options.map((opt) => (
-                                        <option key={opt} value={opt}>
-                                          {opt}
-                                        </option>
-                                      ))}
-                                    </select>
-                                  ) : cp.value_type === 'boolean' ? (
-                                    <select
-                                      aria-label={cp.label}
-                                      value={draft}
-                                      disabled={isBusy}
-                                      onChange={(e) => {
-                                        const v = e.target.value;
-                                        setPropDrafts((prev) => ({ ...prev, [cp.key]: v }));
-                                        void handleSaveEntityProperty(cp, v);
-                                      }}
-                                      className="h-8 flex-1 rounded-lg border border-white/12 bg-white/[0.04] px-2.5 text-xs text-zinc-100"
-                                    >
-                                      <option value="">— Unset —</option>
-                                      <option value="true">Yes</option>
-                                      <option value="false">No</option>
-                                    </select>
-                                  ) : (
-                                    <>
-                                      <input
-                                        aria-label={cp.label}
-                                        type={
-                                          cp.value_type === 'number'
-                                            ? 'number'
-                                            : cp.value_type === 'date'
-                                              ? 'date'
-                                              : 'text'
-                                        }
-                                        step={cp.value_type === 'number' ? 'any' : undefined}
-                                        value={draft}
-                                        disabled={isBusy}
-                                        onChange={(e) =>
-                                          setPropDrafts((prev) => ({
-                                            ...prev,
-                                            [cp.key]: e.target.value,
-                                          }))
-                                        }
-                                        placeholder={`Enter ${cp.value_type}...`}
-                                        className="h-8 flex-1 rounded-lg border border-white/12 bg-white/[0.04] px-2.5 text-xs text-zinc-100 placeholder:text-zinc-500"
-                                      />
-                                      {isDirty && (
-                                        <button
-                                          type="button"
-                                          disabled={isBusy}
-                                          onClick={() => void handleSaveEntityProperty(cp, draft)}
-                                          className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-blue-600 text-white hover:bg-blue-500 cursor-pointer"
-                                          title="Save value"
-                                        >
-                                          <Check className="h-3.5 w-3.5" />
-                                        </button>
-                                      )}
-                                      {savedStr !== '' && !isDirty && (
-                                        <button
-                                          type="button"
-                                          disabled={isBusy}
-                                          onClick={() => {
-                                            setPropDrafts((prev) => ({ ...prev, [cp.key]: '' }));
-                                            void handleSaveEntityProperty(cp, '');
-                                          }}
-                                          className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-white/10 text-zinc-400 hover:text-white cursor-pointer"
-                                          title="Clear value"
-                                        >
-                                          <X className="h-3.5 w-3.5" />
-                                        </button>
-                                      )}
-                                    </>
-                                  )}
+                                      <X className="h-4 w-4" />
+                                    </IconButton>
+                                  )
+                                )}
+                              </span>
+                            )}
+                          </Field>
+                        );
+                      })}
+                    </section>
+                  )}
+
+                  {traversal.edges.some((e) => e.kind === 'custom') && (
+                    <section className="space-y-2.5">
+                      <SectionTitle icon={Link2}>Custom links</SectionTitle>
+                      <Panel className="divide-y divide-white/[0.06] py-1 text-xs">
+                        {traversal.edges
+                          .filter((e) => e.kind === 'custom')
+                          .map((e) => {
+                            const otherId = e.from_id === traversal.root.id ? e.to_id : e.from_id;
+                            const other = traversal.nodes.find((n) => n.id === otherId);
+                            return (
+                              <div key={e.id} className="flex items-center justify-between gap-2 py-1.5">
+                                <div className="min-w-0">
+                                  <div className="truncate text-zinc-100">{other?.label ?? otherId}</div>
+                                  <div className="truncate font-mono text-[11px] text-zinc-500">{e.link_type}</div>
                                 </div>
+                                {canEditLinks && (
+                                  <IconButton
+                                    label={`Delete link ${e.link_type}`}
+                                    className="-mr-2 hover:text-rose-300"
+                                    onClick={() => void handleDeleteCustomLink(e.id)}
+                                  >
+                                    <Trash2 className="h-4 w-4" />
+                                  </IconButton>
+                                )}
                               </div>
                             );
                           })}
-                        </div>
-                      </div>
-                    )}
-
-                  {/* Quick Actions on Inspected Node */}
-                  <div className="flex flex-wrap gap-2">
-                    {inspectedNode.traversable && inspectedNode.id !== traversal.root.id && (
-                      <Button
-                        variant="default"
-                        size="sm"
-                        onClick={() => {
-                          const nextType = inspectedNode.type as TraversableType;
-                          setEntityType(nextType);
-                          void loadEntitiesForType(nextType, inspectedNode.id);
-                        }}
-                      >
-                        Traverse From Here
-                        <ArrowRight className="h-3.5 w-3.5" />
-                      </Button>
-                    )}
-                    {inspectedNode.type === 'customer' && (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => onOpenCustomer(inspectedNode.id)}
-                      >
-                        Open Account Ledger
-                      </Button>
-                    )}
-                  </div>
-
-                  {/* Custom Edges List (with delete for owners/admins) */}
-                  {traversal.edges.some((e) => e.kind === 'custom') && (
-                    <div className="space-y-2 border-t border-white/[0.07] pt-3">
-                      <div className="font-mono text-[10px] uppercase tracking-wider text-zinc-500">
-                        Explicit Custom Links
-                      </div>
-                      {traversal.edges
-                        .filter((e) => e.kind === 'custom')
-                        .map((e) => (
-                          <div
-                            key={e.id}
-                            className="flex items-center justify-between gap-2 rounded-xl border border-blue-500/20 bg-blue-500/[0.06] px-3 py-2 text-[11px]"
-                          >
-                            <span className="font-mono text-blue-300 truncate">{e.link_type}</span>
-                            {canEditLinks && (
-                              <button
-                                type="button"
-                                onClick={() => void handleDeleteCustomLink(e.id)}
-                                className="text-zinc-400 hover:text-rose-300 cursor-pointer"
-                                title="Delete custom link"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            )}
-                          </div>
-                        ))}
-                    </div>
+                      </Panel>
+                    </section>
                   )}
-                </>
+                </div>
+              ) : loadingTraversal || entities === null ? (
+                <div className="space-y-3">
+                  <Skeleton className="h-5 w-2/3" />
+                  <Skeleton className="h-48" />
+                </div>
               ) : (
-                <p className="text-xs text-zinc-500">Select an entity to inspect its live subgraph.</p>
+                <EmptyState title="Nothing selected">Choose a record to see its fields.</EmptyState>
               )}
             </Card>
           </div>
         </div>
       ) : mode === 'api' ? (
-        <div key="mode-api" className="yastr-screen-enter grid grid-cols-1 gap-5 lg:grid-cols-12">
-          {/* Left 7 cols: Structured Governed Query Builder + Live Results */}
-          <Card className="lg:col-span-7 p-5 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <div className="font-mono text-[10px] uppercase tracking-wider text-zinc-500">
-                  POST /api/v1/ontology/query
-                </div>
-                <h2 className="mt-0.5 text-base font-semibold text-white">
-                  Governed Ontology Query Playground
-                </h2>
-              </div>
-              {queryResult && (
-                <div className="flex items-center gap-2 font-mono text-[10px] text-zinc-400">
-                  <Badge variant="info">
-                    {queryResult.returned} / {queryResult.total_matched} matched
-                  </Badge>
-                  <span>{queryResult.query_ms}ms</span>
-                </div>
-              )}
-            </div>
-
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void runPlaygroundQuery();
-              }}
-              className="rounded-xl border border-white/[0.08] bg-white/[0.025] p-3.5 space-y-3 text-xs"
+        <div key="mode-api" className="yastr-screen-enter grid grid-cols-1 items-start gap-5 xl:grid-cols-12">
+          <Card className="min-w-0 space-y-4 p-5 xl:col-span-7">
+            <SectionTitle
+              hint="Runs under your own role, so hidden fields stay hidden."
+              actions={
+                queryResult && (
+                  <span className="text-[11px] text-zinc-400">
+                    <span className="font-mono tabular-nums text-zinc-200">
+                      {queryResult.returned} of {queryResult.total_matched}
+                    </span>{' '}
+                    matched in <span className="font-mono tabular-nums">{queryResult.query_ms}ms</span>
+                  </span>
+                )
+              }
             >
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-4">
-                <div>
-                  <label className="mb-1 block text-[10px] text-zinc-400">Object Type</label>
-                  <select
-                    aria-label="Query object type"
-                    value={queryObjType}
-                    onChange={(e) => {
-                      setQueryObjType(e.target.value as QueryObjectType);
-                      setQueryField('');
-                      setQueryValue('');
-                    }}
-                    className="h-9 w-full rounded-xl border border-white/12 bg-white/[0.04] px-2.5 text-xs text-zinc-100"
-                  >
-                    {(['customer', 'product', 'supplier', 'invoice', 'action'] as QueryObjectType[])
-                      .filter((t) => graph.nodes.some((n) => n.type === t))
-                      .map((t) => (
-                        <option key={t} value={t}>
-                          {t}
+              Query live records
+            </SectionTitle>
+
+            <Panel>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void runPlaygroundQuery();
+                }}
+                className="space-y-3.5"
+              >
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <Field label="Record type">
+                    <Select
+                      value={queryObjType}
+                      onChange={(e) => {
+                        setQueryObjType(e.target.value as QueryObjectType);
+                        setQueryField('');
+                        setQueryValue('');
+                      }}
+                    >
+                      {(['customer', 'product', 'supplier', 'invoice', 'action'] as QueryObjectType[])
+                        .filter((t) => nodeOf(t))
+                        .map((t) => (
+                          <option key={t} value={t}>
+                            {typeLabel(t)}
+                          </option>
+                        ))}
+                    </Select>
+                  </Field>
+                  <Field label="Filter by (optional)">
+                    <Select value={queryField} onChange={(e) => setQueryField(e.target.value)}>
+                      <option value="">No filter</option>
+                      <FieldOptions node={nodeOf(queryObjType)} />
+                    </Select>
+                  </Field>
+                </div>
+                <Reveal open={queryField !== ''} className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <Field label="Condition">
+                    <Select value={queryOp} onChange={(e) => setQueryOp(e.target.value as QueryOp)}>
+                      {QUERY_OPS.map((op) => (
+                        <option key={op.id} value={op.id}>
+                          {op.label}
                         </option>
                       ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-[10px] text-zinc-400">Filter Field (optional)</label>
-                  <select
-                    aria-label="Filter field"
-                    value={queryField}
-                    onChange={(e) => setQueryField(e.target.value)}
-                    className="h-9 w-full rounded-xl border border-white/12 bg-white/[0.04] px-2.5 text-xs text-zinc-100"
-                  >
-                    <option value="">— No filter —</option>
-                    {(graph.nodes.find((n) => n.type === queryObjType)?.visible_fields ?? []).map((f) => (
-                      <option key={f} value={f}>
-                        {f}
-                      </option>
-                    ))}
-                    {(graph.nodes.find((n) => n.type === queryObjType)?.custom_properties ?? []).map((cp) => (
-                      <option key={`custom.${cp.key}`} value={`custom.${cp.key}`}>
-                        custom.{cp.key}
-                      </option>
-                    ))}
-                    {(graph.nodes.find((n) => n.type === queryObjType)?.custom_derived_functions ?? []).map((df) => (
-                      <option key={`derived.${df.key}`} value={`derived.${df.key}`}>
-                        derived.{df.key}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-[10px] text-zinc-400">Operator</label>
-                  <select
-                    aria-label="Filter operator"
-                    value={queryOp}
-                    onChange={(e) => setQueryOp(e.target.value as QueryOp)}
-                    disabled={!queryField}
-                    className="h-9 w-full rounded-xl border border-white/12 bg-white/[0.04] px-2.5 text-xs text-zinc-100 disabled:opacity-40"
-                  >
-                    <option value="contains">contains</option>
-                    <option value="eq">eq (=)</option>
-                    <option value="neq">neq (!=)</option>
-                    <option value="gt">gt (&gt;)</option>
-                    <option value="gte">gte (&gt;=)</option>
-                    <option value="lt">lt (&lt;)</option>
-                    <option value="lte">lte (&lt;=)</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-[10px] text-zinc-400">Value</label>
-                  <Input
-                    value={queryValue}
-                    onChange={(e) => setQueryValue(e.target.value)}
-                    disabled={!queryField}
-                    placeholder="e.g. VIP, open, 1000"
-                  />
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                <div className="flex items-center gap-4">
-                  <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-300 cursor-pointer">
-                    <input
-                      type="checkbox"
+                    </Select>
+                  </Field>
+                  <Field label="Value">
+                    <Input value={queryValue} onChange={(e) => setQueryValue(e.target.value)} />
+                  </Field>
+                </Reveal>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+                    <Checkbox
+                      label="Include linked records"
                       checked={queryIncludeLinks}
                       onChange={(e) => setQueryIncludeLinks(e.target.checked)}
                     />
-                    Include 1-hop graph links
-                  </label>
-                  <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-400 cursor-pointer">
-                    <input
-                      type="checkbox"
+                    <Checkbox
+                      label="Show raw JSON"
                       checked={showRawJson}
                       onChange={(e) => setShowRawJson(e.target.checked)}
                     />
-                    Raw JSON
-                  </label>
+                  </div>
+                  <Button type="submit" loading={runningQuery}>
+                    <Play className="h-3.5 w-3.5" />
+                    Run query
+                  </Button>
                 </div>
-                <Button type="submit" size="sm" disabled={runningQuery}>
-                  <Play className="h-3.5 w-3.5" />
-                  {runningQuery ? 'Querying...' : 'Run Query'}
-                </Button>
-              </div>
-            </form>
+              </form>
+            </Panel>
 
-            {/* Query Results */}
             {!queryResult ? (
-              <Skeleton className="h-64 w-full" />
+              runningQuery ? (
+                <SkeletonRows rows={5} />
+              ) : (
+                <EmptyState icon={Database} title="No results yet">
+                  Run a query to see matching records.
+                </EmptyState>
+              )
             ) : showRawJson ? (
-              <pre className="max-h-[420px] overflow-auto rounded-xl border border-white/[0.08] bg-black/50 p-3.5 font-mono text-[11px] text-zinc-300">
+              <pre
+                tabIndex={0}
+                className="yastr-focus max-h-[560px] overflow-auto rounded-xl border border-white/[0.08] bg-black/40 p-3.5 font-mono text-[11px] leading-relaxed text-zinc-300"
+              >
                 {JSON.stringify(queryResult, null, 2)}
               </pre>
             ) : queryResult.items.length === 0 ? (
-              <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-8 text-center text-xs text-zinc-400">
-                No {queryResult.object_type} objects matched your filter criteria under role{' '}
-                <span className="font-mono text-zinc-200">{queryResult.role}</span>.
-              </div>
+              <EmptyState icon={Database} title={`No ${typeLabel(queryResult.object_type).toLowerCase()} records match`}>
+                Change the filter, or remove it to see everything your role can read.
+              </EmptyState>
             ) : (
-              <div className="max-h-[440px] space-y-2 overflow-y-auto pr-1">
-                {queryResult.items.map((item) => {
-                  const title =
-                    String(
-                      item.properties.name ??
-                        item.properties.title ??
-                        item.properties.sku ??
-                        item.properties.invoice_number ??
-                        item.id,
-                    );
-                  const customEntries = Object.entries(item.custom_properties ?? {}).filter(
-                    ([, v]) => v !== null && v !== undefined,
-                  );
-                  return (
-                    <div
-                      key={item.id}
-                      className="rounded-xl border border-white/[0.08] bg-white/[0.025] p-3 space-y-2 text-xs"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="min-w-0">
-                          <span className="font-semibold text-white">{title}</span>
-                          <span className="ml-2 font-mono text-[10px] text-zinc-500">{item.id}</span>
-                        </div>
-                        <div className="flex items-center gap-1.5">
-                          {item.links && item.links.length > 0 && (
-                            <Badge variant="muted">{item.links.length} links</Badge>
-                          )}
-                          {item.object_type === 'customer' && (
-                            <button
-                              type="button"
-                              onClick={() => onOpenCustomer(item.id)}
-                              className="text-[11px] text-blue-400 hover:text-blue-300 cursor-pointer"
-                            >
-                              Open →
-                            </button>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="flex flex-wrap gap-x-4 gap-y-1 font-mono text-[10.5px] text-zinc-400">
-                        {Object.entries(item.properties)
-                          .filter(([k]) => !['id', 'name', 'title', 'updated_at'].includes(k))
-                          .slice(0, 6)
-                          .map(([k, v]) => (
-                            <span key={k}>
-                              <span className="text-zinc-500">{k}:</span>{' '}
-                              <span className="text-zinc-200">{renderPropValue(v)}</span>
-                            </span>
-                          ))}
-                      </div>
-
-                      {customEntries.length > 0 && (
-                        <div className="flex flex-wrap gap-1.5 pt-0.5">
-                          {customEntries.map(([k, v]) => (
-                            <span
-                              key={k}
-                              className="rounded-md border border-blue-500/20 bg-blue-500/[0.07] px-2 py-0.5 font-mono text-[10px] text-blue-200"
-                            >
-                              custom.{k} = {String(v)}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-
-                      {item.derived_values && Object.keys(item.derived_values).length > 0 && (
-                        <div className="flex flex-wrap gap-1.5 pt-0.5">
-                          {Object.entries(item.derived_values)
-                            .filter(([, v]) => v !== null)
-                            .map(([k, v]) => (
-                              <span
-                                key={k}
-                                className="rounded-md border border-emerald-500/20 bg-emerald-500/[0.07] px-2 py-0.5 font-mono text-[10px] text-emerald-200"
-                              >
-                                derived.{k} = {String(v)}
-                              </span>
-                            ))}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
+              <div
+                key={`${queryResult.object_type}-${queryResult.total_matched}-${queryResult.query_ms}`}
+                className="yastr-stagger divide-y divide-white/[0.06]"
+              >
+                {queryResult.items.map((item) => (
+                  <QueryResultRow key={item.id} item={item} onOpenCustomer={onOpenCustomer} />
+                ))}
               </div>
             )}
           </Card>
 
-          {/* Right 5 cols: Native MCP Server, Agent Snippets & Executable Action Catalog */}
-          <div className="lg:col-span-5 space-y-5">
-            {/* Pillar 4: Native Remote MCP Server Config & Live Handshake */}
-            <Card className="p-5 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Terminal className="h-4 w-4 text-blue-400" />
-                  <h3 className="text-sm font-semibold text-white">Native MCP Server</h3>
-                </div>
-                <Badge variant="success">POST /api/v1/mcp</Badge>
-              </div>
-              <p className="text-xs text-zinc-400">
-                Plug Claude Desktop, Cursor, Antigravity, or enterprise agents directly into your company&apos;s live Ontology via Streamable HTTP MCP.
-              </p>
-
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-[10px] font-mono uppercase tracking-wider text-zinc-500">
-                  <span>mcpServers JSON</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const cfg = JSON.stringify(
-                        {
-                          mcpServers: {
-                            yastr: {
-                              type: 'http',
-                              url: `${window.location.origin}/api/v1/mcp`,
-                              headers: { Authorization: 'Bearer yst_YOUR_API_KEY' },
-                            },
-                          },
-                        },
-                        null,
-                        2,
-                      );
-                      void navigator.clipboard.writeText(cfg);
-                      pushToast('success', 'Copied MCP server config JSON.');
-                    }}
-                    className="inline-flex items-center gap-1 text-zinc-400 hover:text-white cursor-pointer"
-                  >
-                    <Copy className="h-3 w-3" /> Copy Config
-                  </button>
-                </div>
-                <pre className="overflow-x-auto rounded-xl border border-white/[0.08] bg-black/50 p-3 font-mono text-[10.5px] text-zinc-300 leading-relaxed">
-{JSON.stringify(
-  {
-    mcpServers: {
-      yastr: {
-        type: 'http',
-        url: `${window.location.origin}/api/v1/mcp`,
-        headers: { Authorization: 'Bearer yst_YOUR_API_KEY' },
-      },
-    },
-  },
-  null,
-  2,
-)}
-                </pre>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={testingMcp}
-                  onClick={() => void runMcpHandshakeTest()}
-                >
-                  <Play className="h-3.5 w-3.5" />
-                  {testingMcp ? 'Testing...' : 'Test Live MCP Handshake'}
-                </Button>
+          <div className="min-w-0 space-y-5 xl:col-span-5">
+            <Card className="space-y-4 p-5">
+              <SectionTitle
+                icon={Terminal}
+                hint="Connect Claude, Cursor or any MCP client to your live records."
+                actions={
+                  <Button variant="outline" size="sm" loading={testingMcp} onClick={() => void runMcpHandshakeTest()}>
+                    Test connection
+                  </Button>
+                }
+              >
+                MCP server
+              </SectionTitle>
+              <Reveal open={mcpHandshake !== null}>
                 {mcpHandshake && (
-                  <span className="font-mono text-[10px] text-emerald-400">
-                    {mcpHandshake.serverName} · v{mcpHandshake.protocolVersion}
-                  </span>
+                  <Banner tone="success">
+                    <div>
+                      Connected to <span className="font-mono">{mcpHandshake.serverName}</span>, protocol{' '}
+                      <span className="font-mono">{mcpHandshake.protocolVersion}</span>, {mcpHandshake.tools.length} tools:
+                    </div>
+                    <div className="mt-1 break-words font-mono text-[11px]">{mcpHandshake.tools.join(', ')}</div>
+                  </Banner>
                 )}
-              </div>
+              </Reveal>
+              <CodeBlock
+                title="Client configuration"
+                code={mcpConfig}
+                onCopy={() => void copyText(mcpConfig, 'Copied the MCP configuration')}
+              />
+            </Card>
 
-              {mcpHandshake && (
-                <div className="flex flex-wrap gap-1.5 pt-1">
-                  {mcpHandshake.tools.map((t) => (
-                    <span
-                      key={t}
-                      className="rounded-md border border-emerald-500/20 bg-emerald-500/[0.08] px-2 py-0.5 font-mono text-[10px] text-emerald-300"
-                    >
-                      {t}()
-                    </span>
+            <Card className="space-y-4 p-5">
+              <SectionTitle
+                icon={Code2}
+                hint={
+                  <>
+                    Create a key with <code className="font-mono text-zinc-200">ontology:read</code> or{' '}
+                    <code className="font-mono text-zinc-200">ontology:execute</code> in System Settings, under
+                    Workspace.
+                  </>
+                }
+              >
+                REST API
+              </SectionTitle>
+              <CodeBlock
+                title="Run this query"
+                code={queryCurl}
+                onCopy={() => void copyText(queryCurl, 'Copied the query command')}
+              />
+              <CodeBlock
+                title="Approve an action (dry run)"
+                code={executeCurl}
+                onCopy={() => void copyText(executeCurl, 'Copied the action command')}
+              />
+            </Card>
+
+            <Card className="space-y-3 p-5">
+              <SectionTitle actions={manifest && <Tag>{manifest.schema_version}</Tag>}>
+                Actions an agent can take
+              </SectionTitle>
+              {manifest ? (
+                <div className="divide-y divide-white/[0.06]">
+                  {manifest.executable_actions.map((act) => (
+                    <div key={act.action_type} className="py-2.5 text-xs last:pb-0">
+                      <div className="break-all font-mono font-medium text-zinc-100">{act.action_type}</div>
+                      <p className="mt-0.5 leading-relaxed text-zinc-400">{act.description}</p>
+                      <p className="mt-1 text-[11px] text-zinc-500">
+                        Needs <span className="break-words font-mono">{act.required_params.join(', ')}</span>
+                      </p>
+                    </div>
                   ))}
                 </div>
+              ) : (
+                <SkeletonRows rows={3} className="-mx-5" />
               )}
-            </Card>
-
-            <Card className="p-5 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Code2 className="h-4 w-4 text-blue-400" />
-                  <h3 className="text-sm font-semibold text-white">REST &amp; SDK Snippets</h3>
-                </div>
-                <Badge variant="info">yst_ Bearer</Badge>
-              </div>
-              <p className="text-xs text-zinc-400">
-                Create an API key with <code className="font-mono text-zinc-200">ontology:read</code> /{' '}
-                <code className="font-mono text-zinc-200">ontology:execute</code> in{' '}
-                <span className="text-zinc-200">System → Workspace</span>. Every external call enforces RBAC field stripping, DQ circuit breakers, and full audit logging.
-              </p>
-
-              {/* Live Query cURL */}
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-[10px] font-mono uppercase tracking-wider text-zinc-500">
-                  <span>1. Structured Query</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const snippet = `curl -X POST ${window.location.origin}/api/v1/ontology/query \\\n  -H "Authorization: Bearer $YASTR_API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '${JSON.stringify(buildCurrentQueryPayload())}'`;
-                      void navigator.clipboard.writeText(snippet);
-                      pushToast('success', 'Copied query cURL command.');
-                    }}
-                    className="inline-flex items-center gap-1 text-zinc-400 hover:text-white cursor-pointer"
-                  >
-                    <Copy className="h-3 w-3" /> Copy
-                  </button>
-                </div>
-                <pre className="overflow-x-auto rounded-xl border border-white/[0.08] bg-black/50 p-3 font-mono text-[10.5px] text-zinc-300 leading-relaxed">
-{`curl -X POST ${window.location.origin}/api/v1/ontology/query \\
-  -H "Authorization: Bearer $YASTR_API_KEY" \\
-  -H "Content-Type: application/json" \\
-  -d '${JSON.stringify(buildCurrentQueryPayload())}'`}
-                </pre>
-              </div>
-
-              {/* Action Execution cURL */}
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-[10px] font-mono uppercase tracking-wider text-zinc-500">
-                  <span>2. Governed Action Execution</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const snippet = `curl -X POST ${window.location.origin}/api/v1/ontology/actions/execute \\\n  -H "Authorization: Bearer $YASTR_API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{"action_type":"approve_action","action_id":"act_...","dry_run":true}'`;
-                      void navigator.clipboard.writeText(snippet);
-                      pushToast('success', 'Copied action execution cURL command.');
-                    }}
-                    className="inline-flex items-center gap-1 text-zinc-400 hover:text-white cursor-pointer"
-                  >
-                    <Copy className="h-3 w-3" /> Copy
-                  </button>
-                </div>
-                <pre className="overflow-x-auto rounded-xl border border-white/[0.08] bg-black/50 p-3 font-mono text-[10.5px] text-zinc-300 leading-relaxed">
-{`curl -X POST ${window.location.origin}/api/v1/ontology/actions/execute \\
-  -H "Authorization: Bearer $YASTR_API_KEY" \\
-  -H "Content-Type: application/json" \\
-  -d '{"action_type":"approve_action","action_id":"act_...","dry_run":true}'`}
-                </pre>
-              </div>
-            </Card>
-
-            {/* Executable Actions Manifest */}
-            <Card className="p-5 space-y-3">
-              <div className="flex items-center justify-between">
-                <div className="font-mono text-[10px] uppercase tracking-wider text-zinc-500">
-                  GET /api/v1/ontology/manifest
-                </div>
-                <Badge variant="muted">{manifest?.schema_version ?? 'yastr.ontology.v1'}</Badge>
-              </div>
-              <div className="space-y-2">
-                {(manifest?.executable_actions ?? []).map((act) => (
-                  <div
-                    key={act.action_type}
-                    className="rounded-xl border border-white/[0.08] bg-white/[0.025] px-3 py-2 text-xs"
-                  >
-                    <div className="font-mono font-medium text-blue-300">{act.action_type}</div>
-                    <p className="mt-0.5 text-[11px] text-zinc-400">{act.description}</p>
-                    <div className="mt-1 font-mono text-[10px] text-zinc-500">
-                      params: {act.required_params.join(', ')}
-                    </div>
-                  </div>
-                ))}
-              </div>
             </Card>
           </div>
         </div>
       ) : (
-        <div key="mode-triggers" className="yastr-screen-enter grid grid-cols-1 gap-5 lg:grid-cols-12">
-          {/* Left 5 cols: Create Declarative Trigger Rule */}
-          <Card className="lg:col-span-5 p-5 space-y-4">
-            <div>
-              <div className="font-mono text-[10px] uppercase tracking-wider text-zinc-500">
-                BUSINESS-AS-CODE // RULE COMPILER
-              </div>
-              <h2 className="mt-0.5 text-base font-semibold text-white">New Declarative Trigger</h2>
-              <p className="mt-1 text-xs text-zinc-400">
-                Bind automated tasks or state transitions directly to built-in fields,{' '}
-                <code className="font-mono text-zinc-200">custom.*</code>, or{' '}
-                <code className="font-mono text-zinc-200">derived.*</code> formulas. Runs are idempotent and DQ-gated.
-              </p>
-            </div>
+        <div key="mode-triggers" className="yastr-screen-enter grid grid-cols-1 items-start gap-5 xl:grid-cols-12">
+          <Card className="min-w-0 space-y-4 p-5 xl:col-span-5">
+            <SectionTitle hint="When a record meets the condition, yastr does the task once for that record.">
+              New trigger
+            </SectionTitle>
 
-            <form onSubmit={(e) => void handleCreateTrigger(e)} className="space-y-3 text-xs">
-              <div>
-                <label className="mb-1 block text-[10px] text-zinc-400">Rule Name</label>
+            <form onSubmit={(e) => void handleCreateTrigger(e)} className="space-y-3.5">
+              <Field label="Name">
                 <Input
                   value={trgName}
                   onChange={(e) => setTrgName(e.target.value)}
-                  placeholder="e.g. High Credit Utilization Review"
+                  placeholder="High credit use review"
                   required
                 />
-              </div>
+              </Field>
 
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="mb-1 block text-[10px] text-zinc-400">Target Object</label>
-                  <select
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <Field label="For every">
+                  <Select
                     value={trgObjType}
                     onChange={(e) => {
                       const t = e.target.value as TraversableType;
                       setTrgObjType(t);
-                      const firstField =
-                        graph.nodes.find((n) => n.type === t)?.visible_fields[0] ?? 'name';
-                      setTrgField(firstField);
-                      if (t !== 'customer' && trgEffectType === 'set_dispute_pause') {
-                        setTrgEffectType('create_task');
-                      }
+                      setTrgField(nodeOf(t)?.visible_fields[0] ?? 'name');
+                      if (t !== 'customer' && trgEffectType === 'set_dispute_pause') setTrgEffectType('create_task');
                     }}
-                    className="h-9 w-full rounded-xl border border-white/12 bg-white/[0.04] px-2.5 text-xs text-zinc-100"
                   >
-                    <option value="customer">customer</option>
-                    <option value="product">product</option>
-                    <option value="supplier">supplier</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="mb-1 block text-[10px] text-zinc-400">IF Field</label>
-                  <select
-                    value={trgField}
-                    onChange={(e) => setTrgField(e.target.value)}
-                    className="h-9 w-full rounded-xl border border-white/12 bg-white/[0.04] px-2.5 text-xs text-zinc-100"
-                  >
-                    {(graph.nodes.find((n) => n.type === trgObjType)?.visible_fields ?? []).map((f) => (
-                      <option key={f} value={f}>
-                        {f}
+                    {allowedTraversableTypes.map((t) => (
+                      <option key={t} value={t}>
+                        {typeLabel(t)}
                       </option>
                     ))}
-                    {(graph.nodes.find((n) => n.type === trgObjType)?.custom_properties ?? []).map((cp) => (
-                      <option key={`custom.${cp.key}`} value={`custom.${cp.key}`}>
-                        custom.{cp.key}
+                  </Select>
+                </Field>
+                <Field label="When">
+                  <Select value={trgField} onChange={(e) => setTrgField(e.target.value)}>
+                    <FieldOptions node={nodeOf(trgObjType)} />
+                  </Select>
+                </Field>
+                <Field label="Condition">
+                  <Select value={trgOp} onChange={(e) => setTrgOp(e.target.value as QueryOp)}>
+                    {QUERY_OPS.map((op) => (
+                      <option key={op.id} value={op.id}>
+                        {op.label}
                       </option>
                     ))}
-                    {(graph.nodes.find((n) => n.type === trgObjType)?.custom_derived_functions ?? []).map(
-                      (df) => (
-                        <option key={`derived.${df.key}`} value={`derived.${df.key}`}>
-                          derived.{df.key}
-                        </option>
-                      ),
-                    )}
-                  </select>
-                </div>
+                  </Select>
+                </Field>
+                <Field label="Value">
+                  <Input value={trgValue} onChange={(e) => setTrgValue(e.target.value)} required />
+                </Field>
               </div>
 
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="mb-1 block text-[10px] text-zinc-400">Operator</label>
-                  <select
-                    value={trgOp}
-                    onChange={(e) => setTrgOp(e.target.value as QueryOp)}
-                    className="h-9 w-full rounded-xl border border-white/12 bg-white/[0.04] px-2.5 text-xs text-zinc-100"
-                  >
-                    <option value="gte">&gt;= (gte)</option>
-                    <option value="gt">&gt; (gt)</option>
-                    <option value="lte">&lt;= (lte)</option>
-                    <option value="lt">&lt; (lt)</option>
-                    <option value="eq">= (eq)</option>
-                    <option value="neq">!= (neq)</option>
-                    <option value="contains">contains</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="mb-1 block text-[10px] text-zinc-400">Threshold / Value</label>
-                  <Input
-                    value={trgValue}
-                    onChange={(e) => setTrgValue(e.target.value)}
-                    placeholder="e.g. 85 or VIP"
-                    required
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="mb-1 block text-[10px] text-zinc-400">THEN Action Effect</label>
-                <select
+              <Field label="Then">
+                <Select
                   value={trgEffectType}
-                  onChange={(e) =>
-                    setTrgEffectType(
-                      e.target.value as 'create_task' | 'set_dispute_pause' | 'set_custom_property',
-                    )
-                  }
-                  className="h-9 w-full rounded-xl border border-white/12 bg-white/[0.04] px-2.5 text-xs text-zinc-100"
+                  onChange={(e) => setTrgEffectType(e.target.value as OntologyTriggerItem['effect_type'])}
                 >
-                  <option value="create_task">Create Follow-up Task</option>
+                  <option value="create_task">{EFFECT_LABELS.create_task}</option>
                   {trgObjType === 'customer' && (
-                    <option value="set_dispute_pause">Pause Automated Chasing (Dispute)</option>
+                    <option value="set_dispute_pause">{EFFECT_LABELS.set_dispute_pause}</option>
                   )}
-                  <option value="set_custom_property">Set Custom Property Value</option>
-                </select>
+                  <option value="set_custom_property">{EFFECT_LABELS.set_custom_property}</option>
+                </Select>
+              </Field>
+
+              <div key={trgEffectType} className="yastr-screen-enter">
+                {trgEffectType === 'create_task' && (
+                  <div className="grid grid-cols-[1fr_6.5rem] gap-3">
+                    <Field label="Task title" hint={'Use {{name}} or any {{derived_…}} value.'}>
+                      <Input value={trgTitleTemplate} onChange={(e) => setTrgTitleTemplate(e.target.value)} required />
+                    </Field>
+                    <Field label="Due in (days)">
+                      <Input
+                        type="number"
+                        min={0}
+                        max={90}
+                        step={1}
+                        value={trgDueDays}
+                        onChange={(e) => setTrgDueDays(e.target.value)}
+                        required
+                      />
+                    </Field>
+                  </div>
+                )}
+                {trgEffectType === 'set_dispute_pause' && (
+                  <Field label="Reason shown on the account" hint="Leave blank to use the trigger name.">
+                    <Input value={trgTitleTemplate} onChange={(e) => setTrgTitleTemplate(e.target.value)} />
+                  </Field>
+                )}
+                {trgEffectType === 'set_custom_property' && (
+                  <div className="grid grid-cols-2 gap-3">
+                    <Field label="Property key">
+                      <Input
+                        value={trgPropKey}
+                        onChange={(e) => setTrgPropKey(e.target.value)}
+                        placeholder="account_tier"
+                        className="font-mono text-xs"
+                        required
+                      />
+                    </Field>
+                    <Field label="New value">
+                      <Input value={trgPropVal} onChange={(e) => setTrgPropVal(e.target.value)} required />
+                    </Field>
+                  </div>
+                )}
               </div>
 
-              {trgEffectType === 'create_task' && (
-                <div className="grid grid-cols-4 gap-2">
-                  <div className="col-span-3">
-                    <label className="mb-1 block text-[10px] text-zinc-400">
-                      Task Title Template ({'{{name}}'}, {'{{derived_*}}'})
-                    </label>
-                    <Input
-                      value={trgTitleTemplate}
-                      onChange={(e) => setTrgTitleTemplate(e.target.value)}
-                      required
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-[10px] text-zinc-400">Due (d)</label>
-                    <Input
-                      type="number"
-                      min={0}
-                      max={90}
-                      value={trgDueDays}
-                      onChange={(e) => setTrgDueDays(Number(e.target.value) || 0)}
-                    />
-                  </div>
-                </div>
-              )}
-
-              {trgEffectType === 'set_dispute_pause' && (
-                <div>
-                  <label className="mb-1 block text-[10px] text-zinc-400">Dispute Reason Template</label>
-                  <Input
-                    value={trgTitleTemplate}
-                    onChange={(e) => setTrgTitleTemplate(e.target.value)}
-                    placeholder="Auto-paused by rule for {{name}}"
-                  />
-                </div>
-              )}
-
-              {trgEffectType === 'set_custom_property' && (
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="mb-1 block text-[10px] text-zinc-400">Custom Property Key</label>
-                    <Input
-                      value={trgPropKey}
-                      onChange={(e) => setTrgPropKey(e.target.value)}
-                      placeholder="e.g. account_tier"
-                      required
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-[10px] text-zinc-400">Target Value</label>
-                    <Input
-                      value={trgPropVal}
-                      onChange={(e) => setTrgPropVal(e.target.value)}
-                      placeholder="e.g. VIP"
-                      required
-                    />
-                  </div>
-                </div>
-              )}
-
-              <Button type="submit" size="sm" disabled={savingTrigger} className="w-full">
-                <Zap className="h-3.5 w-3.5" />
-                {savingTrigger ? 'Saving Trigger...' : 'Create Declarative Trigger'}
-              </Button>
+              <div className="flex justify-end pt-1">
+                <Button type="submit" loading={savingTrigger}>
+                  Create trigger
+                </Button>
+              </div>
             </form>
           </Card>
 
-          {/* Right 7 cols: Active Triggers + Dry-Run / Live Results */}
-          <div className="lg:col-span-7 space-y-5">
-            <Card className="p-5 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="text-sm font-semibold text-white">
-                  Compiled Declarative Triggers ({triggers.length})
-                </h2>
-                <Button variant="outline" size="sm" onClick={() => void loadTriggers()}>
-                  <RefreshCw className={`h-3.5 w-3.5 ${loadingTriggers ? 'animate-spin' : ''}`} />
-                  Refresh
-                </Button>
-              </div>
-
-              {loadingTriggers ? (
-                <Skeleton className="h-40 w-full" />
-              ) : triggers.length === 0 ? (
-                <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-8 text-center text-xs text-zinc-400">
-                  No declarative triggers defined yet. Create a rule on the left to bind live tasks or state updates to your ontology.
-                </div>
-              ) : (
-                <div className="space-y-2.5">
-                  {triggers.map((trg) => (
-                    <div
-                      key={trg.id}
-                      className="rounded-xl border border-white/[0.08] bg-white/[0.025] p-3.5 space-y-2.5 text-xs"
-                    >
-                      <div className="flex flex-wrap items-start justify-between gap-2">
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <span className="font-semibold text-white">{trg.name}</span>
-                            <Badge variant={trg.enabled ? 'success' : 'muted'}>
-                              {trg.enabled ? 'Active' : 'Paused'}
-                            </Badge>
-                            <Badge variant="info">{trg.object_type}</Badge>
-                          </div>
-                          <div className="mt-1.5 flex flex-wrap gap-1.5 font-mono text-[10px]">
-                            {trg.conditions.map((c, idx) => (
-                              <span
-                                key={idx}
-                                className="rounded bg-white/[0.06] px-2 py-0.5 text-zinc-300"
-                              >
-                                IF {c.field} {c.op} {String(c.value)}
-                              </span>
-                            ))}
-                            <span className="rounded bg-blue-500/15 px-2 py-0.5 text-blue-300">
-                              THEN {trg.effect_type}
-                            </span>
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-1.5">
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            disabled={runningTriggerId === trg.id}
-                            onClick={() => void handleRunTrigger(trg.id, true)}
-                          >
-                            Dry-Run
-                          </Button>
-                          <Button
-                            size="sm"
-                            disabled={runningTriggerId === trg.id || !trg.enabled}
-                            onClick={() => void handleRunTrigger(trg.id, false)}
-                          >
-                            <Play className="h-3 w-3" />
-                            Run
-                          </Button>
-                          <button
-                            type="button"
-                            onClick={() => void handleToggleTrigger(trg)}
-                            className="rounded-lg border border-white/10 px-2 py-1 text-[10px] text-zinc-400 hover:text-white cursor-pointer"
-                          >
-                            {trg.enabled ? 'Pause' : 'Enable'}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleDeleteTrigger(trg.id)}
-                            className="p-1 text-zinc-500 hover:text-rose-300 cursor-pointer"
-                            title="Delete trigger"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      </div>
-
-                      <div className="font-mono text-[10px] text-zinc-500">
-                        {trg.fired_count} entity execution(s) recorded
-                        {trg.last_run_at ? ` · last matched ${trg.last_matched_count}` : ' · never executed'}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </Card>
-
+          <div className="min-w-0 space-y-5 xl:col-span-7">
             {lastTriggerRun && (
-              <Card className="p-5 space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <div className="font-mono text-[10px] uppercase tracking-wider text-zinc-500">
-                      {lastTriggerRun.dry_run ? 'DRY-RUN PREVIEW' : 'LIVE EXECUTION LOG'}
-                    </div>
-                    <h3 className="text-sm font-semibold text-white">{lastTriggerRun.trigger_name}</h3>
-                  </div>
-                  <Badge variant={lastTriggerRun.dry_run ? 'info' : 'success'}>
-                    {lastTriggerRun.matched_count} matched · {lastTriggerRun.fired_count} fired ·{' '}
-                    {lastTriggerRun.skipped_already_fired} skipped
-                  </Badge>
-                </div>
+              <Card key={`${lastTriggerRun.trigger_id}-${lastTriggerRun.dry_run}`} className="yastr-screen-enter p-5">
+                <SectionTitle
+                  hint={
+                    <>
+                      {lastTriggerRun.matched_count} matched
+                      {!lastTriggerRun.dry_run && <>, {lastTriggerRun.fired_count} fired</>},{' '}
+                      {lastTriggerRun.skipped_already_fired} already fired
+                    </>
+                  }
+                  actions={
+                    <IconButton label="Close results" className="-mr-2 -mt-1" onClick={() => setLastTriggerRun(null)}>
+                      <X className="h-4 w-4" />
+                    </IconButton>
+                  }
+                >
+                  {lastTriggerRun.dry_run ? 'Dry run' : 'Run'}: {lastTriggerRun.trigger_name}
+                </SectionTitle>
                 {lastTriggerRun.results.length === 0 ? (
-                  <p className="text-xs text-zinc-400">No entities matched the trigger conditions.</p>
+                  <p className="mt-3 text-xs text-zinc-500">No records meet the condition.</p>
                 ) : (
-                  <div className="space-y-1.5 text-xs">
+                  <div className="mt-2 max-h-80 divide-y divide-white/[0.06] overflow-y-auto text-xs">
                     {lastTriggerRun.results.map((r) => (
-                      <div
-                        key={r.object_id}
-                        className="flex items-center justify-between gap-2 rounded-xl border border-white/[0.07] bg-white/[0.025] px-3 py-2"
-                      >
+                      <div key={r.object_id} className="flex items-start justify-between gap-3 py-2.5">
                         <div className="min-w-0">
-                          <span className="font-medium text-zinc-100">{r.object_label}</span>
-                          <span className="ml-2 text-[11px] text-zinc-400">{r.detail}</span>
+                          <div className="font-medium text-zinc-100">{r.object_label}</div>
+                          <div className="mt-0.5 break-words text-zinc-400">{r.detail}</div>
                         </div>
                         <Badge
                           variant={
                             r.status === 'fired'
                               ? 'success'
-                              : r.status === 'would_fire'
-                                ? 'info'
-                                : 'muted'
+                              : r.status === 'error'
+                                ? 'high'
+                                : r.status === 'would_fire'
+                                  ? 'default'
+                                  : 'muted'
                           }
                         >
-                          {r.status}
+                          {RUN_STATUS_LABELS[r.status]}
                         </Badge>
                       </div>
                     ))}
@@ -2644,7 +1898,143 @@ export function OntologyPage({
                 )}
               </Card>
             )}
+
+            <Card className="overflow-hidden">
+              <SectionTitle className="px-5 pb-3 pt-5">
+                Your triggers{triggers ? ` (${triggers.length})` : ''}
+              </SectionTitle>
+              {triggers === null ? (
+                <SkeletonRows rows={3} />
+              ) : triggers.length === 0 ? (
+                <EmptyState icon={Zap} title="No triggers yet">
+                  Create one to have yastr act on your live records for you.
+                </EmptyState>
+              ) : (
+                <div className="yastr-stagger divide-y divide-white/[0.06]">
+                  {triggers.map((trg) => {
+                    const busy = runningTrigger?.id === trg.id;
+                    return (
+                      <div key={trg.id} className="space-y-3 px-5 py-4 text-xs">
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="text-sm font-medium text-white">{trg.name}</div>
+                            <p className="mt-1 leading-relaxed text-zinc-400">
+                              For every {typeLabel(trg.object_type).toLowerCase()} where{' '}
+                              {trg.conditions.map((c, idx) => (
+                                <span key={idx}>
+                                  {idx > 0 && ' and '}
+                                  <span className="break-all font-mono text-zinc-200">{c.field}</span>{' '}
+                                  {operatorText(c.op)}{' '}
+                                  <span className="break-all font-mono text-zinc-200">{String(c.value)}</span>
+                                </span>
+                              ))}
+                              : {EFFECT_LABELS[trg.effect_type].toLowerCase()}
+                            </p>
+                          </div>
+                          <Badge variant={trg.enabled ? 'success' : 'muted'}>{trg.enabled ? 'Active' : 'Paused'}</Badge>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11px] text-zinc-500">
+                            {trg.last_run_at
+                              ? `Fired ${trg.fired_count} time${trg.fired_count === 1 ? '' : 's'} · last run ${formatDateTime(trg.last_run_at)}, ${trg.last_matched_count} matched`
+                              : 'Never run'}
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              loading={busy && runningTrigger.dryRun}
+                              disabled={busy}
+                              onClick={() => void handleRunTrigger(trg.id, true)}
+                            >
+                              Dry run
+                            </Button>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              loading={busy && !runningTrigger.dryRun}
+                              disabled={busy || !trg.enabled}
+                              onClick={() => void handleRunTrigger(trg.id, false)}
+                            >
+                              Run now
+                            </Button>
+                            <IconButton
+                              label={trg.enabled ? `Pause ${trg.name}` : `Resume ${trg.name}`}
+                              onClick={() => void handleToggleTrigger(trg)}
+                            >
+                              {trg.enabled ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+                            </IconButton>
+                            <IconButton
+                              label={`Delete ${trg.name}`}
+                              className="hover:text-rose-300"
+                              onClick={() => void handleDeleteTrigger(trg.id)}
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </IconButton>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </Card>
           </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function QueryResultRow({
+  item,
+  onOpenCustomer,
+}: {
+  item: OntologyQueryItem;
+  onOpenCustomer: (customerId: string) => void;
+}) {
+  const p = item.properties;
+  const title = String(p.name ?? p.title ?? p.sku ?? p.invoice_number ?? item.id);
+  const extras = [
+    ...Object.entries(item.custom_properties ?? {}).map(([k, v]) => [`custom.${k}`, v] as const),
+    ...Object.entries(item.derived_values ?? {}).map(([k, v]) => [`derived.${k}`, v] as const),
+  ].filter(([, v]) => v !== null && v !== undefined);
+
+  return (
+    <div className="space-y-2 py-3.5 text-xs">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <div className="text-sm font-medium text-white">{title}</div>
+          <div className="break-all font-mono text-[11px] text-zinc-500">{item.id}</div>
+        </div>
+        <div className="flex shrink-0 items-center gap-3">
+          {item.links && item.links.length > 0 && (
+            <span className="text-[11px] text-zinc-500">
+              {item.links.length} link{item.links.length === 1 ? '' : 's'}
+            </span>
+          )}
+          {item.object_type === 'customer' && <TextLink onClick={() => onOpenCustomer(item.id)}>Open account</TextLink>}
+        </div>
+      </div>
+      <dl className="flex flex-wrap gap-x-5 gap-y-1">
+        {Object.entries(p)
+          .filter(([k]) => !['id', 'name', 'title', 'updated_at'].includes(k))
+          .slice(0, 6)
+          .map(([k, v]) => (
+            <div key={k} className="flex min-w-0 gap-1.5">
+              <dt className="text-zinc-500">{k.replace(/_/g, ' ')}</dt>
+              <dd className="min-w-0 break-words font-mono tabular-nums text-zinc-200">{renderPropValue(v)}</dd>
+            </div>
+          ))}
+      </dl>
+      {extras.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {extras.map(([k, v]) => (
+            <Tag key={k}>
+              {k} = {String(v)}
+            </Tag>
+          ))}
         </div>
       )}
     </div>

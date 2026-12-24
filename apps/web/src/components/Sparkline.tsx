@@ -1,4 +1,5 @@
 import { useId, useMemo, useState } from 'react';
+import { useElementWidth } from '../hooks/useElementWidth';
 import { formatShortDate } from '../lib/utils';
 
 export interface SparkPoint {
@@ -15,14 +16,13 @@ export function Sparkline({
   format,
   label,
   height = 36,
-  width = 160,
 }: {
   points: SparkPoint[];
   format: (v: number) => string;
   label: string;
   height?: number;
-  width?: number;
 }) {
+  const { ref, width } = useElementWidth<HTMLDivElement>(160);
   const [hover, setHover] = useState<number | null>(null);
   const tipId = useId();
   const pad = 4;
@@ -54,7 +54,7 @@ export function Sparkline({
 
   if (!geometry || points.length === 0) {
     return (
-      <div className="flex items-center text-[10px] text-slate-400" style={{ height, width }}>
+      <div ref={ref} className="flex w-full items-center text-[11px] text-zinc-500" style={{ height }}>
         No history yet
       </div>
     );
@@ -71,7 +71,7 @@ export function Sparkline({
   }
 
   return (
-    <div className="relative" style={{ width }}>
+    <div ref={ref} className="relative w-full">
       <svg
         width={width}
         height={height}
@@ -80,7 +80,7 @@ export function Sparkline({
         tabIndex={0}
         aria-label={`${label}: ${points.length} points, latest ${last?.value !== null && last ? format(last.value!) : 'n/a'}`}
         aria-describedby={active ? tipId : undefined}
-        className="overflow-visible outline-none focus-visible:ring-2 focus-visible:ring-slate-300 rounded"
+        className="yastr-focus block overflow-visible rounded"
         onPointerMove={(e) => setHover(indexFromPointer(e.clientX, e.currentTarget.getBoundingClientRect()))}
         onPointerLeave={() => setHover(null)}
         onFocus={() => setHover(lastIdx)}
@@ -91,27 +91,27 @@ export function Sparkline({
         }}
       >
         {geometry.segments.map((d, i) => (
-          <path key={i} d={d} fill="none" stroke="#94a3b8" strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
+          <path key={i} d={d} fill="none" stroke="#a1a1aa" strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
         ))}
         {hover !== null && (
-          <line x1={geometry.x(hover)} x2={geometry.x(hover)} y1={0} y2={height} stroke="#cbd5e1" strokeWidth={1} />
+          <line x1={geometry.x(hover)} x2={geometry.x(hover)} y1={0} y2={height} stroke="rgba(255,255,255,0.35)" strokeWidth={1} />
         )}
         {active?.value !== null && active && hover !== null && (
-          <circle cx={geometry.x(hover)} cy={geometry.y(active.value!)} r={4} fill="#0f172a" stroke="#fff" strokeWidth={2} />
+          <circle cx={geometry.x(hover)} cy={geometry.y(active.value!)} r={4} fill="#fafafa" stroke="#0c0e13" strokeWidth={2} />
         )}
         {hover === null && last && last.value !== null && (
-          <circle cx={geometry.x(lastIdx)} cy={geometry.y(last.value)} r={4} fill="#0f172a" stroke="#fff" strokeWidth={2} />
+          <circle cx={geometry.x(lastIdx)} cy={geometry.y(last.value)} r={4} fill="#fafafa" stroke="#0c0e13" strokeWidth={2} />
         )}
       </svg>
       {active && hover !== null && (
         <div
           id={tipId}
           role="tooltip"
-          className="pointer-events-none absolute -top-8 z-10 whitespace-nowrap rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] text-slate-700 shadow-sm"
-          style={{ left: Math.min(Math.max(geometry.x(hover) - 40, -8), width - 72) }}
+          className="yastr-glass-solid pointer-events-none absolute -top-8 z-10 whitespace-nowrap rounded-lg px-2 py-0.5 text-[11px] text-zinc-200"
+          style={{ left: Math.min(Math.max(geometry.x(hover) - 60, 0), Math.max(0, width - 130)) }}
         >
-          <span className="text-slate-400">{formatShortDate(active.date)}</span>{' '}
-          <span className="font-semibold">{active.value === null ? 'n/a' : format(active.value)}</span>
+          <span className="text-zinc-500">{formatShortDate(active.date)}</span>{' '}
+          <span className="font-mono font-medium tabular-nums">{active.value === null ? 'n/a' : format(active.value)}</span>
         </div>
       )}
     </div>
@@ -143,15 +143,15 @@ export function StatTile({
 }) {
   const tone =
     delta === null || delta === 0
-      ? 'text-slate-500'
+      ? 'text-zinc-400'
       : (delta > 0) === upIsGood
-        ? 'text-emerald-700'
-        : 'text-rose-700';
+        ? 'text-emerald-300'
+        : 'text-rose-300';
   return (
-    <div className="space-y-1.5 rounded-md border border-slate-200 p-3">
-      <div className="text-[11px] text-slate-500">{label}</div>
-      <div className="text-lg font-semibold text-slate-900">{value}</div>
-      <div className={`text-[11px] ${tone}`}>
+    <div className="yastr-glass-soft min-w-0 space-y-1.5 rounded-xl p-3.5">
+      <div className="text-[11px] text-zinc-400">{label}</div>
+      <div className="font-mono text-lg font-semibold tabular-nums text-white">{value}</div>
+      <div className={`text-[11px] tabular-nums ${tone}`}>
         {delta === null
           ? `No data ${deltaLabel}`
           : `${delta > 0 ? '▲ +' : delta < 0 ? '▼ −' : ''}${formatDelta(Math.abs(delta))} ${deltaLabel}`}

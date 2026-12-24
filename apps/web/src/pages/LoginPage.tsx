@@ -1,12 +1,18 @@
 import { useState, type FormEvent } from 'react';
 import { ShieldCheck } from 'lucide-react';
 import { api, ApiError, type MePayload } from '../lib/api';
-import { Button, Card, Input } from '../components/ui';
+import { Banner, Button, Card, Field, Input, Segmented } from '../components/ui';
 
 type AuthMode = 'login' | 'invite' | 'reset';
 
 const DEMO_LOGIN_ENABLED =
   import.meta.env.DEV || import.meta.env.VITE_ENABLE_DEMO_LOGIN === 'true';
+
+const MODES = [
+  { id: 'login', label: 'Sign in' },
+  { id: 'invite', label: 'Accept invite' },
+  { id: 'reset', label: 'Reset password' },
+] as const;
 
 const DEV_ACCOUNTS = DEMO_LOGIN_ENABLED
   ? ([
@@ -124,8 +130,8 @@ export function LoginPage({ onSignedIn }: { onSignedIn: (me: MePayload) => void 
   }
 
   return (
-    <div className="yastr-workspace flex min-h-screen items-center justify-center p-6">
-      <Card className="yastr-modal-panel w-full max-w-md rounded-3xl p-7 border-white/12">
+    <div className="yastr-workspace flex min-h-screen items-start justify-center px-4 py-[max(1.5rem,12vh)] sm:px-6">
+      <Card className="yastr-modal-panel w-full max-w-md p-6 sm:p-7">
         <div className="mb-6 flex items-center gap-3">
           <div className="flex h-10 w-10 items-center justify-center rounded-full border border-white/15 bg-white/[0.08] text-white">
             <ShieldCheck className="h-5 w-5" />
@@ -136,215 +142,177 @@ export function LoginPage({ onSignedIn }: { onSignedIn: (me: MePayload) => void 
           </div>
         </div>
 
-        {/* Mode Switcher */}
-        <div className="mb-5 grid grid-cols-3 gap-1 rounded-full border border-white/10 bg-white/[0.03] p-1 text-xs">
-          {(
-            [
-              { id: 'login', label: 'Sign in' },
-              { id: 'invite', label: 'Accept invite' },
-              { id: 'reset', label: 'Reset password' },
-            ] as const
-          ).map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => switchMode(item.id)}
-              className={`rounded-full px-2.5 py-1.5 font-medium transition-all duration-150 cursor-pointer ${
-                mode === item.id
-                  ? 'yastr-accent-primary'
-                  : 'text-zinc-400 hover:text-white'
-              }`}
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>
+        <Segmented
+          fill
+          ariaLabel="Sign-in options"
+          value={mode}
+          onChange={switchMode}
+          options={MODES}
+          className="mb-5"
+        />
 
         {banner && (
-          <div className="mb-4 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
+          <Banner tone="success" className="mb-4">
             {banner}
-          </div>
+          </Banner>
         )}
-
         {error && (
-          <div className="mb-4 rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+          <Banner tone="error" className="mb-4">
             {error}
-          </div>
+          </Banner>
         )}
 
-        {mode === 'login' && (
-          <>
-            <form onSubmit={(e) => void handleLogin(e)} className="space-y-4">
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700" htmlFor="email">
-                  Work email
-                </label>
-                <Input
-                  id="email"
-                  type="email"
-                  required
-                  autoComplete="email"
-                  placeholder="you@company.com"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                />
-              </div>
-
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700" htmlFor="password">
-                  Password
-                </label>
-                <Input
-                  id="password"
-                  type="password"
-                  required
-                  autoComplete="current-password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                />
-              </div>
-
-              <Button type="submit" className="w-full" disabled={submitting}>
-                {submitting ? 'Signing in...' : 'Sign in'}
-              </Button>
-            </form>
-
-            {DEMO_LOGIN_ENABLED && (
-              <div className="mt-6 border-t border-slate-100 pt-4">
-                <p className="mb-2 text-[11px] font-medium uppercase tracking-wider text-slate-400">
-                  Local Pilot Personas (Thames Valley Supplies)
-                </p>
-                <div className="grid grid-cols-1 gap-1.5">
-                  {DEV_ACCOUNTS.map((acct) => (
-                    <button
-                      key={acct.email}
-                      type="button"
-                      onClick={() => {
-                        setEmail(acct.email);
-                        setPassword('yastr-dev-password');
-                      }}
-                      className="flex items-center justify-between rounded-md border border-slate-200 px-2.5 py-1.5 text-left text-xs transition hover:border-slate-300 hover:bg-slate-50 cursor-pointer"
-                    >
-                      <span className="font-medium text-slate-800">{acct.label}</span>
-                      <span className="text-[11px] text-slate-500">{acct.hint}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-          </>
-        )}
-
-        {mode === 'invite' && (
-          <form onSubmit={(e) => void handleAcceptInvite(e)} className="space-y-4">
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-700" htmlFor="invite-token">
-                One-time invite token
-              </label>
-              <Input
-                id="invite-token"
-                required
-                placeholder="Paste invite token from workspace admin"
-                value={inviteToken}
-                onChange={(e) => setInviteToken(e.target.value)}
-              />
-            </div>
-
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-700" htmlFor="invite-name">
-                Full name
-              </label>
-              <Input
-                id="invite-name"
-                required
-                placeholder="Jane Smith"
-                value={inviteName}
-                onChange={(e) => setInviteName(e.target.value)}
-              />
-            </div>
-
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-700" htmlFor="invite-password">
-                Create password (min 10 characters)
-              </label>
-              <Input
-                id="invite-password"
-                type="password"
-                required
-                minLength={10}
-                autoComplete="new-password"
-                value={invitePassword}
-                onChange={(e) => setInvitePassword(e.target.value)}
-              />
-            </div>
-
-            <Button type="submit" className="w-full" disabled={submitting}>
-              {submitting ? 'Activating account...' : 'Accept Invite & Sign In'}
-            </Button>
-          </form>
-        )}
-
-        {mode === 'reset' && (
-          <div className="space-y-4">
-            <form onSubmit={(e) => void handleRequestReset(e)} className="space-y-3">
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700" htmlFor="reset-email">
-                  Account email
-                </label>
-                <Input
-                  id="reset-email"
-                  type="email"
-                  required
-                  placeholder="you@company.com"
-                  value={resetEmail}
-                  onChange={(e) => setResetEmail(e.target.value)}
-                />
-              </div>
-              <Button type="submit" variant="outline" className="w-full" disabled={submitting}>
-                {submitting ? 'Requesting...' : 'Request Reset Token'}
-              </Button>
-            </form>
-
-            {(resetRequested || resetToken) && (
-              <form
-                onSubmit={(e) => void handleConfirmReset(e)}
-                className="space-y-3 border-t border-slate-100 pt-4"
-              >
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-700" htmlFor="reset-token">
-                    Reset token
-                  </label>
+        <div key={mode} className="yastr-screen-enter">
+          {mode === 'login' && (
+            <>
+              <form onSubmit={(e) => void handleLogin(e)} className="space-y-4">
+                <Field label="Work email">
                   <Input
-                    id="reset-token"
+                    id="email"
+                    type="email"
                     required
-                    placeholder="Paste reset token"
-                    value={resetToken}
-                    onChange={(e) => setResetToken(e.target.value)}
+                    autoComplete="email"
+                    placeholder="you@company.com"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
                   />
-                </div>
+                </Field>
 
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-700" htmlFor="reset-pass">
-                    New password (min 10 characters)
-                  </label>
+                <Field label="Password">
                   <Input
-                    id="reset-pass"
+                    id="password"
                     type="password"
                     required
-                    minLength={10}
-                    autoComplete="new-password"
-                    value={resetNewPassword}
-                    onChange={(e) => setResetNewPassword(e.target.value)}
+                    autoComplete="current-password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
                   />
-                </div>
+                </Field>
 
-                <Button type="submit" className="w-full" disabled={submitting}>
-                  {submitting ? 'Updating password...' : 'Confirm Password Reset'}
+                <Button type="submit" className="w-full" loading={submitting}>
+                  Sign in
                 </Button>
               </form>
-            )}
-          </div>
-        )}
+
+              {DEMO_LOGIN_ENABLED && (
+                <div className="mt-6 border-t border-white/[0.06] pt-4">
+                  <p className="mb-2 text-[11px] font-medium text-zinc-500">
+                    Local Pilot Personas (Thames Valley Supplies)
+                  </p>
+                  <div className="grid grid-cols-1 gap-1.5">
+                    {DEV_ACCOUNTS.map((acct) => (
+                      <button
+                        key={acct.email}
+                        type="button"
+                        onClick={() => {
+                          setEmail(acct.email);
+                          setPassword('yastr-dev-password');
+                        }}
+                        className="yastr-btn yastr-focus flex items-center justify-between gap-3 rounded-xl border border-white/[0.09] px-3 py-2 text-left text-xs hover:border-white/[0.16] hover:bg-white/[0.05] cursor-pointer"
+                      >
+                        <span className="font-medium text-zinc-50">{acct.label}</span>
+                        <span className="text-[11px] text-zinc-400">{acct.hint}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+
+          {mode === 'invite' && (
+            <form onSubmit={(e) => void handleAcceptInvite(e)} className="space-y-4">
+              <Field label="One-time invite token">
+                <Input
+                  id="invite-token"
+                  required
+                  placeholder="Paste invite token from workspace admin"
+                  value={inviteToken}
+                  onChange={(e) => setInviteToken(e.target.value)}
+                />
+              </Field>
+
+              <Field label="Full name">
+                <Input
+                  id="invite-name"
+                  required
+                  placeholder="Jane Smith"
+                  value={inviteName}
+                  onChange={(e) => setInviteName(e.target.value)}
+                />
+              </Field>
+
+              <Field label="Create password (min 10 characters)">
+                <Input
+                  id="invite-password"
+                  type="password"
+                  required
+                  minLength={10}
+                  autoComplete="new-password"
+                  value={invitePassword}
+                  onChange={(e) => setInvitePassword(e.target.value)}
+                />
+              </Field>
+
+              <Button type="submit" className="w-full" loading={submitting}>
+                Accept Invite &amp; Sign In
+              </Button>
+            </form>
+          )}
+
+          {mode === 'reset' && (
+            <div className="space-y-4">
+              <form onSubmit={(e) => void handleRequestReset(e)} className="space-y-3">
+                <Field label="Account email">
+                  <Input
+                    id="reset-email"
+                    type="email"
+                    required
+                    placeholder="you@company.com"
+                    value={resetEmail}
+                    onChange={(e) => setResetEmail(e.target.value)}
+                  />
+                </Field>
+                <Button type="submit" variant="outline" className="w-full" loading={submitting}>
+                  Request Reset Token
+                </Button>
+              </form>
+
+              {(resetRequested || resetToken) && (
+                <form
+                  onSubmit={(e) => void handleConfirmReset(e)}
+                  className="space-y-3 border-t border-white/[0.06] pt-4"
+                >
+                  <Field label="Reset token">
+                    <Input
+                      id="reset-token"
+                      required
+                      placeholder="Paste reset token"
+                      value={resetToken}
+                      onChange={(e) => setResetToken(e.target.value)}
+                    />
+                  </Field>
+
+                  <Field label="New password (min 10 characters)">
+                    <Input
+                      id="reset-pass"
+                      type="password"
+                      required
+                      minLength={10}
+                      autoComplete="new-password"
+                      value={resetNewPassword}
+                      onChange={(e) => setResetNewPassword(e.target.value)}
+                    />
+                  </Field>
+
+                  <Button type="submit" className="w-full" loading={submitting}>
+                    Confirm Password Reset
+                  </Button>
+                </form>
+              )}
+            </div>
+          )}
+        </div>
       </Card>
     </div>
   );

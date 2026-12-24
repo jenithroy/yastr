@@ -22,7 +22,7 @@ export interface ActionItem {
   company_id: string;
   playbook: PlaybookName;
   action_type: 'send_email';
-  subject_type: 'customer';
+  subject_type: 'customer' | 'product' | 'supplier';
   subject_id: string;
   subject_name: string;
   rep_code: string;
@@ -887,10 +887,11 @@ export const api = {
       unsent_action_queue?: number;
     }>('/health');
   },
-  listActions(params?: { status?: string; playbook?: string }) {
+  listActions(params?: { status?: string; playbook?: string; limit?: number }) {
     const qs = new URLSearchParams();
     if (params?.status && params.status !== 'all') qs.set('status', params.status);
     if (params?.playbook && params.playbook !== 'all') qs.set('playbook', params.playbook);
+    if (params?.limit) qs.set('limit', String(params.limit));
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return apiFetch<ActionsListPayload>(`/actions${suffix}`);
   },

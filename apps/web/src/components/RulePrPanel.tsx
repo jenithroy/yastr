@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Check, GitPullRequest, History, RotateCcw, Sparkles, X } from 'lucide-react';
+import { Check, GitPullRequest, History, RotateCcw, Sparkles } from 'lucide-react';
 import type { PlaybookName } from '@yastr/ontology';
 import {
   api,
@@ -7,37 +7,59 @@ import {
   type RulePrItem,
   type RuleVersionItem,
 } from '../lib/api';
+import { playbookLabel } from '../lib/playbooks';
+import { describeRuleConfig } from '../lib/rule-settings';
 import { formatDateTime } from '../lib/utils';
-import { Badge, Button, Card } from './ui';
+import {
+  Badge,
+  Banner,
+  Button,
+  Card,
+  EmptyState,
+  Reveal,
+  SectionTitle,
+  Segmented,
+  Select,
+  SkeletonRows,
+} from './ui';
+
+const CHANGE_SOURCES: Record<RuleVersionItem['change_source'], string> = {
+  manual_edit: 'Edited by hand',
+  rule_pr_promoted: 'From a rule PR',
+  rollback: 'Rolled back',
+};
+
+const PR_FILTERS = [
+  { id: 'open', label: 'Open' },
+  { id: 'all', label: 'All' },
+] as const;
 
 interface RulePrPanelProps {
   canManage: boolean;
+  /** Every playbook this role can see, for the release history picker. */
+  playbooks: ReadonlyArray<{ id: PlaybookName; name: string }>;
   onRuleChanged: () => void;
 }
 
-export function RulePrPanel({ canManage, onRuleChanged }: RulePrPanelProps) {
-  const [prs, setPrs] = useState<RulePrItem[]>([]);
+export function RulePrPanel({ canManage, playbooks, onRuleChanged }: RulePrPanelProps) {
+  const [prs, setPrs] = useState<RulePrItem[] | null>(null);
   const [filter, setFilter] = useState<'open' | 'all'>('open');
-  const [loadingPrs, setLoadingPrs] = useState(true);
   const [analyzing, setAnalyzing] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const [historyPlaybook, setHistoryPlaybook] = useState<PlaybookName>('overdue_invoices');
-  const [versions, setVersions] = useState<RuleVersionItem[]>([]);
+  const [versions, setVersions] = useState<RuleVersionItem[] | null>(null);
   const [showHistory, setShowHistory] = useState(false);
 
   const loadPrs = useCallback(async () => {
-    setLoadingPrs(true);
-    setError(null);
     try {
       const res = await api.listRulePrs(filter === 'open' ? 'open' : undefined);
       setPrs(res.data.items);
     } catch (err) {
+      setPrs((prev) => prev ?? []);
       setError(err instanceof ApiError ? err.message : 'Failed to load Rule PRs');
-    } finally {
-      setLoadingPrs(false);
     }
   }, [filter]);
 
@@ -45,8 +67,9 @@ export function RulePrPanel({ canManage, onRuleChanged }: RulePrPanelProps) {
     try {
       const res = await api.listRuleVersions(pb);
       setVersions(res.data.items);
-    } catch {
+    } catch (err) {
       setVersions([]);
+      setError(err instanceof ApiError ? err.message : 'Failed to load release history');
     }
   }, []);
 
@@ -69,11 +92,11 @@ export function RulePrPanel({ canManage, onRuleChanged }: RulePrPanelProps) {
       await loadPrs();
       if (res.data.created_prs.length > 0) {
         setBanner(
-          `Proposed ${res.data.created_prs.length} new Rule PR${res.data.created_prs.length === 1 ? '' : 's'} from operator edit & outcome telemetry.`,
+          `Proposed ${res.data.created_prs.length} rule change${res.data.created_prs.length === 1 ? '' : 's'} from your team's decisions.`,
         );
       } else {
         setBanner(
-          `Telemetry analyzed (${res.data.open_prs.length} open Rule PR${res.data.open_prs.length === 1 ? '' : 's'}). No new threshold changes warranted yet.`,
+          `No new changes to suggest yet. ${res.data.open_prs.length} still open.`,
         );
       }
     } catch (err) {
@@ -84,7 +107,7 @@ export function RulePrPanel({ canManage, onRuleChanged }: RulePrPanelProps) {
   }
 
   async function handlePromote(pr: RulePrItem) {
-    setBusyId(pr.id);
+    setBusyId(`promote_${pr.id}`);
     setBanner(null);
     setError(null);
     try {
@@ -92,7 +115,7 @@ export function RulePrPanel({ canManage, onRuleChanged }: RulePrPanelProps) {
       await loadPrs();
       if (showHistory) void loadVersions(historyPlaybook);
       onRuleChanged();
-      setBanner(`Promoted ${pr.playbook} to v${res.data.rule.version}.`);
+      setBanner(`${playbookLabel(pr.playbook)} is now on v${res.data.rule.version}.`);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to promote Rule PR');
     } finally {
@@ -101,13 +124,13 @@ export function RulePrPanel({ canManage, onRuleChanged }: RulePrPanelProps) {
   }
 
   async function handleReject(pr: RulePrItem) {
-    setBusyId(pr.id);
+    setBusyId(`reject_${pr.id}`);
     setBanner(null);
     setError(null);
     try {
       await api.rejectRulePr(pr.id);
       await loadPrs();
-      setBanner(`Rejected Rule PR "${pr.title}".`);
+      setBanner(`Rejected "${pr.title}".`);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to reject Rule PR');
     } finally {
@@ -123,7 +146,7 @@ export function RulePrPanel({ canManage, onRuleChanged }: RulePrPanelProps) {
       const res = await api.rollbackRuleVersion(playbook, targetVersion);
       await loadVersions(playbook);
       onRuleChanged();
-      setBanner(`Rolled ${playbook} back to v${targetVersion} snapshot (published as v${res.data.rule.version}).`);
+      setBanner(`${playbookLabel(playbook)} is back on the v${targetVersion} settings, published as v${res.data.rule.version}.`);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to rollback rule version');
     } finally {
@@ -131,237 +154,223 @@ export function RulePrPanel({ canManage, onRuleChanged }: RulePrPanelProps) {
     }
   }
 
+  const historyName = playbooks.find((p) => p.id === historyPlaybook)?.name ?? playbookLabel(historyPlaybook);
+
   return (
-    <Card className="p-5 space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-            <GitPullRequest className="h-4 w-4 text-slate-600" />
-            Rule Pull Requests &amp; Release History
-            <Badge variant="muted">SPEC 02</Badge>
-          </div>
-          <p className="mt-0.5 text-xs text-slate-500">
-            Self-improving rules without silent mutation — every proposal is backtested on operator edits, dismissals, and £ recoveries.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 p-0.5 text-xs">
-            <button
-              type="button"
-              onClick={() => setFilter('open')}
-              className={`rounded px-2.5 py-1 font-medium cursor-pointer ${
-                filter === 'open' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-white'
-              }`}
-            >
-              Open
-            </button>
-            <button
-              type="button"
-              onClick={() => setFilter('all')}
-              className={`rounded px-2.5 py-1 font-medium cursor-pointer ${
-                filter === 'all' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-white'
-              }`}
-            >
-              All
-            </button>
-          </div>
-
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setShowHistory((v) => !v)}
-          >
-            <History className="h-3.5 w-3.5" />
-            {showHistory ? 'Hide Releases' : 'Release History'}
-          </Button>
-
-          {canManage && (
-            <Button size="sm" disabled={analyzing} onClick={() => void handleAnalyze()}>
-              <Sparkles className="h-3.5 w-3.5" />
-              {analyzing ? 'Analyzing...' : 'Analyze Telemetry'}
-            </Button>
-          )}
-        </div>
-      </div>
-
+    <div className="space-y-5">
       {banner && (
-        <div className="rounded-md border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-800">
+        <Banner tone="success" onDismiss={() => setBanner(null)}>
           {banner}
-        </div>
+        </Banner>
       )}
       {error && (
-        <div className="rounded-md border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs text-rose-700">
+        <Banner tone="error" onDismiss={() => setError(null)}>
           {error}
-        </div>
+        </Banner>
       )}
 
-      {loadingPrs ? (
-        <p className="text-xs text-slate-400">Loading Rule PRs...</p>
-      ) : prs.length === 0 ? (
-        <div className="rounded-md border border-dashed border-slate-200 bg-slate-50/70 p-4 text-xs text-slate-500">
-          No {filter === 'open' ? 'open ' : ''}Rule PRs yet. As your team approves, edits, schedules, or dismisses Inbox actions, run <strong>Analyze Telemetry</strong> to propose backtested rule diffs.
-        </div>
-      ) : (
-        <div className="space-y-3">
-          {prs.map((pr) => (
-            <div
-              key={pr.id}
-              className="rounded-md border border-slate-200 bg-white p-4 space-y-3"
-            >
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Badge
-                      variant={
-                        pr.status === 'promoted'
-                          ? 'success'
-                          : pr.status === 'open'
-                            ? 'info'
-                            : 'muted'
-                      }
-                    >
-                      {pr.status}
-                    </Badge>
-                    <span className="font-mono text-[11px] text-slate-500">
-                      {pr.playbook} · v{pr.base_version} → v{pr.proposed_version}
+      <Card className="overflow-hidden">
+        <SectionTitle
+          className="p-5"
+          icon={GitPullRequest}
+          hint="yastr suggests a change when your team's edits and dismissals point to one. Nothing changes until you promote it."
+          actions={
+            <>
+              <Segmented
+                kind="filter"
+                ariaLabel="Filter rule changes"
+                value={filter}
+                onChange={(next) => {
+                  if (next === filter) return;
+                  setPrs(null);
+                  setFilter(next);
+                }}
+                options={PR_FILTERS}
+              />
+              <Button
+                variant="outline"
+                size="sm"
+                aria-expanded={showHistory}
+                onClick={() => {
+                  setVersions(null);
+                  setShowHistory((v) => !v);
+                }}
+              >
+                <History className="h-3.5 w-3.5" />
+                Release history
+              </Button>
+              {canManage && (
+                <Button size="sm" loading={analyzing} onClick={() => void handleAnalyze()}>
+                  <Sparkles className="h-3.5 w-3.5" />
+                  Look for changes
+                </Button>
+              )}
+            </>
+          }
+        >
+          Rule PRs
+        </SectionTitle>
+
+        {prs === null ? (
+          <SkeletonRows rows={3} />
+        ) : prs.length === 0 ? (
+          <EmptyState icon={GitPullRequest} title={filter === 'open' ? 'No open rule changes' : 'No rule changes yet'}>
+            As your team approves, edits and dismisses Inbox actions, yastr will have more to learn from.
+          </EmptyState>
+        ) : (
+          <div key={filter} className="yastr-stagger divide-y divide-white/[0.06] border-t border-white/[0.06]">
+            {prs.map((pr) => {
+              const busy = busyId === `promote_${pr.id}` || busyId === `reject_${pr.id}`;
+              return (
+                <div key={pr.id} className="space-y-3.5 p-5">
+                  <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
+                    <div className="min-w-0 max-w-2xl">
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-400">
+                        <Badge
+                          variant={pr.status === 'promoted' ? 'success' : pr.status === 'open' ? 'info' : 'muted'}
+                        >
+                          {pr.status}
+                        </Badge>
+                        {playbookLabel(pr.playbook)}
+                        <span className="font-mono">
+                          v{pr.base_version} → v{pr.proposed_version}
+                        </span>
+                      </div>
+                      <h3 className="mt-2 text-sm font-semibold text-white">{pr.title}</h3>
+                      <p className="mt-1 text-xs leading-relaxed text-zinc-400">{pr.rationale}</p>
+                    </div>
+
+                    {canManage && pr.status === 'open' && (
+                      <div className="flex items-center gap-2">
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          loading={busyId === `reject_${pr.id}`}
+                          disabled={busy}
+                          onClick={() => void handleReject(pr)}
+                        >
+                          Reject
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          loading={busyId === `promote_${pr.id}`}
+                          disabled={busy}
+                          onClick={() => void handlePromote(pr)}
+                        >
+                          <Check className="h-3.5 w-3.5" />
+                          Promote to v{pr.proposed_version}
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="overflow-x-auto rounded-xl border border-white/[0.08] bg-black/40 p-3 font-mono text-[11px] leading-relaxed">
+                    {pr.diff.map((d, idx) => (
+                      <div key={idx}>
+                        <div className="text-rose-300">
+                          - {d.field}: {String(d.before)}
+                          {d.unit ? ` (${d.unit})` : ''}
+                        </div>
+                        <div className="text-emerald-300">
+                          + {d.field}: {String(d.after)}
+                          {d.unit ? ` (${d.unit})` : ''}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-[11px] text-zinc-500">
+                    <span>
+                      Based on {pr.evidence.sample_size} decisions: {pr.evidence.dismiss_rate_pct}% dismissed,{' '}
+                      {pr.evidence.edit_rate_pct}% edited
+                      {pr.evidence.avg_schedule_delay_days > 0 && (
+                        <>, sent {pr.evidence.avg_schedule_delay_days} days later on average</>
+                      )}
+                      {pr.evidence.estimated_noise_reduction_pct > 0 && (
+                        <>. Estimated {pr.evidence.estimated_noise_reduction_pct}% fewer unwanted actions</>
+                      )}
+                    </span>
+                    <span>
+                      {pr.decided_at
+                        ? `${pr.status}${pr.decided_by_name ? ` by ${pr.decided_by_name}` : ''}, ${formatDateTime(pr.decided_at)}`
+                        : formatDateTime(pr.created_at)}
                     </span>
                   </div>
-                  <h3 className="mt-1.5 text-sm font-semibold text-slate-900">{pr.title}</h3>
-                  <p className="mt-1 text-xs text-slate-600">{pr.rationale}</p>
                 </div>
-
-                {canManage && pr.status === 'open' && (
-                  <div className="flex items-center gap-2">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      disabled={busyId === pr.id}
-                      onClick={() => void handleReject(pr)}
-                    >
-                      <X className="h-3.5 w-3.5" />
-                      Reject
-                    </Button>
-                    <Button
-                      size="sm"
-                      disabled={busyId === pr.id}
-                      onClick={() => void handlePromote(pr)}
-                    >
-                      <Check className="h-3.5 w-3.5" />
-                      Promote v{pr.proposed_version}
-                    </Button>
-                  </div>
-                )}
-              </div>
-
-              {/* Monospace - / + Diff Block */}
-              <div className="rounded-md border border-slate-800 bg-slate-950 p-3 font-mono text-[11px] leading-relaxed">
-                <div className="mb-1.5 text-[10px] uppercase tracking-wider text-slate-400">
-                  rules/{pr.playbook}.diff (v{pr.base_version} → v{pr.proposed_version})
-                </div>
-                {pr.diff.map((d, idx) => (
-                  <div key={idx} className="space-y-0.5">
-                    <div className="text-rose-300">
-                      - {d.field}: {String(d.before)}
-                      {d.unit ? ` (${d.unit})` : ''}
-                    </div>
-                    <div className="text-emerald-300">
-                      + {d.field}: {String(d.after)}
-                      {d.unit ? ` (${d.unit})` : ''}
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              {/* Evidence Telemetry Chips */}
-              <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
-                <Badge variant="muted">n={pr.evidence.sample_size} decisions</Badge>
-                <Badge variant="muted">Dismiss rate: {pr.evidence.dismiss_rate_pct}%</Badge>
-                <Badge variant="muted">Edit rate: {pr.evidence.edit_rate_pct}%</Badge>
-                {pr.evidence.avg_schedule_delay_days > 0 && (
-                  <Badge variant="muted">Avg delay: {pr.evidence.avg_schedule_delay_days}d</Badge>
-                )}
-                {pr.evidence.estimated_noise_reduction_pct > 0 && (
-                  <Badge variant="success">
-                    Est. -{pr.evidence.estimated_noise_reduction_pct}% noise
-                  </Badge>
-                )}
-                <span className="ml-auto text-[11px] text-slate-400">
-                  {pr.decided_at
-                    ? `${pr.status} by ${pr.decided_by_name ?? 'owner'} · ${formatDateTime(pr.decided_at)}`
-                    : formatDateTime(pr.created_at)}
-                </span>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {/* Release History & 1-Click Rollback */}
-      {showHistory && (
-        <div className="border-t border-slate-200 pt-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-slate-800">
-              Immutable Release History (1-Click Rollback)
-            </span>
-            <div className="flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 p-0.5 text-xs">
-              {(['overdue_invoices', 'dormant_accounts'] as const).map((pb) => (
-                <button
-                  key={pb}
-                  type="button"
-                  onClick={() => setHistoryPlaybook(pb)}
-                  className={`rounded px-2.5 py-1 font-mono text-[11px] cursor-pointer ${
-                    historyPlaybook === pb ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-white'
-                  }`}
-                >
-                  {pb}
-                </button>
-              ))}
-            </div>
+              );
+            })}
           </div>
+        )}
+      </Card>
 
-          {versions.length === 0 ? (
-            <p className="text-xs text-slate-400">
-              No saved release snapshots yet for {historyPlaybook} (currently using built-in v0 defaults).
-            </p>
+      <Reveal open={showHistory}>
+        <Card className="overflow-hidden">
+          <SectionTitle
+            className="p-5"
+            icon={History}
+            hint="Every saved version. Rolling back publishes the old settings as a new version."
+            actions={
+              <Select
+                aria-label="Playbook"
+                className="w-full sm:w-56"
+                value={historyPlaybook}
+                onChange={(e) => {
+                  setVersions(null);
+                  setHistoryPlaybook(e.target.value as PlaybookName);
+                }}
+              >
+                {playbooks.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </Select>
+            }
+          >
+            Release history
+          </SectionTitle>
+
+          {versions === null ? (
+            <SkeletonRows rows={2} />
+          ) : versions.length === 0 ? (
+            <EmptyState title={`${historyName} has never been changed`}>
+              It is running on the built-in settings.
+            </EmptyState>
           ) : (
-            <div className="divide-y divide-slate-100 rounded-md border border-slate-200 text-xs">
+            <div className="divide-y divide-white/[0.06] border-t border-white/[0.06] text-xs">
               {versions.map((ver, idx) => (
-                <div
-                  key={ver.id}
-                  className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5"
-                >
-                  <div className="space-y-0.5">
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono font-semibold text-slate-900">v{ver.version}</span>
+                <div key={ver.id} className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2 px-5 py-3.5">
+                  <div className="min-w-0 max-w-2xl">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono font-medium text-white">v{ver.version}</span>
                       {idx === 0 && <Badge variant="success">Current</Badge>}
-                      <Badge variant="muted">{ver.change_source}</Badge>
-                      <span className="text-[11px] text-slate-400">
-                        {ver.created_by_name ?? 'system'} · {formatDateTime(ver.created_at)}
+                      <span className="text-zinc-400">{CHANGE_SOURCES[ver.change_source]}</span>
+                      <span className="text-[11px] text-zinc-500">
+                        {ver.created_by_name ? `${ver.created_by_name}, ` : ''}
+                        {formatDateTime(ver.created_at)}
                       </span>
                     </div>
-                    <div className="font-mono text-[11px] text-slate-500">
-                      {JSON.stringify(ver.config)}
-                    </div>
+                    <p className="mt-1 leading-relaxed text-zinc-500">{describeRuleConfig(ver.config)}</p>
                   </div>
-
                   {canManage && idx > 0 && (
                     <Button
                       variant="outline"
                       size="sm"
-                      disabled={busyId === `rb_${ver.version}`}
+                      loading={busyId === `rb_${ver.version}`}
+                      disabled={busyId !== null}
                       onClick={() => void handleRollback(ver.playbook, ver.version)}
                     >
                       <RotateCcw className="h-3.5 w-3.5" />
-                      Rollback to v{ver.version}
+                      Roll back to v{ver.version}
                     </Button>
                   )}
                 </div>
               ))}
             </div>
           )}
-        </div>
-      )}
-    </Card>
+        </Card>
+      </Reveal>
+    </div>
   );
 }
