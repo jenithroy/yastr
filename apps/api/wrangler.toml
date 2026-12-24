@@ -46,6 +46,7 @@ APP_VERSION = "0.1.0"
 EMAIL_MODE = "dry_run"
 DAILY_EMAIL_LIMIT = "50"
 SESSION_COOKIE_SECURE = "true"
+OAUTH_REDIRECT_BASE_URL = "https://yastr.cloud"
 # No DuckDB engine on the free tier: empty means "not configured", so engine calls fall back to the
 # D1 read-cache. (The top-level value is a local-dev address and must never reach a deployed worker.)
 ENGINE_URL = ""
@@ -94,6 +95,7 @@ APP_VERSION = "0.1.0"
 EMAIL_MODE = "dry_run" # Switch to "graph" or "gmail" after setting OAuth secrets
 DAILY_EMAIL_LIMIT = "50"
 SESSION_COOKIE_SECURE = "true"
+OAUTH_REDIRECT_BASE_URL = "https://yastr.cloud"
 
 [[env.production.d1_databases]]
 binding = "DB"

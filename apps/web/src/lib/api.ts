@@ -548,6 +548,10 @@ export interface CompanySettingsPayload {
 }
 
 export interface EmailIntegrationPayload {
+  providers_readiness?: {
+    graph: { oauth_configured: boolean; redirect_uri: string };
+    gmail: { oauth_configured: boolean; redirect_uri: string };
+  };
   connection: {
     provider: 'dry_run' | 'graph' | 'gmail';
     from_email: string | null;
@@ -599,6 +603,8 @@ export interface AccountingIntegrationsPayload {
   connections: Array<{
     provider: AccountingProvider;
     status: 'connected' | 'error' | 'disconnected';
+    oauth_configured?: boolean;
+    redirect_uri?: string;
     tenant_id: string | null;
     tenant_name: string | null;
     sync_enabled: boolean;

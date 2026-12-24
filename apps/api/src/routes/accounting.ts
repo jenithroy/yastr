@@ -71,9 +71,20 @@ accountingRoutes.get('/integrations/accounting', requireAuth, async (c) => {
   return sendGovernedJson(c, {
     connections: ALL_PROVIDERS.map((provider) => {
       const row = byProvider.get(provider);
+      let oauthConfigured = false;
+      try {
+        if (c.env.TOKEN_ENCRYPTION_KEY && c.env.TOKEN_ENCRYPTION_KEY.length >= 16) {
+          getAccountingOAuthCredentials(c.env, provider);
+          oauthConfigured = true;
+        }
+      } catch {
+        oauthConfigured = false;
+      }
       return {
         provider,
         status: row?.status ?? 'disconnected',
+        oauth_configured: oauthConfigured,
+        redirect_uri: buildRedirectUri(c.env.OAUTH_REDIRECT_BASE_URL, c.req.url, provider),
         tenant_id: row?.tenantId ?? null,
         tenant_name: row?.tenantName ?? null,
         sync_enabled: row ? row.syncEnabled : true,

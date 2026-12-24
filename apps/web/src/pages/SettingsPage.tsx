@@ -629,6 +629,23 @@ export function SettingsPage({
                       </Badge>
                     </div>
                     <p className="text-xs text-slate-500">{meta.subtitle}</p>
+                    {conn.redirect_uri && (
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-2 text-[10px]">
+                          <span className="font-mono text-slate-400">
+                            {conn.oauth_configured ? 'OAuth secrets ready' : 'Needs Cloudflare OAuth secrets'}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => copyText(conn.redirect_uri!)}
+                            className="inline-flex items-center gap-1 font-mono text-blue-400 hover:underline cursor-pointer"
+                          >
+                            <Copy className="h-2.5 w-2.5" />
+                            Copy Redirect URI
+                          </button>
+                        </div>
+                      </div>
+                    )}
                     {conn.tenant_name && (
                       <div className="text-[11px] font-medium text-slate-700">
                         Org: {conn.tenant_name}
@@ -775,9 +792,15 @@ export function SettingsPage({
             <div className="flex flex-wrap items-center gap-2">
               <Button variant="default" size="sm" onClick={() => void handleConnectProvider('graph')}>
                 Connect Microsoft 365 (Graph)
+                {emailInfo?.providers_readiness && !emailInfo.providers_readiness.graph.oauth_configured
+                  ? ' · Setup Required'
+                  : ''}
               </Button>
               <Button variant="outline" size="sm" onClick={() => void handleConnectProvider('gmail')}>
                 Connect Google Workspace (Gmail)
+                {emailInfo?.providers_readiness && !emailInfo.providers_readiness.gmail.oauth_configured
+                  ? ' · Setup Required'
+                  : ''}
               </Button>
               {emailInfo && emailInfo.connection.provider !== 'dry_run' && (
                 <Button variant="destructive" size="sm" onClick={() => void handleDisconnectEmail()}>
@@ -785,6 +808,33 @@ export function SettingsPage({
                 </Button>
               )}
             </div>
+
+            {emailInfo?.providers_readiness && (
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 text-[11px] font-mono">
+                {(['graph', 'gmail'] as const).map((p) => {
+                  const info = emailInfo.providers_readiness![p];
+                  return (
+                    <div
+                      key={p}
+                      className="flex items-center justify-between gap-2 rounded-md border border-slate-200 px-3 py-2"
+                    >
+                      <span className="truncate text-slate-500">
+                        {p === 'graph' ? 'Graph' : 'Gmail'}:{' '}
+                        {info.oauth_configured ? 'Secrets Ready' : 'Needs OAuth Secrets'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => copyText(info.redirect_uri)}
+                        className="inline-flex items-center gap-1 text-blue-500 hover:underline shrink-0 cursor-pointer"
+                      >
+                        <Copy className="h-3 w-3" />
+                        Redirect URI
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
 
             <form onSubmit={(e) => void handleTestEmail(e)} className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-4">
               <Input
