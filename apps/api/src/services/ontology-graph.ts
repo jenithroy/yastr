@@ -23,6 +23,13 @@ import {
   ontologyLinks,
 } from '../db/schema.js';
 import { randomId } from '../lib/crypto.js';
+import {
+  getEntityCustomProperties,
+  listPropertyDefs,
+  type EntityCustomPropertyEntry,
+  type ExtensibleObjectType,
+  type PropertyDefRecord,
+} from './ontology-properties.js';
 
 export type TraversableEntityType = 'customer' | 'product' | 'supplier';
 
@@ -33,6 +40,7 @@ export interface SchemaGraphNode {
   count: number;
   visible_fields: string[];
   hidden_fields_count: number;
+  custom_properties: PropertyDefRecord[];
   derived_functions: Array<{ name: string; description: string }>;
   bound_playbooks: PlaybookName[];
   traversable: boolean;
@@ -81,6 +89,7 @@ export interface TraversalEdge {
 
 export interface EntityTraversalResult {
   root: TraversalNode;
+  custom_properties: EntityCustomPropertyEntry[];
   nodes: TraversalNode[];
   edges: TraversalEdge[];
   summary: {
@@ -234,6 +243,7 @@ export function createD1OntologyGraphStore(d1: D1Database): OntologyGraphStore {
         actionsAll,
         crosswalkAll,
         customLinksAll,
+        customPropDefs,
       ] = await Promise.all([
         db.select({ customerId: crmContacts.customerId }).from(crmContacts).where(eq(crmContacts.companyId, companyId)),
         db.select({ customerId: crmOrders.customerId }).from(crmOrders).where(eq(crmOrders.companyId, companyId)),
@@ -247,6 +257,7 @@ export function createD1OntologyGraphStore(d1: D1Database): OntologyGraphStore {
           .where(eq(actions.companyId, companyId)),
         db.select({ goldenId: identityCrosswalk.goldenId }).from(identityCrosswalk).where(eq(identityCrosswalk.companyId, companyId)),
         db.select({ id: ontologyLinks.id }).from(ontologyLinks).where(eq(ontologyLinks.companyId, companyId)),
+        listPropertyDefs(d1, companyId, principal.role),
       ]);
 
       const scopedCount = (rows: Array<{ customerId: string }>) =>
@@ -290,13 +301,21 @@ export function createD1OntologyGraphStore(d1: D1Database): OntologyGraphStore {
         .filter((o) => o.type !== 'order_line') // Keep schema canvas clean (9 core objects + Action = 10 nodes)
         .map((obj) => {
           const layout = NODE_LAYOUT[obj.type];
+          const isExtensible = obj.type === 'customer' || obj.type === 'product' || obj.type === 'supplier';
+          const nodeCustomProps = isExtensible
+            ? customPropDefs.visible.filter((p) => p.object_type === obj.type)
+            : [];
+          const customHidden = isExtensible
+            ? customPropDefs.hiddenCountByType[obj.type as ExtensibleObjectType]
+            : 0;
           return {
             type: obj.type,
             label: layout.label,
             domain: layout.domain,
             count: countsByType[obj.type] ?? 0,
             visible_fields: obj.fields,
-            hidden_fields_count: Math.max(0, fullFieldCounts[obj.type] - obj.fields.length),
+            hidden_fields_count: Math.max(0, fullFieldCounts[obj.type] - obj.fields.length) + customHidden,
+            custom_properties: nodeCustomProps,
             derived_functions: meta.derived_functions
               .filter((f) => f.object === obj.type)
               .map(({ name, description }) => ({ name, description })),
@@ -316,6 +335,7 @@ export function createD1OntologyGraphStore(d1: D1Database): OntologyGraphStore {
           count: countsByType.action,
           visible_fields: ['id', 'playbook', 'title', 'impact', 'urgency', 'status', 'provenance'],
           hidden_fields_count: 0,
+          custom_properties: [],
           derived_functions: [],
           bound_playbooks: [...policy.allowedPlaybooksRead],
           traversable: false,
@@ -845,8 +865,16 @@ export function createD1OntologyGraphStore(d1: D1Database): OntologyGraphStore {
         customEdgeCount++;
       }
 
+      const customProperties = await getEntityCustomProperties(d1, principal, entityType, entityId);
+      for (const cp of customProperties) {
+        if (cp.value !== null) {
+          root.properties[`custom:${cp.key}`] = cp.value;
+        }
+      }
+
       return {
         root,
+        custom_properties: customProperties,
         nodes,
         edges,
         summary: {

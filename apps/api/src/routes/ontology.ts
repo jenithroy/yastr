@@ -31,6 +31,15 @@ import {
   createD1OntologyGraphStore,
   type TraversableEntityType,
 } from '../services/ontology-graph.js';
+import {
+  createPropertyDef,
+  CreatePropertyDefInputSchema,
+  deletePropertyDef,
+  getEntityCustomProperties,
+  listPropertyDefs,
+  setEntityCustomProperty,
+  type ExtensibleObjectType,
+} from '../services/ontology-properties.js';
 
 const TraversableTypeSchema = z.enum(['customer', 'product', 'supplier']);
 
@@ -673,4 +682,121 @@ ontologyRoutes.delete('/ontology/links/:id', requireAuth, async (c) => {
     resourceId: linkId,
   });
   return sendGovernedJson(c, { id: linkId, deleted: true });
+});
+
+// ============================================================================
+// PILLAR 2: EXTENSIBLE COMPANY ONTOLOGY SCHEMA (CUSTOM TYPED PROPERTIES)
+// ============================================================================
+
+/**
+ * GET /api/v1/ontology/properties
+ * Lists custom property definitions visible to the caller's role (optional ?object_type=customer|product|supplier).
+ */
+ontologyRoutes.get('/ontology/properties', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  const typeParam = c.req.query('object_type');
+  let objectType: ExtensibleObjectType | undefined;
+  if (typeParam) {
+    const parsed = TraversableTypeSchema.safeParse(typeParam);
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid object_type; expected customer, product, or supplier' }, 400);
+    }
+    objectType = parsed.data;
+  }
+  const res = await listPropertyDefs(c.env.DB, principal.company_id, principal.role, objectType);
+  return sendGovernedJson(c, {
+    items: res.visible,
+    hidden_count_by_type: res.hiddenCountByType,
+  });
+});
+
+/**
+ * POST /api/v1/ontology/properties
+ * Defines a new typed custom property on customer, product, or supplier (owner/admin only).
+ */
+ontologyRoutes.post('/ontology/properties', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  if (!canAccessOps(principal.role)) {
+    return c.json({ error: 'Forbidden: defining ontology properties requires owner or admin role' }, 403);
+  }
+  const body = await c.req.json().catch(() => null);
+  const parsed = CreatePropertyDefInputSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid property definition', details: parsed.error.flatten() }, 400);
+  }
+
+  try {
+    const created = await createPropertyDef(c.env.DB, principal, parsed.data);
+    return sendGovernedJson(c, created, 201);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.includes('UNIQUE')) {
+      return c.json({ error: `Property "${parsed.data.key}" already exists on ${parsed.data.object_type}` }, 409);
+    }
+    throw err;
+  }
+});
+
+/**
+ * DELETE /api/v1/ontology/properties/:id
+ * Removes a custom property definition and its stored values (owner/admin only).
+ */
+ontologyRoutes.delete('/ontology/properties/:id', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  if (!canAccessOps(principal.role)) {
+    return c.json({ error: 'Forbidden: deleting ontology properties requires owner or admin role' }, 403);
+  }
+  const deleted = await deletePropertyDef(c.env.DB, principal, c.req.param('id'));
+  if (!deleted) {
+    return c.json({ error: 'Property definition not found' }, 404);
+  }
+  return sendGovernedJson(c, { id: c.req.param('id'), deleted: true });
+});
+
+/**
+ * GET /api/v1/ontology/entities/:type/:id/properties
+ * Lists visible custom properties and current values for a specific entity.
+ */
+ontologyRoutes.get('/ontology/entities/:type/:id/properties', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  const parsedType = TraversableTypeSchema.safeParse(c.req.param('type'));
+  if (!parsedType.success) {
+    return c.json({ error: 'Invalid entity type' }, 400);
+  }
+  const items = await getEntityCustomProperties(
+    c.env.DB,
+    principal,
+    parsedType.data,
+    c.req.param('id'),
+  );
+  return sendGovernedJson(c, { items });
+});
+
+/**
+ * PUT /api/v1/ontology/entities/:type/:id/properties/:key
+ * Sets (or clears with null/empty) a strictly type-validated custom property value on an entity.
+ */
+ontologyRoutes.put('/ontology/entities/:type/:id/properties/:key', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  const parsedType = TraversableTypeSchema.safeParse(c.req.param('type'));
+  if (!parsedType.success) {
+    return c.json({ error: 'Invalid entity type' }, 400);
+  }
+  const body = (await c.req.json().catch(() => null)) as { value?: unknown } | null;
+  if (!body || !Object.prototype.hasOwnProperty.call(body, 'value')) {
+    return c.json({ error: 'Missing { value } payload' }, 400);
+  }
+
+  const res = await setEntityCustomProperty(
+    c.env.DB,
+    principal,
+    parsedType.data,
+    c.req.param('id'),
+    c.req.param('key'),
+    body.value,
+  );
+  if (!res.ok) {
+    return c.json({ error: res.error }, res.status);
+  }
+  return sendGovernedJson(c, { key: res.key, value: res.value, updated_at: res.updated_at });
 });

@@ -1,24 +1,31 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
+  Check,
   Database,
   GitBranch,
   Link2,
+  Lock,
   Network,
   Plus,
   RefreshCw,
   Shield,
+  SlidersHorizontal,
   Trash2,
+  X,
 } from 'lucide-react';
 import type { Money, Role } from '@yastr/ontology';
 import {
   api,
   ApiError,
+  type OntologyEntityCustomProperty,
   type OntologySchemaGraphPayload,
   type OntologySelectableEntity,
   type OntologyTraversalNode,
   type OntologyTraversalPayload,
 } from '../lib/api';
+
+type CustomPropValueType = 'string' | 'number' | 'boolean' | 'enum' | 'date';
 import { formatMoney } from '../lib/utils';
 import { useToast } from '../components/Toast';
 import { Badge, Button, Card, Input, PageHeader, Skeleton } from '../components/ui';
@@ -410,6 +417,21 @@ export function OntologyPage({
   const [targetId, setTargetId] = useState('');
   const [savingLink, setSavingLink] = useState(false);
 
+  // Pillar 2: Custom property schema designer state
+  const [showPropForm, setShowPropForm] = useState(false);
+  const [propLabel, setPropLabel] = useState('');
+  const [propKey, setPropKey] = useState('');
+  const [propKeyTouched, setPropKeyTouched] = useState(false);
+  const [propType, setPropType] = useState<CustomPropValueType>('enum');
+  const [propEnumRaw, setPropEnumRaw] = useState('VIP, Standard, Wholesale');
+  const [propHideSalesRep, setPropHideSalesRep] = useState(false);
+  const [propHideCreditControl, setPropHideCreditControl] = useState(false);
+  const [savingPropDef, setSavingPropDef] = useState(false);
+
+  // Pillar 2: Entity custom property values editor state
+  const [propDrafts, setPropDrafts] = useState<Record<string, string>>({});
+  const [savingPropKey, setSavingPropKey] = useState<string | null>(null);
+
   const loadGraph = useCallback(async () => {
     setLoadingGraph(true);
     try {
@@ -465,6 +487,11 @@ export function OntologyPage({
         const res = await api.traverseOntologyEntity(t, id);
         setTraversal(res.data);
         setInspectedNode(res.data.root);
+        const drafts: Record<string, string> = {};
+        for (const cp of res.data.custom_properties ?? []) {
+          drafts[cp.key] = cp.value === null || cp.value === undefined ? '' : String(cp.value);
+        }
+        setPropDrafts(drafts);
       } catch (err) {
         setTraversal(null);
         pushToast('error', err instanceof ApiError ? err.message : 'Unable to traverse entity');
@@ -525,6 +552,105 @@ export function OntologyPage({
       await Promise.all([runTraversal(entityType, traversal.root.id), loadGraph()]);
     } catch (err) {
       pushToast('error', err instanceof ApiError ? err.message : 'Failed to delete link');
+    }
+  }
+
+  function slugifyKey(raw: string): string {
+    return raw
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .replace(/^[0-9]+/, '')
+      .slice(0, 40);
+  }
+
+  async function handleCreatePropertyDef(e: React.FormEvent) {
+    e.preventDefault();
+    if (!selectedSchemaNode || !selectedSchemaNode.traversable) return;
+    const key = propKey.trim();
+    const label = propLabel.trim();
+    if (!key || !label) return;
+    const enumOptions =
+      propType === 'enum'
+        ? propEnumRaw
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : undefined;
+    const hiddenRoles: Array<'sales_rep' | 'credit_control'> = [];
+    if (propHideSalesRep) hiddenRoles.push('sales_rep');
+    if (propHideCreditControl) hiddenRoles.push('credit_control');
+
+    setSavingPropDef(true);
+    try {
+      await api.createOntologyProperty({
+        object_type: selectedSchemaNode.type as TraversableType,
+        key,
+        label,
+        value_type: propType,
+        enum_options: enumOptions,
+        hidden_roles: hiddenRoles,
+      });
+      pushToast('success', `Defined {{custom_${key}}} on ${selectedSchemaNode.label}.`);
+      setPropLabel('');
+      setPropKey('');
+      setPropKeyTouched(false);
+      setPropHideSalesRep(false);
+      setPropHideCreditControl(false);
+      setShowPropForm(false);
+      await loadGraph();
+    } catch (err) {
+      pushToast('error', err instanceof ApiError ? err.message : 'Failed to define property');
+    } finally {
+      setSavingPropDef(false);
+    }
+  }
+
+  async function handleDeletePropertyDef(defId: string, key: string) {
+    try {
+      await api.deleteOntologyProperty(defId);
+      pushToast('info', `Removed custom property "${key}".`);
+      await loadGraph();
+    } catch (err) {
+      pushToast('error', err instanceof ApiError ? err.message : 'Failed to delete property');
+    }
+  }
+
+  async function handleSaveEntityProperty(
+    prop: OntologyEntityCustomProperty,
+    rawString: string,
+  ) {
+    if (!traversal) return;
+    let payloadValue: string | number | boolean | null;
+    if (rawString.trim() === '') {
+      payloadValue = null;
+    } else if (prop.value_type === 'number') {
+      const n = Number(rawString);
+      if (!Number.isFinite(n)) {
+        pushToast('error', `"${prop.label}" requires a valid number.`);
+        return;
+      }
+      payloadValue = n;
+    } else if (prop.value_type === 'boolean') {
+      payloadValue = rawString === 'true';
+    } else {
+      payloadValue = rawString.trim();
+    }
+
+    setSavingPropKey(prop.key);
+    try {
+      await api.setOntologyEntityProperty(entityType, traversal.root.id, prop.key, payloadValue);
+      pushToast(
+        'success',
+        payloadValue === null
+          ? `Cleared ${prop.label}.`
+          : `Saved ${prop.label} = ${String(payloadValue)}.`,
+      );
+      await runTraversal(entityType, traversal.root.id);
+    } catch (err) {
+      pushToast('error', err instanceof ApiError ? err.message : 'Failed to save custom property');
+    } finally {
+      setSavingPropKey(null);
     }
   }
 
@@ -616,7 +742,10 @@ export function OntologyPage({
             <SchemaGraphCanvas
               graph={graph}
               selectedType={selectedSchemaNode?.type ?? null}
-              onSelectType={setSelectedSchemaType}
+              onSelectType={(t) => {
+                setSelectedSchemaType(t);
+                setShowPropForm(false);
+              }}
             />
           </Card>
 
@@ -696,6 +825,176 @@ export function OntologyPage({
                         </Badge>
                       ))}
                     </div>
+                  </div>
+                )}
+
+                {/* Pillar 2: Extensible Custom Properties Designer */}
+                {selectedSchemaNode.traversable && (
+                  <div className="space-y-2.5 border-t border-white/[0.07] pt-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-zinc-400">
+                        <SlidersHorizontal className="h-3 w-3 text-zinc-400" />
+                        Custom Properties ({selectedSchemaNode.custom_properties?.length ?? 0})
+                      </span>
+                      {canEditLinks && (
+                        <button
+                          type="button"
+                          onClick={() => setShowPropForm((v) => !v)}
+                          className="inline-flex items-center gap-1 rounded-full border border-white/12 bg-white/[0.04] px-2.5 py-1 text-[11px] font-medium text-zinc-200 hover:bg-white/[0.08] cursor-pointer"
+                        >
+                          <Plus className="h-3 w-3" />
+                          Define
+                        </button>
+                      )}
+                    </div>
+
+                    {showPropForm && canEditLinks && (
+                      <form
+                        onSubmit={(e) => void handleCreatePropertyDef(e)}
+                        className="rounded-xl border border-white/10 bg-white/[0.03] p-3 space-y-2.5 text-xs"
+                      >
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="mb-1 block text-[10px] text-zinc-400">Label</label>
+                            <Input
+                              value={propLabel}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setPropLabel(val);
+                                if (!propKeyTouched) setPropKey(slugifyKey(val));
+                              }}
+                              placeholder="Account Tier"
+                              required
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-1 block text-[10px] text-zinc-400">Key (snake_case)</label>
+                            <Input
+                              value={propKey}
+                              onChange={(e) => {
+                                setPropKeyTouched(true);
+                                setPropKey(e.target.value.toLowerCase());
+                              }}
+                              placeholder="account_tier"
+                              pattern="^[a-z][a-z0-9_]{1,40}$"
+                              required
+                            />
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="mb-1 block text-[10px] text-zinc-400">Data Type</label>
+                          <select
+                            value={propType}
+                            onChange={(e) => setPropType(e.target.value as CustomPropValueType)}
+                            className="h-9 w-full rounded-xl border border-white/12 bg-white/[0.04] px-3 text-xs text-zinc-100"
+                          >
+                            <option value="enum">Enum (allowed values)</option>
+                            <option value="string">Text (string)</option>
+                            <option value="number">Number</option>
+                            <option value="boolean">Boolean (Yes / No)</option>
+                            <option value="date">Date (YYYY-MM-DD)</option>
+                          </select>
+                        </div>
+
+                        {propType === 'enum' && (
+                          <div>
+                            <label className="mb-1 block text-[10px] text-zinc-400">
+                              Options (comma-separated)
+                            </label>
+                            <Input
+                              value={propEnumRaw}
+                              onChange={(e) => setPropEnumRaw(e.target.value)}
+                              placeholder="VIP, Standard, Wholesale"
+                              required
+                            />
+                          </div>
+                        )}
+
+                        <div className="space-y-1">
+                          <div className="text-[10px] text-zinc-400">RBAC Mask (hide from roles)</div>
+                          <div className="flex flex-wrap gap-3 text-[11px] text-zinc-300">
+                            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={propHideSalesRep}
+                                onChange={(e) => setPropHideSalesRep(e.target.checked)}
+                                className="rounded border-white/20 bg-transparent"
+                              />
+                              sales_rep
+                            </label>
+                            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={propHideCreditControl}
+                                onChange={(e) => setPropHideCreditControl(e.target.checked)}
+                                className="rounded border-white/20 bg-transparent"
+                              />
+                              credit_control
+                            </label>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 pt-1">
+                          <Button type="submit" size="sm" disabled={savingPropDef}>
+                            {savingPropDef ? 'Saving...' : 'Save Property'}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => setShowPropForm(false)}
+                          >
+                            Cancel
+                          </Button>
+                        </div>
+                      </form>
+                    )}
+
+                    {!selectedSchemaNode.custom_properties ||
+                    selectedSchemaNode.custom_properties.length === 0 ? (
+                      <p className="text-[11px] text-zinc-500">
+                        No custom properties yet. Define typed fields to use in playbooks via{' '}
+                        <code className="font-mono text-zinc-300">{'{{custom_key}}'}</code>.
+                      </p>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {selectedSchemaNode.custom_properties.map((cp) => (
+                          <div
+                            key={cp.id}
+                            className="rounded-xl border border-white/[0.08] bg-white/[0.025] px-3 py-2 text-xs"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="min-w-0">
+                                <span className="font-medium text-zinc-100">{cp.label}</span>
+                                <span className="ml-2 rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[9.5px] uppercase text-zinc-400">
+                                  {cp.value_type}
+                                </span>
+                              </div>
+                              {canEditLinks && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDeletePropertyDef(cp.id, cp.key)}
+                                  className="text-zinc-500 hover:text-rose-300 cursor-pointer"
+                                  title="Delete property definition"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                            </div>
+                            <div className="mt-1 flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
+                              <span className="text-blue-300">{cp.template_var}</span>
+                              {cp.hidden_roles.length > 0 && (
+                                <span className="inline-flex items-center gap-1 rounded bg-amber-500/10 px-1.5 py-0.5 text-amber-300">
+                                  <Lock className="h-2.5 w-2.5" />
+                                  masked: {cp.hidden_roles.join(', ')}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -878,13 +1177,143 @@ export function OntologyPage({
 
                   {/* Real RBAC-governed properties */}
                   <div className="rounded-xl border border-white/[0.08] bg-white/[0.025] divide-y divide-white/[0.06] text-xs">
-                    {Object.entries(inspectedNode.properties).map(([k, v]) => (
-                      <div key={k} className="flex items-center justify-between gap-2 px-3 py-2">
-                        <span className="font-mono text-[11px] text-zinc-500">{k}</span>
-                        <span className="font-mono text-zinc-200 truncate">{renderPropValue(v)}</span>
-                      </div>
-                    ))}
+                    {Object.entries(inspectedNode.properties)
+                      .filter(([k]) => !k.startsWith('custom:'))
+                      .map(([k, v]) => (
+                        <div key={k} className="flex items-center justify-between gap-2 px-3 py-2">
+                          <span className="font-mono text-[11px] text-zinc-500">{k}</span>
+                          <span className="font-mono text-zinc-200 truncate">{renderPropValue(v)}</span>
+                        </div>
+                      ))}
                   </div>
+
+                  {/* Pillar 2: Live Entity Custom Properties Editor (on root entity) */}
+                  {inspectedNode.id === traversal.root.id &&
+                    traversal.custom_properties &&
+                    traversal.custom_properties.length > 0 && (
+                      <div className="space-y-2.5 border-t border-white/[0.07] pt-3">
+                        <div className="flex items-center justify-between">
+                          <span className="font-mono text-[10px] uppercase tracking-wider text-zinc-400">
+                            Custom Properties
+                          </span>
+                          <span className="font-mono text-[9.5px] text-zinc-500">
+                            interpolated in playbooks
+                          </span>
+                        </div>
+                        <div className="space-y-2">
+                          {traversal.custom_properties.map((cp) => {
+                            const draft = propDrafts[cp.key] ?? '';
+                            const savedStr =
+                              cp.value === null || cp.value === undefined ? '' : String(cp.value);
+                            const isDirty = draft !== savedStr;
+                            const isBusy = savingPropKey === cp.key;
+
+                            return (
+                              <div
+                                key={cp.key}
+                                className="rounded-xl border border-white/[0.08] bg-white/[0.025] p-2.5 space-y-1.5"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <label className="text-[11px] font-medium text-zinc-200">
+                                    {cp.label}
+                                  </label>
+                                  <span className="font-mono text-[9.5px] text-zinc-500">
+                                    {`{{custom_${cp.key}}}`}
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                  {cp.value_type === 'enum' ? (
+                                    <select
+                                      aria-label={cp.label}
+                                      value={draft}
+                                      disabled={isBusy}
+                                      onChange={(e) => {
+                                        const v = e.target.value;
+                                        setPropDrafts((prev) => ({ ...prev, [cp.key]: v }));
+                                        void handleSaveEntityProperty(cp, v);
+                                      }}
+                                      className="h-8 flex-1 rounded-lg border border-white/12 bg-white/[0.04] px-2.5 text-xs text-zinc-100"
+                                    >
+                                      <option value="">— Unset —</option>
+                                      {cp.enum_options.map((opt) => (
+                                        <option key={opt} value={opt}>
+                                          {opt}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  ) : cp.value_type === 'boolean' ? (
+                                    <select
+                                      aria-label={cp.label}
+                                      value={draft}
+                                      disabled={isBusy}
+                                      onChange={(e) => {
+                                        const v = e.target.value;
+                                        setPropDrafts((prev) => ({ ...prev, [cp.key]: v }));
+                                        void handleSaveEntityProperty(cp, v);
+                                      }}
+                                      className="h-8 flex-1 rounded-lg border border-white/12 bg-white/[0.04] px-2.5 text-xs text-zinc-100"
+                                    >
+                                      <option value="">— Unset —</option>
+                                      <option value="true">Yes</option>
+                                      <option value="false">No</option>
+                                    </select>
+                                  ) : (
+                                    <>
+                                      <input
+                                        aria-label={cp.label}
+                                        type={
+                                          cp.value_type === 'number'
+                                            ? 'number'
+                                            : cp.value_type === 'date'
+                                              ? 'date'
+                                              : 'text'
+                                        }
+                                        step={cp.value_type === 'number' ? 'any' : undefined}
+                                        value={draft}
+                                        disabled={isBusy}
+                                        onChange={(e) =>
+                                          setPropDrafts((prev) => ({
+                                            ...prev,
+                                            [cp.key]: e.target.value,
+                                          }))
+                                        }
+                                        placeholder={`Enter ${cp.value_type}...`}
+                                        className="h-8 flex-1 rounded-lg border border-white/12 bg-white/[0.04] px-2.5 text-xs text-zinc-100 placeholder:text-zinc-500"
+                                      />
+                                      {isDirty && (
+                                        <button
+                                          type="button"
+                                          disabled={isBusy}
+                                          onClick={() => void handleSaveEntityProperty(cp, draft)}
+                                          className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-blue-600 text-white hover:bg-blue-500 cursor-pointer"
+                                          title="Save value"
+                                        >
+                                          <Check className="h-3.5 w-3.5" />
+                                        </button>
+                                      )}
+                                      {savedStr !== '' && !isDirty && (
+                                        <button
+                                          type="button"
+                                          disabled={isBusy}
+                                          onClick={() => {
+                                            setPropDrafts((prev) => ({ ...prev, [cp.key]: '' }));
+                                            void handleSaveEntityProperty(cp, '');
+                                          }}
+                                          className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-white/10 text-zinc-400 hover:text-white cursor-pointer"
+                                          title="Clear value"
+                                        >
+                                          <X className="h-3.5 w-3.5" />
+                                        </button>
+                                      )}
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
 
                   {/* Quick Actions on Inspected Node */}
                   <div className="flex flex-wrap gap-2">

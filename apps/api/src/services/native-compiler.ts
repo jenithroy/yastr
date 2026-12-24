@@ -16,6 +16,7 @@ import {
 } from '../db/schema.js';
 import { randomId, sha256Hex } from '../lib/crypto.js';
 import { getNativeDqFreezeState } from './dq-gates.js';
+import { loadCustomTemplateVarsByObjectId } from './ontology-properties.js';
 
 export type PlaybookKey = PlaybookName;
 
@@ -564,7 +565,18 @@ export async function compileNativePlaybooks(
     };
   }
 
-  const [rules, customers, contacts, allInvoices, orders, products, suppliers, existingActions] = await Promise.all([
+  const [
+    rules,
+    customers,
+    contacts,
+    allInvoices,
+    orders,
+    products,
+    suppliers,
+    existingActions,
+    customerCustomVars,
+    productCustomVars,
+  ] = await Promise.all([
     getEffectivePlaybookRules(d1, companyId),
     db.select().from(crmCustomers).where(eq(crmCustomers.companyId, companyId)),
     db
@@ -577,6 +589,8 @@ export async function compileNativePlaybooks(
     db.select().from(crmProducts).where(eq(crmProducts.companyId, companyId)),
     db.select().from(crmSuppliers).where(eq(crmSuppliers.companyId, companyId)),
     db.select().from(actions).where(eq(actions.companyId, companyId)),
+    loadCustomTemplateVarsByObjectId(d1, companyId, 'customer'),
+    loadCustomTemplateVarsByObjectId(d1, companyId, 'product'),
   ]);
 
   const customerMap = new Map(customers.map((c) => [c.id, c]));
@@ -664,6 +678,7 @@ export async function compileNativePlaybooks(
       ]);
 
       const templateVars = {
+        ...(customerCustomVars.get(inv.customerId) ?? {}),
         contact_name: contactName,
         customer_name: customerName,
         invoice_number: inv.invoiceNumber,
@@ -862,6 +877,7 @@ export async function compileNativePlaybooks(
     ]);
 
     const templateVars = {
+      ...(customerCustomVars.get(customerId) ?? {}),
       contact_name: contactName,
       customer_name: customerName,
       last_order_date: stats.lastDate,
@@ -1023,6 +1039,7 @@ export async function compileNativePlaybooks(
     ]);
 
     const templateVars = {
+      ...(customerCustomVars.get(cust.id) ?? {}),
       contact_name: contactName,
       customer_name: cust.name,
       credit_limit_gbp: limitGbp,
@@ -1165,6 +1182,7 @@ export async function compileNativePlaybooks(
     ]);
 
     const templateVars = {
+      ...(productCustomVars.get(prod.id) ?? {}),
       supplier_name: supplierName,
       sku: prod.sku,
       product_description: prod.description,
@@ -1307,6 +1325,7 @@ export async function compileNativePlaybooks(
     ]);
 
     const templateVars = {
+      ...(productCustomVars.get(prod.id) ?? {}),
       contact_name: 'Commercial Director',
       sku: prod.sku,
       product_description: prod.description,

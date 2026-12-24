@@ -1414,6 +1414,46 @@ export const api = {
       method: 'DELETE',
     });
   },
+  listOntologyProperties(objectType?: 'customer' | 'product' | 'supplier') {
+    const qs = objectType ? `?object_type=${encodeURIComponent(objectType)}` : '';
+    return apiFetch<{
+      items: OntologyPropertyDef[];
+      hidden_count_by_type: Record<'customer' | 'product' | 'supplier', number>;
+    }>(`/ontology/properties${qs}`);
+  },
+  createOntologyProperty(payload: {
+    object_type: 'customer' | 'product' | 'supplier';
+    key: string;
+    label: string;
+    value_type: 'string' | 'number' | 'boolean' | 'enum' | 'date';
+    enum_options?: string[];
+    hidden_roles?: Array<'credit_control' | 'sales_rep'>;
+    description?: string;
+  }) {
+    return apiFetch<OntologyPropertyDef>('/ontology/properties', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteOntologyProperty(id: string) {
+    return apiFetch<{ id: string; deleted: boolean }>(`/ontology/properties/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+  setOntologyEntityProperty(
+    type: 'customer' | 'product' | 'supplier',
+    id: string,
+    key: string,
+    value: string | number | boolean | null,
+  ) {
+    return apiFetch<{ key: string; value: string | number | boolean | null; updated_at: string }>(
+      `/ontology/entities/${encodeURIComponent(type)}/${encodeURIComponent(id)}/properties/${encodeURIComponent(key)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ value }),
+      },
+    );
+  },
   runDqCheck() {
     return apiFetch<DqCheckResultPayload>('/ontology/dq-check', {
       method: 'POST',
@@ -1600,6 +1640,28 @@ export interface CrmProductItem {
   updated_at: string;
 }
 
+export interface OntologyPropertyDef {
+  id: string;
+  object_type: 'customer' | 'product' | 'supplier';
+  key: string;
+  label: string;
+  value_type: 'string' | 'number' | 'boolean' | 'enum' | 'date';
+  enum_options: string[];
+  hidden_roles: Role[];
+  description: string | null;
+  template_var: string;
+  created_at: string;
+}
+
+export interface OntologyEntityCustomProperty {
+  key: string;
+  label: string;
+  value_type: 'string' | 'number' | 'boolean' | 'enum' | 'date';
+  enum_options: string[];
+  value: string | number | boolean | null;
+  updated_at: string | null;
+}
+
 export interface OntologySchemaNode {
   type: string;
   label: string;
@@ -1607,6 +1669,7 @@ export interface OntologySchemaNode {
   count: number;
   visible_fields: string[];
   hidden_fields_count: number;
+  custom_properties?: OntologyPropertyDef[];
   derived_functions: Array<{ name: string; description: string }>;
   bound_playbooks: PlaybookName[];
   traversable: boolean;
@@ -1662,6 +1725,7 @@ export interface OntologyTraversalEdge {
 
 export interface OntologyTraversalPayload {
   root: OntologyTraversalNode;
+  custom_properties?: OntologyEntityCustomProperty[];
   nodes: OntologyTraversalNode[];
   edges: OntologyTraversalEdge[];
   summary: {

@@ -901,3 +901,49 @@ export const ontologyLinks = sqliteTable(
     index('idx_ontology_links_to').on(table.companyId, table.toType, table.toId),
   ],
 );
+
+// Pillar 2: Extensible Company Ontology Schema (Custom Typed Properties)
+export const ontologyPropertyDefs = sqliteTable(
+  'ontology_property_defs',
+  {
+    id: text('id').primaryKey(),
+    companyId: text('company_id')
+      .notNull()
+      .references(() => companies.id),
+    objectType: text('object_type', { enum: ['customer', 'product', 'supplier'] }).notNull(),
+    key: text('key').notNull(),
+    label: text('label').notNull(),
+    valueType: text('value_type', {
+      enum: ['string', 'number', 'boolean', 'enum', 'date'],
+    }).notNull(),
+    enumOptionsJson: text('enum_options_json'),
+    hiddenRolesJson: text('hidden_roles_json').notNull().default('[]'),
+    description: text('description'),
+    createdBy: text('created_by').references(() => users.id),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [
+    index('idx_ont_prop_defs_company_type').on(table.companyId, table.objectType),
+  ],
+);
+
+export const ontologyPropertyValues = sqliteTable(
+  'ontology_property_values',
+  {
+    companyId: text('company_id')
+      .notNull()
+      .references(() => companies.id),
+    objectType: text('object_type', { enum: ['customer', 'product', 'supplier'] }).notNull(),
+    objectId: text('object_id').notNull(),
+    propertyKey: text('property_key').notNull(),
+    valueJson: text('value_json').notNull(),
+    updatedBy: text('updated_by').references(() => users.id),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.companyId, table.objectType, table.objectId, table.propertyKey],
+    }),
+    index('idx_ont_prop_vals_entity').on(table.companyId, table.objectType, table.objectId),
+  ],
+);
