@@ -24,6 +24,8 @@
     "dev:web": "npm run dev --workspace=@yastr/web",
     "memory:mcp": "npm run mcp --workspace=@yastr/memory-mcp",
     "memory:mcp:http": "npm run mcp:http --workspace=@yastr/memory-mcp",
+    "memory:gateway": "node apps/memory-mcp/dist/http.js",
+    "memory:remote:init": "node --import tsx apps/memory-mcp/src/cli.ts remote-init",
     "memory:log": "npm run log --workspace=@yastr/memory-mcp --",
     "memory:dream": "npm run dream --workspace=@yastr/memory-mcp --",
     "memory:search": "npm run search --workspace=@yastr/memory-mcp --",

@@ -59,14 +59,51 @@ Add the stdio MCP server (or run `node apps/memory-mcp/dist/cli.js mcp-config` t
 }
 ```
 
-Or run the **Streamable HTTP MCP server** on `http://127.0.0.1:4141/mcp`:
+## Use This PC's Local AI & Memory From Anywhere
 
-```bash
-npm run memory:mcp:http
-```
+The hardened HTTP gateway (`apps/memory-mcp/src/http.ts`) exposes **three authenticated endpoints** on one port (`4141`), protected by a timing-safe Bearer token (`MEMORY_MCP_TOKEN`), per-IP rate limiting, CORS, and fail-closed non-loopback guards:
 
-## Schedule Nightly Dreaming (Windows Task Scheduler)
+- `POST /mcp` — **LadybugDB + Ollama Dreaming Memory MCP** (Streamable HTTP JSON-RPC 2.0)
+- `ALL /v1/*` — **OpenAI-compatible Local AI API** (`/v1/chat/completions`, `/v1/models`, `/v1/embeddings`) backed by this PC's Ollama (`gemma4:12b`, `qwen3:14b`, `llama3.1:8b`, `nomic-embed-text`) with full token streaming
+- `ALL /ollama/*` — **Native Ollama API** (`/ollama/api/chat`, `/ollama/api/embed`, `/ollama/api/tags`)
+
+### 1. Generate Token & Start the Gateway
 
 ```powershell
-schtasks /Create /TN "YastrNightlyDream" /SC DAILY /ST 02:30 /TR "cmd /c cd /d D:\yastr && npm run memory:dream"
+npm run build --workspace=@yastr/memory-mcp
+npm run memory:remote:init
+npm run memory:gateway
 ```
+
+Credentials are stored locally at `%USERPROFILE%\.yastr-memory\gateway.env` (never committed to git).
+
+### 2. Expose Securely (Choose One or Both)
+
+- **Option A — Private HTTPS across all your devices via Tailscale (already installed on this PC):**
+  ```powershell
+  tailscale serve --bg 4141
+  ```
+  Every device on your tailnet (laptop, second PC, phone) can immediately reach:
+  - MCP: `https://<your-pc>.tail<id>.ts.net/mcp`
+  - OpenAI-compatible Local AI: `https://<your-pc>.tail<id>.ts.net/v1`
+  - Direct Tailscale IP (without HTTPS Serve): `http://<tailscale-ip>:4141/mcp`
+
+- **Option B — Public HTTPS from ANY device without Tailscale (Cloudflare Tunnel on `ai.yastr.cloud`):**
+  ```powershell
+  winget install Cloudflare.cloudflared
+  cloudflared tunnel login
+  cloudflared tunnel create yastr-local-ai
+  cloudflared tunnel route dns yastr-local-ai ai.yastr.cloud
+  cloudflared tunnel run --url http://127.0.0.1:4141 yastr-local-ai
+  ```
+  Now any device or agent anywhere in the world (and even `https://yastr.cloud` Cloudflare Workers) can call `https://ai.yastr.cloud/mcp` and `https://ai.yastr.cloud/v1` using `Authorization: Bearer <MEMORY_MCP_TOKEN>`.
+
+## Auto-Start on Boot + Nightly Dreaming (Windows)
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\start-local-ai-gateway.ps1 -InstallTasks
+```
+
+This registers both Windows Scheduled Tasks:
+- `YastrLocalAIGateway` — starts the authenticated Local AI + Memory MCP Gateway at logon
+- `YastrNightlyDream` — runs `npm run memory:dream` every night at `02:30`

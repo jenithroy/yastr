@@ -1,8 +1,10 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { AddressInfo } from 'node:net';
 import { afterAll, describe, expect, it } from 'vitest';
 import { chunkText, runDreamCycle } from '../src/dreamer.js';
+import { createMemoryHttpServer } from '../src/http.js';
 import { createMemoryMcpHandler } from '../src/mcp.js';
 import type { MemoryLlmClient, OllamaHealth } from '../src/ollama.js';
 import { LadybugMemoryStore } from '../src/store.js';
@@ -440,5 +442,109 @@ describe('LadybugDB + Ollama Two-Step Dreaming & Local Memory MCP', () => {
     expect(statsData.memories.forgotten).toBe(1);
 
     await store.close();
+  });
+
+  it('enforces fail-closed non-loopback auth, timing-safe Bearer auth, CORS, and OpenAI/Ollama reverse proxy', async () => {
+    const store = new LadybugMemoryStore(':memory:');
+    const llm = createScriptedLlm(() => ({ operations: [] }));
+
+    // 1. Fail-closed guard: non-loopback bind without >=24-char token MUST throw
+    expect(() => createMemoryHttpServer({ store, llm, host: '0.0.0.0', authToken: '' })).toThrow(
+      /Refusing to bind/,
+    );
+    expect(() =>
+      createMemoryHttpServer({ store, llm, host: '0.0.0.0', authToken: 'short_token' }),
+    ).toThrow(/Refusing to bind/);
+
+    const token = 'ymcp_test_remote_token_0123456789abcdef';
+    const proxiedUrls: string[] = [];
+    const server = createMemoryHttpServer({
+      store,
+      llm,
+      host: '127.0.0.1',
+      authToken: token,
+      ollamaUrl: 'http://127.0.0.1:11434',
+      proxyFetch: (async (input) => {
+        const urlStr = typeof input === 'string' ? input : input.toString();
+        proxiedUrls.push(urlStr);
+        if (urlStr.endsWith('/v1/models')) {
+          return Response.json({ object: 'list', data: [{ id: 'llama3.1:8b' }] });
+        }
+        return Response.json({ models: [{ name: 'llama3.1:8b' }] });
+      }) as typeof fetch,
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const { port } = server.address() as AddressInfo;
+    const base = `http://127.0.0.1:${port}`;
+
+    try {
+      // Public /health returns minimal status only (no DB stats or model list)
+      const pubHealth = await fetch(`${base}/health`);
+      expect(pubHealth.status).toBe(200);
+      const pubBody = (await pubHealth.json()) as Record<string, unknown>;
+      expect(pubBody.status).toBe('ok');
+      expect(pubBody.auth_required).toBe(true);
+      expect(pubBody.memories).toBeUndefined();
+
+      // Unauthenticated requests to /mcp, /v1/models, /ollama/api/tags are rejected with 401
+      expect((await fetch(`${base}/mcp`)).status).toBe(401);
+      expect((await fetch(`${base}/v1/models`)).status).toBe(401);
+      expect((await fetch(`${base}/ollama/api/tags`)).status).toBe(401);
+      expect(
+        (await fetch(`${base}/v1/models`, { headers: { authorization: 'Bearer wrong_token' } }))
+          .status,
+      ).toBe(401);
+
+      // CORS preflight succeeds with 204
+      const preflight = await fetch(`${base}/mcp`, {
+        method: 'OPTIONS',
+        headers: { origin: 'https://yastr.cloud' },
+      });
+      expect(preflight.status).toBe(204);
+      expect(preflight.headers.get('access-control-allow-origin')).toBe('https://yastr.cloud');
+
+      // Authenticated /health returns full LadybugDB + Ollama diagnostics
+      const authHealth = await fetch(`${base}/health`, {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(authHealth.status).toBe(200);
+      const authHealthBody = (await authHealth.json()) as { engine: string; ollama: { reachable: boolean } };
+      expect(authHealthBody.engine).toBe('ladybugdb');
+      expect(authHealthBody.ollama.reachable).toBe(true);
+
+      // Authenticated MCP JSON-RPC call succeeds
+      const mcpRes = await fetch(`${base}/mcp`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+      });
+      expect(mcpRes.status).toBe(200);
+      expect(((await mcpRes.json()) as { result: unknown }).result).toEqual({});
+
+      // Authenticated OpenAI-compatible /v1/models and native /ollama/api/tags proxy cleanly
+      const modelsRes = await fetch(`${base}/v1/models`, {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(modelsRes.status).toBe(200);
+      expect(((await modelsRes.json()) as { data: Array<{ id: string }> }).data[0]?.id).toBe(
+        'llama3.1:8b',
+      );
+
+      const tagsRes = await fetch(`${base}/ollama/api/tags`, {
+        headers: { 'x-api-key': token },
+      });
+      expect(tagsRes.status).toBe(200);
+      expect(proxiedUrls).toEqual([
+        'http://127.0.0.1:11434/v1/models',
+        'http://127.0.0.1:11434/api/tags',
+      ]);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await store.close();
+    }
   });
 });

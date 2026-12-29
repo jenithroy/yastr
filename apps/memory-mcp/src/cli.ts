@@ -1,7 +1,11 @@
+import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runDreamCycle } from './dreamer.js';
+import { loadGatewayEnvFile } from './http.js';
 import { OllamaClient } from './ollama.js';
 import { defaultMemoryDbPath, LadybugMemoryStore } from './store.js';
 
@@ -35,10 +39,98 @@ async function readStdinIfPiped(): Promise<string> {
   return Buffer.concat(chunks).toString('utf8');
 }
 
+function detectTailscaleInfo(): { ip: string | null; dnsName: string | null } {
+  try {
+    const out = execFileSync('tailscale', ['status', '--json'], {
+      encoding: 'utf8',
+      timeout: 3000,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const parsed = JSON.parse(out) as {
+      TailscaleIPs?: string[];
+      Self?: { DNSName?: string };
+    };
+    const ipv4 = (parsed.TailscaleIPs ?? []).find((ip) => !ip.includes(':')) ?? null;
+    const dns = parsed.Self?.DNSName ? parsed.Self.DNSName.replace(/\.$/, '') : null;
+    return { ip: ipv4, dnsName: dns };
+  } catch {
+    return { ip: null, dnsName: null };
+  }
+}
+
 async function main() {
   const [command = 'help', ...rest] = process.argv.slice(2);
   const { flags, positional } = parseFlags(rest);
+  loadGatewayEnvFile();
   const dbPath = typeof flags.db === 'string' ? flags.db : defaultMemoryDbPath();
+
+  if (command === 'remote-init') {
+    const envPath = path.join(os.homedir(), '.yastr-memory', 'gateway.env');
+    fs.mkdirSync(path.dirname(envPath), { recursive: true });
+    let token = process.env.MEMORY_MCP_TOKEN?.trim() || '';
+    let createdNew = false;
+
+    if (!fs.existsSync(envPath) || flags.rotate === true || token.length < 24) {
+      token = `ymcp_${randomBytes(24).toString('hex')}`;
+      createdNew = true;
+      const lines = [
+        '# yastr Local AI + LadybugDB Memory MCP Gateway configuration',
+        '# Keep this file private — anyone with MEMORY_MCP_TOKEN can query your local AI & memory.',
+        `MEMORY_MCP_TOKEN=${token}`,
+        `MEMORY_MCP_HOST=${typeof flags.host === 'string' ? flags.host : '0.0.0.0'}`,
+        `MEMORY_MCP_PORT=${typeof flags.port === 'string' ? flags.port : '4141'}`,
+        `MEMORY_DB_PATH=${dbPath}`,
+        `OLLAMA_URL=${process.env.OLLAMA_URL ?? 'http://127.0.0.1:11434'}`,
+        `OLLAMA_CHAT_MODEL=${process.env.OLLAMA_CHAT_MODEL ?? 'llama3.1:8b'}`,
+        `OLLAMA_EMBED_MODEL=${process.env.OLLAMA_EMBED_MODEL ?? 'nomic-embed-text'}`,
+        'MEMORY_MCP_RPM=120',
+      ];
+      fs.writeFileSync(envPath, `${lines.join('\n')}\n`, { encoding: 'utf8', mode: 0o600 });
+    }
+
+    const port = process.env.MEMORY_MCP_PORT ?? '4141';
+    const ts = detectTailscaleInfo();
+    const tailscaleHttpBase = ts.ip ? `http://${ts.ip}:${port}` : `http://<TAILSCALE_IP>:${port}`;
+    const tailscaleHttpsBase = ts.dnsName ? `https://${ts.dnsName}` : 'https://<YOUR_TAILSCALE_DNS>';
+
+    console.log(
+      JSON.stringify(
+        {
+          env_file: envPath,
+          token_status: createdNew ? 'generated_new' : 'existing_loaded',
+          token_preview: `${token.slice(0, 10)}...${token.slice(-4)}`,
+          tailscale: ts,
+          endpoints: {
+            tailscale_direct_mcp: `${tailscaleHttpBase}/mcp`,
+            tailscale_direct_openai: `${tailscaleHttpBase}/v1`,
+            tailscale_direct_ollama: `${tailscaleHttpBase}/ollama`,
+            tailscale_serve_https_mcp: `${tailscaleHttpsBase}/mcp`,
+            cloudflare_tunnel_mcp: 'https://ai.yastr.cloud/mcp',
+            cloudflare_tunnel_openai: 'https://ai.yastr.cloud/v1',
+          },
+          remote_mcp_client_config: {
+            mcpServers: {
+              'yastr-memory-remote': {
+                type: 'http',
+                url: `${tailscaleHttpsBase}/mcp`,
+                headers: {
+                  Authorization: `Bearer ${token}`,
+                },
+              },
+            },
+          },
+          next_steps: [
+            '1. Start gateway: npm run memory:gateway',
+            '2. Private HTTPS on all your Tailscale devices: tailscale serve --bg 4141',
+            '3. Or public HTTPS from ANY device without Tailscale: cloudflared tunnel --url http://127.0.0.1:4141 (or named tunnel on ai.yastr.cloud)',
+          ],
+        },
+        null,
+        2,
+      ),
+    );
+    return;
+  }
 
   if (command === 'mcp-config') {
     const thisDir = path.dirname(fileURLToPath(import.meta.url));
@@ -154,7 +246,8 @@ async function main() {
         '  dream [--dry-run] [--limit 25] [--top-k 10] [--model llama3.1:8b]   Run nightly 5-op consolidation',
         '  search "query" [--top-k 10]                                         Hybrid semantic + lexical recall',
         '  stats                                                               Show graph & Ollama health',
-        '  mcp-config                                                          Print ready-to-paste MCP config JSON',
+        '  mcp-config                                                          Print local stdio MCP config JSON',
+        '  remote-init [--rotate]                                              Generate Bearer token & remote access config',
       ].join('\n'),
     );
   } finally {
