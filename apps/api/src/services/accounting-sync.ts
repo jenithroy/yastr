@@ -342,6 +342,11 @@ async function refreshAccountingToken(
 // PROVIDER DATA PULL ADAPTERS (Xero, QuickBooks Online, Sage)
 // ============================================================================
 
+const MAX_SYNC_PAGES = 20;
+const XERO_PAGE_SIZE = 100;
+const QBO_PAGE_SIZE = 200;
+const SAGE_PAGE_SIZE = 200;
+
 async function pullXeroData(
   env: Env,
   accessToken: string,
@@ -365,65 +370,71 @@ async function pullXeroData(
     headers['if-modified-since'] = new Date(sinceIso).toUTCString();
   }
 
-  const [contactsRes, invoicesRes, paymentsRes] = await Promise.all([
-    fetcher('https://api.xero.com/api.xro/2.0/Contacts?where=IsCustomer==true', { headers }),
-    fetcher('https://api.xero.com/api.xro/2.0/Invoices?where=Type=="ACCREC"', { headers }),
-    fetcher('https://api.xero.com/api.xro/2.0/Payments', { headers }),
+  type XeroContact = {
+    ContactID?: string;
+    Name?: string;
+    FirstName?: string;
+    LastName?: string;
+    EmailAddress?: string;
+    Addresses?: Array<{ PostalCode?: string }>;
+    Phones?: Array<{ PhoneNumber?: string }>;
+    PaymentTerms?: { Sales?: { Day?: number } };
+  };
+  type XeroInvoice = {
+    InvoiceID?: string;
+    InvoiceNumber?: string;
+    Contact?: { ContactID?: string; Name?: string };
+    DateString?: string;
+    Date?: string;
+    DueDateString?: string;
+    DueDate?: string;
+    Total?: number;
+    AmountDue?: number;
+    AmountPaid?: number;
+    Status?: string;
+  };
+  type XeroPayment = {
+    PaymentID?: string;
+    Invoice?: { InvoiceID?: string };
+    Date?: string;
+    Amount?: number;
+    Reference?: string;
+    Status?: string;
+  };
+
+  async function paginateXero<T>(
+    baseUrl: string,
+    key: 'Contacts' | 'Invoices' | 'Payments',
+    label: string,
+  ): Promise<T[]> {
+    const all: T[] = [];
+    const sep = baseUrl.includes('?') ? '&' : '?';
+    for (let page = 1; page <= MAX_SYNC_PAGES; page++) {
+      const res = await fetcher(`${baseUrl}${sep}page=${page}`, { headers });
+      if (!res.ok) throw new Error(`Xero ${label} fetch failed (${res.status})`);
+      const json = (await res.json()) as Record<string, T[] | undefined>;
+      const batch = json[key] ?? [];
+      all.push(...batch);
+      if (batch.length < XERO_PAGE_SIZE) break;
+    }
+    return all;
+  }
+
+  const [rawContacts, rawInvoices, rawPayments] = await Promise.all([
+    paginateXero<XeroContact>('https://api.xero.com/api.xro/2.0/Contacts?where=IsCustomer==true', 'Contacts', 'Contacts'),
+    paginateXero<XeroInvoice>('https://api.xero.com/api.xro/2.0/Invoices?where=Type=="ACCREC"', 'Invoices', 'Invoices'),
+    paginateXero<XeroPayment>('https://api.xero.com/api.xro/2.0/Payments', 'Payments', 'Payments'),
   ]);
-
-  if (!contactsRes.ok) throw new Error(`Xero Contacts fetch failed (${contactsRes.status})`);
-  if (!invoicesRes.ok) throw new Error(`Xero Invoices fetch failed (${invoicesRes.status})`);
-  if (!paymentsRes.ok) throw new Error(`Xero Payments fetch failed (${paymentsRes.status})`);
-
-  const contactsJson = (await contactsRes.json()) as {
-    Contacts?: Array<{
-      ContactID?: string;
-      Name?: string;
-      FirstName?: string;
-      LastName?: string;
-      EmailAddress?: string;
-      Addresses?: Array<{ PostalCode?: string }>;
-      Phones?: Array<{ PhoneNumber?: string }>;
-      PaymentTerms?: { Sales?: { Day?: number } };
-    }>;
-  };
-
-  const invoicesJson = (await invoicesRes.json()) as {
-    Invoices?: Array<{
-      InvoiceID?: string;
-      InvoiceNumber?: string;
-      Contact?: { ContactID?: string; Name?: string };
-      DateString?: string;
-      Date?: string;
-      DueDateString?: string;
-      DueDate?: string;
-      Total?: number;
-      AmountDue?: number;
-      AmountPaid?: number;
-      Status?: string;
-    }>;
-  };
-
-  const paymentsJson = (await paymentsRes.json()) as {
-    Payments?: Array<{
-      PaymentID?: string;
-      Invoice?: { InvoiceID?: string };
-      Date?: string;
-      Amount?: number;
-      Reference?: string;
-      Status?: string;
-    }>;
-  };
 
   const today = new Date().toISOString().slice(0, 10);
 
-  const customers: ExternalCustomer[] = (contactsJson.Contacts ?? [])
+  const customers: ExternalCustomer[] = rawContacts
     .filter((c) => c.ContactID && c.Name)
     .map((c) => ({
       external_id: c.ContactID!,
       name: c.Name!.trim(),
       postcode: c.Addresses?.find((a) => a.PostalCode)?.PostalCode?.trim() ?? '',
-      terms_days: Number(c.PaymentTerms?.Sales?.Day ?? 30) || 30,
+      terms_days: Number(c.PaymentTerms?.Sales?.Day ?? 0) || 0,
       credit_limit_pence: 0,
       contact_person:
         [c.FirstName, c.LastName].filter(Boolean).join(' ').trim() || c.Name!.trim(),
@@ -431,7 +442,7 @@ async function pullXeroData(
       contact_phone: c.Phones?.find((p) => p.PhoneNumber)?.PhoneNumber?.trim() || null,
     }));
 
-  const invoices: ExternalInvoice[] = (invoicesJson.Invoices ?? [])
+  const invoices: ExternalInvoice[] = rawInvoices
     .filter((i) => i.InvoiceID && i.Contact?.ContactID)
     .map((i) => {
       const amountPence = toPence(i.Total);
@@ -458,7 +469,7 @@ async function pullXeroData(
       };
     });
 
-  const payments: ExternalPayment[] = (paymentsJson.Payments ?? [])
+  const payments: ExternalPayment[] = rawPayments
     .filter((p) => p.PaymentID && p.Invoice?.InvoiceID && p.Status !== 'DELETED')
     .map((p) => ({
       external_id: p.PaymentID!,
@@ -495,72 +506,70 @@ async function pullQuickBooksData(
   };
 
   const whereClause = sinceIso ? ` WHERE MetaData.LastUpdatedTime >= '${sinceIso}'` : '';
-  const queryUrl = (entity: string) =>
-    `${baseHost}/v3/company/${encodeURIComponent(realmId)}/query?query=${encodeURIComponent(`SELECT * FROM ${entity}${whereClause} MAXRESULTS 200`)}`;
 
-  const [custRes, invRes, payRes] = await Promise.all([
-    fetcher(queryUrl('Customer'), { headers }),
-    fetcher(queryUrl('Invoice'), { headers }),
-    fetcher(queryUrl('Payment'), { headers }),
+  type QboCustomer = {
+    Id?: string;
+    DisplayName?: string;
+    CompanyName?: string;
+    PrimaryEmailAddr?: { Address?: string };
+    PrimaryPhone?: { FreeFormNumber?: string };
+    BillAddr?: { PostalCode?: string };
+  };
+  type QboInvoice = {
+    Id?: string;
+    DocNumber?: string;
+    CustomerRef?: { value?: string; name?: string };
+    TxnDate?: string;
+    DueDate?: string;
+    TotalAmt?: number;
+    Balance?: number;
+  };
+  type QboPayment = {
+    Id?: string;
+    TxnDate?: string;
+    TotalAmt?: number;
+    PaymentRefNum?: string;
+    Line?: Array<{ Amount?: number; LinkedTxn?: Array<{ TxnId?: string; TxnType?: string }> }>;
+  };
+
+  async function paginateQbo<T>(entity: 'Customer' | 'Invoice' | 'Payment'): Promise<T[]> {
+    const all: T[] = [];
+    for (let page = 0; page < MAX_SYNC_PAGES; page++) {
+      const startPos = page * QBO_PAGE_SIZE + 1;
+      const sql = `SELECT * FROM ${entity}${whereClause} STARTPOSITION ${startPos} MAXRESULTS ${QBO_PAGE_SIZE}`;
+      const url = `${baseHost}/v3/company/${encodeURIComponent(realmId!)}/query?query=${encodeURIComponent(sql)}`;
+      const res = await fetcher(url, { headers });
+      if (!res.ok) throw new Error(`QuickBooks ${entity} query failed (${res.status})`);
+      const json = (await res.json()) as { QueryResponse?: Record<string, T[] | undefined> };
+      const batch = json.QueryResponse?.[entity] ?? [];
+      all.push(...batch);
+      if (batch.length < QBO_PAGE_SIZE) break;
+    }
+    return all;
+  }
+
+  const [rawCustomers, rawInvoices, rawPayments] = await Promise.all([
+    paginateQbo<QboCustomer>('Customer'),
+    paginateQbo<QboInvoice>('Invoice'),
+    paginateQbo<QboPayment>('Payment'),
   ]);
-
-  if (!custRes.ok) throw new Error(`QuickBooks Customer query failed (${custRes.status})`);
-  if (!invRes.ok) throw new Error(`QuickBooks Invoice query failed (${invRes.status})`);
-  if (!payRes.ok) throw new Error(`QuickBooks Payment query failed (${payRes.status})`);
-
-  const custJson = (await custRes.json()) as {
-    QueryResponse?: {
-      Customer?: Array<{
-        Id?: string;
-        DisplayName?: string;
-        CompanyName?: string;
-        PrimaryEmailAddr?: { Address?: string };
-        PrimaryPhone?: { FreeFormNumber?: string };
-        BillAddr?: { PostalCode?: string };
-      }>;
-    };
-  };
-  const invJson = (await invRes.json()) as {
-    QueryResponse?: {
-      Invoice?: Array<{
-        Id?: string;
-        DocNumber?: string;
-        CustomerRef?: { value?: string; name?: string };
-        TxnDate?: string;
-        DueDate?: string;
-        TotalAmt?: number;
-        Balance?: number;
-      }>;
-    };
-  };
-  const payJson = (await payRes.json()) as {
-    QueryResponse?: {
-      Payment?: Array<{
-        Id?: string;
-        TxnDate?: string;
-        TotalAmt?: number;
-        PaymentRefNum?: string;
-        Line?: Array<{ Amount?: number; LinkedTxn?: Array<{ TxnId?: string; TxnType?: string }> }>;
-      }>;
-    };
-  };
 
   const today = new Date().toISOString().slice(0, 10);
 
-  const customers: ExternalCustomer[] = (custJson.QueryResponse?.Customer ?? [])
+  const customers: ExternalCustomer[] = rawCustomers
     .filter((c) => c.Id && (c.CompanyName || c.DisplayName))
     .map((c) => ({
       external_id: c.Id!,
       name: (c.CompanyName || c.DisplayName)!.trim(),
       postcode: c.BillAddr?.PostalCode?.trim() ?? '',
-      terms_days: 30,
+      terms_days: 0, // Preserve native terms_days if already set (default 30 on initial insert)
       credit_limit_pence: 0,
       contact_person: c.DisplayName?.trim() || null,
       contact_email: c.PrimaryEmailAddr?.Address?.trim().toLowerCase() || null,
       contact_phone: c.PrimaryPhone?.FreeFormNumber?.trim() || null,
     }));
 
-  const invoices: ExternalInvoice[] = (invJson.QueryResponse?.Invoice ?? [])
+  const invoices: ExternalInvoice[] = rawInvoices
     .filter((i) => i.Id && i.CustomerRef?.value)
     .map((i) => {
       const amountPence = toPence(i.TotalAmt);
@@ -582,7 +591,7 @@ async function pullQuickBooksData(
     });
 
   const payments: ExternalPayment[] = [];
-  for (const p of payJson.QueryResponse?.Payment ?? []) {
+  for (const p of rawPayments) {
     if (!p.Id) continue;
     for (const line of p.Line ?? []) {
       const linkedInv = line.LinkedTxn?.find((lt) => lt.TxnType === 'Invoice' && lt.TxnId);
@@ -616,64 +625,76 @@ async function pullSageData(
   };
   const sinceParam = sinceIso ? `&updated_or_created_since=${encodeURIComponent(sinceIso)}` : '';
 
-  const [custRes, invRes, payRes] = await Promise.all([
-    fetcher(`https://api.accounting.sage.com/v3.1/contacts?contact_type_id=CUSTOMER${sinceParam}`, { headers }),
-    fetcher(`https://api.accounting.sage.com/v3.1/sales_invoices?items_per_page=200${sinceParam}`, { headers }),
-    fetcher(`https://api.accounting.sage.com/v3.1/contact_payments?items_per_page=200${sinceParam}`, { headers }),
+  type SageContact = {
+    id?: string;
+    name?: string;
+    email?: string;
+    telephone?: string;
+    credit_days?: number;
+    credit_limit?: number;
+    main_address?: { postal_code?: string };
+  };
+  type SageInvoice = {
+    id?: string;
+    invoice_number?: string;
+    contact?: { id?: string; displayed_as?: string };
+    date?: string;
+    due_date?: string;
+    total_amount?: number;
+    outstanding_amount?: number;
+    status?: { id?: string };
+  };
+  type SagePayment = {
+    id?: string;
+    date?: string;
+    reference?: string;
+    allocated_artefacts?: Array<{ artefact?: { id?: string }; amount?: number }>;
+  };
+
+  async function paginateSage<T>(baseUrl: string, label: string): Promise<T[]> {
+    const all: T[] = [];
+    for (let page = 1; page <= MAX_SYNC_PAGES; page++) {
+      const res = await fetcher(`${baseUrl}&page=${page}`, { headers });
+      if (!res.ok) throw new Error(`Sage ${label} fetch failed (${res.status})`);
+      const json = (await res.json()) as { $items?: T[]; $next?: string | null };
+      const batch = json.$items ?? [];
+      all.push(...batch);
+      if (batch.length < SAGE_PAGE_SIZE || json.$next === null) break;
+    }
+    return all;
+  }
+
+  const [rawContacts, rawInvoices, rawPayments] = await Promise.all([
+    paginateSage<SageContact>(
+      `https://api.accounting.sage.com/v3.1/contacts?contact_type_id=CUSTOMER&items_per_page=${SAGE_PAGE_SIZE}${sinceParam}`,
+      'Contacts',
+    ),
+    paginateSage<SageInvoice>(
+      `https://api.accounting.sage.com/v3.1/sales_invoices?items_per_page=${SAGE_PAGE_SIZE}${sinceParam}`,
+      'Sales Invoices',
+    ),
+    paginateSage<SagePayment>(
+      `https://api.accounting.sage.com/v3.1/contact_payments?items_per_page=${SAGE_PAGE_SIZE}${sinceParam}`,
+      'Payments',
+    ),
   ]);
-
-  if (!custRes.ok) throw new Error(`Sage Contacts fetch failed (${custRes.status})`);
-  if (!invRes.ok) throw new Error(`Sage Sales Invoices fetch failed (${invRes.status})`);
-  if (!payRes.ok) throw new Error(`Sage Payments fetch failed (${payRes.status})`);
-
-  const custJson = (await custRes.json()) as {
-    $items?: Array<{
-      id?: string;
-      name?: string;
-      email?: string;
-      telephone?: string;
-      credit_days?: number;
-      credit_limit?: number;
-      main_address?: { postal_code?: string };
-    }>;
-  };
-  const invJson = (await invRes.json()) as {
-    $items?: Array<{
-      id?: string;
-      invoice_number?: string;
-      contact?: { id?: string; displayed_as?: string };
-      date?: string;
-      due_date?: string;
-      total_amount?: number;
-      outstanding_amount?: number;
-      status?: { id?: string };
-    }>;
-  };
-  const payJson = (await payRes.json()) as {
-    $items?: Array<{
-      id?: string;
-      date?: string;
-      reference?: string;
-      allocated_artefacts?: Array<{ artefact?: { id?: string }; amount?: number }>;
-    }>;
-  };
 
   const today = new Date().toISOString().slice(0, 10);
 
-  const customers: ExternalCustomer[] = (custJson.$items ?? [])
+  const customers: ExternalCustomer[] = rawContacts
     .filter((c) => c.id && c.name)
     .map((c) => ({
       external_id: c.id!,
       name: c.name!.trim(),
       postcode: c.main_address?.postal_code?.trim() ?? '',
-      terms_days: Number(c.credit_days ?? 30) || 30,
+      terms_days: Number(c.credit_days ?? 0) || 0,
       credit_limit_pence: toPence(c.credit_limit),
       contact_person: c.name!.trim(),
       contact_email: c.email?.trim().toLowerCase() || null,
       contact_phone: c.telephone?.trim() || null,
     }));
 
-  const invoices: ExternalInvoice[] = (invJson.$items ?? [])
+  const invoices: ExternalInvoice[] = rawInvoices
     .filter((i) => i.id && i.contact?.id)
     .map((i) => {
       const amountPence = toPence(i.total_amount);
@@ -701,7 +722,7 @@ async function pullSageData(
     });
 
   const payments: ExternalPayment[] = [];
-  for (const p of payJson.$items ?? []) {
+  for (const p of rawPayments) {
     if (!p.id) continue;
     for (const alloc of p.allocated_artefacts ?? []) {
       if (!alloc.artefact?.id) continue;
@@ -808,11 +829,11 @@ export async function syncAccountingConnection(
       await env.DB.prepare(
         `INSERT INTO crm_customers
          (id, company_id, name, postcode, terms_days, credit_limit_pence, max_discount, rep_code, source_system, dispute_paused, dispute_reason, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, 'HOUSE', ?7, 0, NULL, ?8, ?8)
+         VALUES (?1, ?2, ?3, ?4, CASE WHEN ?5 > 0 THEN ?5 ELSE 30 END, ?6, 0, 'HOUSE', ?7, 0, NULL, ?8, ?8)
          ON CONFLICT(id) DO UPDATE SET
            name = excluded.name,
            postcode = CASE WHEN excluded.postcode != '' THEN excluded.postcode ELSE crm_customers.postcode END,
-           terms_days = excluded.terms_days,
+           terms_days = CASE WHEN ?5 > 0 THEN ?5 ELSE crm_customers.terms_days END,
            credit_limit_pence = CASE WHEN excluded.credit_limit_pence > 0 THEN excluded.credit_limit_pence ELSE crm_customers.credit_limit_pence END,
            updated_at = excluded.updated_at`,
       )

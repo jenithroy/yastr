@@ -2,7 +2,12 @@ import { and, desc, eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/d1';
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { canAccessOps, findDuplicateCandidates, getOntologyMetadataForRole } from '@yastr/ontology';
+import {
+  canAccessOps,
+  canAuthorOntology,
+  findDuplicateCandidates,
+  getOntologyMetadataForRole,
+} from '@yastr/ontology';
 import {
   actions,
   crmContacts,
@@ -529,6 +534,57 @@ ontologyRoutes.post('/ontology/merge', requireAuth, async (c) => {
       companyId,
       toId,
     ),
+    // Pillar 1, 2, 6 ontology-layer survivorship & relinking (atomic inside the same merge batch)
+    ontology_property_values_merged: DB.prepare(
+      `INSERT OR IGNORE INTO ontology_property_values
+       (company_id, object_type, object_id, property_key, value_json, updated_by, updated_at)
+       SELECT company_id, object_type, ?1, property_key, value_json, updated_by, ?2
+       FROM ontology_property_values
+       WHERE company_id = ?3 AND object_type = 'customer' AND object_id = ?4`,
+    ).bind(toId, nowIso, companyId, fromId),
+    ontology_property_values_cleanup: DB.prepare(
+      `DELETE FROM ontology_property_values
+       WHERE company_id = ?1 AND object_type = 'customer' AND object_id = ?2`,
+    ).bind(companyId, fromId),
+    ontology_links_self_drop: DB.prepare(
+      `DELETE FROM ontology_links
+       WHERE company_id = ?1 AND (
+         (from_type = 'customer' AND from_id = ?2 AND to_type = 'customer' AND to_id = ?3)
+         OR (from_type = 'customer' AND from_id = ?3 AND to_type = 'customer' AND to_id = ?2)
+       )`,
+    ).bind(companyId, fromId, toId),
+    ontology_links_relink_from: DB.prepare(
+      `INSERT OR IGNORE INTO ontology_links
+       (id, company_id, from_type, from_id, link_type, to_type, to_id, metadata_json, created_by, created_at)
+       SELECT id || '_m', company_id, from_type, ?1, link_type, to_type, to_id, metadata_json, created_by, created_at
+       FROM ontology_links
+       WHERE company_id = ?2 AND from_type = 'customer' AND from_id = ?3`,
+    ).bind(toId, companyId, fromId),
+    ontology_links_relink_to: DB.prepare(
+      `INSERT OR IGNORE INTO ontology_links
+       (id, company_id, from_type, from_id, link_type, to_type, to_id, metadata_json, created_by, created_at)
+       SELECT id || '_m', company_id, from_type, from_id, link_type, to_type, ?1, metadata_json, created_by, created_at
+       FROM ontology_links
+       WHERE company_id = ?2 AND to_type = 'customer' AND to_id = ?3`,
+    ).bind(toId, companyId, fromId),
+    ontology_links_cleanup: DB.prepare(
+      `DELETE FROM ontology_links
+       WHERE company_id = ?1 AND (
+         (from_type = 'customer' AND from_id = ?2)
+         OR (to_type = 'customer' AND to_id = ?2)
+       )`,
+    ).bind(companyId, fromId),
+    ontology_trigger_runs_relink: DB.prepare(
+      `INSERT OR IGNORE INTO ontology_trigger_runs
+       (id, company_id, trigger_id, object_type, object_id, object_label, effect_type, effect_result_json, executed_at)
+       SELECT id || '_m', company_id, trigger_id, object_type, ?1, ?2, effect_type, effect_result_json, executed_at
+       FROM ontology_trigger_runs
+       WHERE company_id = ?3 AND object_type = 'customer' AND object_id = ?4`,
+    ).bind(toId, targetCustomer.name, companyId, fromId),
+    ontology_trigger_runs_cleanup: DB.prepare(
+      `DELETE FROM ontology_trigger_runs
+       WHERE company_id = ?1 AND object_type = 'customer' AND object_id = ?2`,
+    ).bind(companyId, fromId),
     // The redirect row keeps full lineage for the removed duplicate
     removed_duplicate: DB.prepare(`DELETE FROM crm_customers WHERE company_id = ?1 AND id = ?2`).bind(
       companyId,
@@ -556,6 +612,9 @@ ontologyRoutes.post('/ontology/merge', requireAuth, async (c) => {
     notes: changes('notes'),
     actions: changes('actions'),
     superseded_dormant_actions: changes('superseded_dormant_actions'),
+    ontology_property_values: changes('ontology_property_values_merged'),
+    ontology_links: changes('ontology_links_relink_from') + changes('ontology_links_relink_to'),
+    ontology_trigger_runs: changes('ontology_trigger_runs_relink'),
   };
 
   await writeAuditEvent(DB, {
@@ -650,8 +709,8 @@ ontologyRoutes.get('/ontology/traverse/:type/:id', requireSessionOrApiKey('ontol
  */
 ontologyRoutes.post('/ontology/links', requireAuth, async (c) => {
   const principal = getPrincipal(c);
-  if (!canAccessOps(principal.role)) {
-    return c.json({ error: 'Forbidden: creating custom ontology links requires owner or admin role' }, 403);
+  if (!canAuthorOntology(principal.role)) {
+    return c.json({ error: 'Forbidden: creating custom ontology links requires owner role' }, 403);
   }
   const body = await c.req.json().catch(() => null);
   const parsed = CreateCustomLinkSchema.safeParse(body);
@@ -687,8 +746,8 @@ ontologyRoutes.post('/ontology/links', requireAuth, async (c) => {
  */
 ontologyRoutes.delete('/ontology/links/:id', requireAuth, async (c) => {
   const principal = getPrincipal(c);
-  if (!canAccessOps(principal.role)) {
-    return c.json({ error: 'Forbidden: deleting custom ontology links requires owner or admin role' }, 403);
+  if (!canAuthorOntology(principal.role)) {
+    return c.json({ error: 'Forbidden: deleting custom ontology links requires owner role' }, 403);
   }
   const linkId = c.req.param('id');
   const store = createD1OntologyGraphStore(c.env.DB);
@@ -739,8 +798,8 @@ ontologyRoutes.get('/ontology/properties', requireSessionOrApiKey('ontology:read
  */
 ontologyRoutes.post('/ontology/properties', requireAuth, async (c) => {
   const principal = getPrincipal(c);
-  if (!canAccessOps(principal.role)) {
-    return c.json({ error: 'Forbidden: defining ontology properties requires owner or admin role' }, 403);
+  if (!canAuthorOntology(principal.role)) {
+    return c.json({ error: 'Forbidden: defining ontology properties requires owner role' }, 403);
   }
   const body = await c.req.json().catch(() => null);
   const parsed = CreatePropertyDefInputSchema.safeParse(body);
@@ -766,8 +825,8 @@ ontologyRoutes.post('/ontology/properties', requireAuth, async (c) => {
  */
 ontologyRoutes.delete('/ontology/properties/:id', requireAuth, async (c) => {
   const principal = getPrincipal(c);
-  if (!canAccessOps(principal.role)) {
-    return c.json({ error: 'Forbidden: deleting ontology properties requires owner or admin role' }, 403);
+  if (!canAuthorOntology(principal.role)) {
+    return c.json({ error: 'Forbidden: deleting ontology properties requires owner role' }, 403);
   }
   const deleted = await deletePropertyDef(c.env.DB, principal, c.req.param('id'));
   if (!deleted) {
@@ -925,8 +984,8 @@ ontologyRoutes.get('/ontology/functions', requireSessionOrApiKey('ontology:read'
  */
 ontologyRoutes.post('/ontology/functions', requireAuth, async (c) => {
   const principal = getPrincipal(c);
-  if (!canAccessOps(principal.role)) {
-    return c.json({ error: 'Forbidden: defining derived functions requires owner or admin role' }, 403);
+  if (!canAuthorOntology(principal.role)) {
+    return c.json({ error: 'Forbidden: defining derived functions requires owner role' }, 403);
   }
   const body = await c.req.json().catch(() => null);
   const parsed = CreateDerivedFunctionInputSchema.safeParse(body);
@@ -946,8 +1005,8 @@ ontologyRoutes.post('/ontology/functions', requireAuth, async (c) => {
  */
 ontologyRoutes.delete('/ontology/functions/:id', requireAuth, async (c) => {
   const principal = getPrincipal(c);
-  if (!canAccessOps(principal.role)) {
-    return c.json({ error: 'Forbidden: deleting derived functions requires owner or admin role' }, 403);
+  if (!canAuthorOntology(principal.role)) {
+    return c.json({ error: 'Forbidden: deleting derived functions requires owner role' }, 403);
   }
   const deleted = await deleteDerivedFunction(c.env.DB, principal, c.req.param('id'));
   if (!deleted) {
@@ -966,8 +1025,8 @@ ontologyRoutes.delete('/ontology/functions/:id', requireAuth, async (c) => {
  */
 ontologyRoutes.get('/ontology/triggers', requireSessionOrApiKey('ontology:read'), async (c) => {
   const principal = getPrincipal(c);
-  if (!canAccessOps(principal.role)) {
-    return c.json({ error: 'Forbidden: viewing declarative triggers requires owner or admin role' }, 403);
+  if (!canAuthorOntology(principal.role)) {
+    return c.json({ error: 'Forbidden: viewing declarative triggers requires owner role' }, 403);
   }
   const items = await listOntologyTriggers(c.env.DB, principal.company_id);
   return sendGovernedJson(c, { items });
@@ -979,8 +1038,8 @@ ontologyRoutes.get('/ontology/triggers', requireSessionOrApiKey('ontology:read')
  */
 ontologyRoutes.post('/ontology/triggers', requireAuth, async (c) => {
   const principal = getPrincipal(c);
-  if (!canAccessOps(principal.role)) {
-    return c.json({ error: 'Forbidden: creating declarative triggers requires owner or admin role' }, 403);
+  if (!canAuthorOntology(principal.role)) {
+    return c.json({ error: 'Forbidden: creating declarative triggers requires owner role' }, 403);
   }
   const body = await c.req.json().catch(() => null);
   const parsed = CreateOntologyTriggerSchema.safeParse(body);
@@ -997,8 +1056,8 @@ ontologyRoutes.post('/ontology/triggers', requireAuth, async (c) => {
  */
 ontologyRoutes.patch('/ontology/triggers/:id', requireAuth, async (c) => {
   const principal = getPrincipal(c);
-  if (!canAccessOps(principal.role)) {
-    return c.json({ error: 'Forbidden: updating declarative triggers requires owner or admin role' }, 403);
+  if (!canAuthorOntology(principal.role)) {
+    return c.json({ error: 'Forbidden: updating declarative triggers requires owner role' }, 403);
   }
   const body = await c.req.json().catch(() => null);
   const parsed = UpdateOntologyTriggerSchema.safeParse(body);
@@ -1016,8 +1075,8 @@ ontologyRoutes.patch('/ontology/triggers/:id', requireAuth, async (c) => {
  */
 ontologyRoutes.delete('/ontology/triggers/:id', requireAuth, async (c) => {
   const principal = getPrincipal(c);
-  if (!canAccessOps(principal.role)) {
-    return c.json({ error: 'Forbidden: deleting declarative triggers requires owner or admin role' }, 403);
+  if (!canAuthorOntology(principal.role)) {
+    return c.json({ error: 'Forbidden: deleting declarative triggers requires owner role' }, 403);
   }
   const deleted = await deleteOntologyTrigger(c.env.DB, principal, c.req.param('id'));
   if (!deleted) return c.json({ error: 'Trigger not found' }, 404);
@@ -1033,8 +1092,8 @@ ontologyRoutes.post(
   requireSessionOrApiKey('ontology:execute'),
   async (c) => {
     const principal = getPrincipal(c);
-    if (!canAccessOps(principal.role)) {
-      return c.json({ error: 'Forbidden: running declarative triggers requires owner or admin role' }, 403);
+    if (!canAuthorOntology(principal.role)) {
+      return c.json({ error: 'Forbidden: running declarative triggers requires owner role' }, 403);
     }
     const body = ((await c.req.json().catch(() => ({}))) ?? {}) as { dry_run?: boolean };
     const res = await runOntologyTrigger(c.env, principal, c.req.param('id'), {

@@ -1,11 +1,12 @@
 import { and, desc, eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/d1';
 import { EmailDraftSchema } from '@yastr/ontology';
-import { actionDecisions, actions } from '../db/schema.js';
+import { actionDecisions, actions, crmCustomers } from '../db/schema.js';
 import type { Env } from '../env.js';
 import { randomId } from '../lib/crypto.js';
 import { writeAuditEvent } from '../middleware/audit.js';
 import { raiseAlert } from './alerts.js';
+import { getNativeDqFreezeState } from './dq-gates.js';
 import { DailySendLimitError, sendApprovedEmail } from './mailer.js';
 
 export const MAX_SCHEDULED_RETRIES = 3;
@@ -95,7 +96,7 @@ export async function dispatchDueScheduledActions(
   nowIso: string = new Date().toISOString(),
 ): Promise<ScheduledDispatchSummary> {
   const dueResult = await env.DB.prepare(
-    `SELECT id, company_id, playbook, title, subject_name, draft_json, scheduled_for, retry_count
+    `SELECT id, company_id, playbook, subject_type, subject_id, title, subject_name, draft_json, scheduled_for, retry_count
      FROM actions
      WHERE status = 'scheduled'
        AND scheduled_for IS NOT NULL
@@ -110,6 +111,8 @@ export async function dispatchDueScheduledActions(
       id: string;
       company_id: string;
       playbook: string;
+      subject_type: string;
+      subject_id: string;
       title: string;
       subject_name: string;
       draft_json: string;
@@ -119,12 +122,68 @@ export async function dispatchDueScheduledActions(
 
   const dueRows = dueResult.results ?? [];
   const db = drizzle(env.DB);
+  const dqFrozenCache = new Map<string, boolean>();
   let sent = 0;
   let skipped = 0;
   let failed = 0;
   let exhausted = 0;
 
   for (const row of dueRows) {
+    // P0 Safety Guardrail 1: Respect SPEC 03 DQ circuit breaker before sending any scheduled outreach
+    let isDqFrozen = dqFrozenCache.get(row.company_id);
+    if (isDqFrozen === undefined) {
+      const freeze = await getNativeDqFreezeState(env.DB, row.company_id, nowIso);
+      isDqFrozen = freeze.frozen;
+      dqFrozenCache.set(row.company_id, isDqFrozen);
+    }
+    if (isDqFrozen) {
+      const nowMs = Date.parse(nowIso) || Date.now();
+      const deferUntil = new Date(nowMs + 15 * 60_000).toISOString();
+      await env.DB.prepare(
+        `UPDATE actions
+         SET next_retry_at = ?1, last_error = 'Deferred: DQ circuit breaker is frozen', updated_at = ?2
+         WHERE company_id = ?3 AND id = ?4 AND status = 'scheduled'`,
+      )
+        .bind(deferUntil, nowIso, row.company_id, row.id)
+        .run();
+      skipped++;
+      continue;
+    }
+
+    // P0 Safety Guardrail 2: Never send a scheduled chase to a customer currently on dispute pause
+    if (row.subject_type === 'customer') {
+      const [cust] = await db
+        .select({ disputePaused: crmCustomers.disputePaused, disputeReason: crmCustomers.disputeReason })
+        .from(crmCustomers)
+        .where(and(eq(crmCustomers.companyId, row.company_id), eq(crmCustomers.id, row.subject_id)))
+        .limit(1);
+      if (cust?.disputePaused) {
+        const cancelRes = await env.DB.prepare(
+          `UPDATE actions
+           SET status = 'dismissed', last_error = 'Cancelled: customer is dispute-paused', updated_at = ?1
+           WHERE company_id = ?2 AND id = ?3 AND status = 'scheduled'`,
+        )
+          .bind(nowIso, row.company_id, row.id)
+          .run();
+        if (Number(cancelRes.meta?.changes ?? 0) === 1) {
+          await writeAuditEvent(env.DB, {
+            companyId: row.company_id,
+            userId: null,
+            role: 'system',
+            eventType: 'scheduled_action_cancelled_dispute',
+            resourceType: 'action',
+            resourceId: row.id,
+            metadata: {
+              customer_id: row.subject_id,
+              dispute_reason: cust.disputeReason ?? null,
+            },
+          });
+        }
+        skipped++;
+        continue;
+      }
+    }
+
     const claimed = await claimActionForSend(env.DB, row.company_id, row.id, ['scheduled'], nowIso);
     if (!claimed) {
       skipped++;

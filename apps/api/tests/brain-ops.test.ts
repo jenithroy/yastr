@@ -294,6 +294,8 @@ describe('owner alerts', () => {
   });
 
   it('raises an alert when a scheduled send exhausts its retries and resolves it once handled', async () => {
+    // Re-run DQ check after earlier test deleted the orphan invoice so the ledger is unfrozen
+    await call(h, '/ontology/dq-check', { method: 'POST' });
     h.raw.exec(
       `INSERT INTO actions (id, company_id, playbook, action_type, subject_type, subject_id, subject_name, rep_code, title, impact_pence, urgency, status, evidence_json, draft_json, scheduled_for, retry_count, run_id, created_at, updated_at)
        VALUES ('act_exhaust', 'comp_thames', 'overdue_invoices', 'send_email', 'customer', 'cust_x', 'Exhaust Co', 'HOUSE', 'Chase EXH-1', 5000, 'medium', 'scheduled',

@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { canAccessOps } from '@yastr/ontology';
+import { canAuthorOntology } from '@yastr/ontology';
 import type { AppContextEnv } from '../env.js';
 import { writeAuditEvent } from '../middleware/audit.js';
 import { requireSessionOrApiKey } from '../middleware/auth.js';
@@ -317,7 +317,7 @@ mcpRoutes.post('/mcp', requireSessionOrApiKey('ontology:read'), async (c) => {
           },
         },
       });
-      if (canAccessOps(principal.role)) {
+      if (canAuthorOntology(principal.role)) {
         tools.push({
           name: 'ontology_run_trigger',
           description:
@@ -334,7 +334,7 @@ mcpRoutes.post('/mcp', requireSessionOrApiKey('ontology:read'), async (c) => {
       }
     }
 
-    if (canAccessOps(principal.role)) {
+    if (canAuthorOntology(principal.role)) {
       tools.push({
         name: 'ontology_list_triggers',
         description: 'Lists all company-defined declarative ontology triggers and their run counts.',
@@ -432,8 +432,8 @@ mcpRoutes.post('/mcp', requireSessionOrApiKey('ontology:read'), async (c) => {
     }
 
     if (toolName === 'ontology_list_triggers') {
-      if (!canAccessOps(principal.role)) {
-        return c.json(jsonRpcResult(id, toolError('Forbidden: requires owner or admin role', 403)));
+      if (!canAuthorOntology(principal.role)) {
+        return c.json(jsonRpcResult(id, toolError('Forbidden: requires owner role', 403)));
       }
       const items = await listOntologyTriggers(c.env.DB, principal.company_id);
       return c.json(jsonRpcResult(id, toolOk({ items })));
@@ -448,8 +448,8 @@ mcpRoutes.post('/mcp', requireSessionOrApiKey('ontology:read'), async (c) => {
           ),
         );
       }
-      if (!canAccessOps(principal.role)) {
-        return c.json(jsonRpcResult(id, toolError('Forbidden: requires owner or admin role', 403)));
+      if (!canAuthorOntology(principal.role)) {
+        return c.json(jsonRpcResult(id, toolError('Forbidden: requires owner role', 403)));
       }
       const triggerId = typeof args.trigger_id === 'string' ? args.trigger_id.trim() : '';
       if (!triggerId) {

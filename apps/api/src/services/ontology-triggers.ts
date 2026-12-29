@@ -1,7 +1,7 @@
 import { and, desc, eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/d1';
 import { z } from 'zod';
-import { formatDerivedValue, PrincipalSchema, type Principal } from '@yastr/ontology';
+import { canAuthorOntology, formatDerivedValue, PrincipalSchema, type Principal } from '@yastr/ontology';
 import {
   companies,
   crmCustomers,
@@ -609,18 +609,18 @@ export async function runDeclarativeTriggersAllCompanies(
 
     if (enabledTriggers.length === 0) continue;
 
-    // Resolve active ops users for this company so trigger execution inherits a valid creator principal
-    const opsUsers = await db
+    // Resolve active ontology-authoring users (owner) for this company so cron never runs as a role without object read rights
+    const activeUsers = await db
       .select()
       .from(users)
       .where(and(eq(users.companyId, comp.id), eq(users.active, true)));
-    const userById = new Map(opsUsers.map((u) => [u.id, u]));
-    const fallbackOwner =
-      opsUsers.find((u) => u.role === 'owner') ?? opsUsers.find((u) => u.role === 'admin') ?? null;
+    const userById = new Map(activeUsers.map((u) => [u.id, u]));
+    const fallbackOwner = activeUsers.find((u) => canAuthorOntology(u.role)) ?? null;
 
     for (const trg of enabledTriggers) {
-      const actor = (trg.createdBy ? userById.get(trg.createdBy) : null) ?? fallbackOwner;
-      if (!actor || (actor.role !== 'owner' && actor.role !== 'admin')) {
+      const creator = trg.createdBy ? userById.get(trg.createdBy) : null;
+      const actor = creator && canAuthorOntology(creator.role) ? creator : fallbackOwner;
+      if (!actor) {
         continue;
       }
 

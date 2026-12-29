@@ -1,7 +1,7 @@
 import { and, count, eq, gte } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/d1';
 import type { EmailDraft } from '@yastr/ontology';
-import { actionDecisions, companies, emailConnections, emailDeliveries } from '../db/schema.js';
+import { companies, emailConnections, emailDeliveries } from '../db/schema.js';
 import type { Env } from '../env.js';
 import { randomId } from '../lib/crypto.js';
 import { decryptSecret, encryptSecret } from '../lib/secrets.js';
@@ -247,14 +247,16 @@ export async function assertUnderDailySendLimit(env: Env, companyId: string): Pr
   const limit = company?.dailyEmailLimit ?? (Number.isFinite(envFallback) ? envFallback : 50);
 
   const startOfUtcDay = `${new Date().toISOString().slice(0, 10)}T00:00:00.000Z`;
+  // Count actual delivered outreach across ALL channels (manual approvals, scheduled sends,
+  // Tier-2 bounded auto-pilot, and test sends) from email_deliveries as the single source of truth.
   const [sentRow] = await db
     .select({ value: count() })
-    .from(actionDecisions)
+    .from(emailDeliveries)
     .where(
       and(
-        eq(actionDecisions.companyId, companyId),
-        eq(actionDecisions.decision, 'approve'),
-        gte(actionDecisions.createdAt, startOfUtcDay),
+        eq(emailDeliveries.companyId, companyId),
+        eq(emailDeliveries.status, 'sent'),
+        gte(emailDeliveries.createdAt, startOfUtcDay),
       ),
     );
 

@@ -20,7 +20,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import type { Money, Role } from '@yastr/ontology';
+import { canAuthorOntology, type Money, type Role } from '@yastr/ontology';
 import {
   api,
   ApiError,
@@ -232,7 +232,7 @@ export function OntologyPage({
   onOpenCustomer: (customerId: string) => void;
 }) {
   const { pushToast } = useToast();
-  const canEditLinks = role === 'owner' || role === 'admin';
+  const canEditLinks = canAuthorOntology(role);
   const [mode, setMode] = useState<ExplorerMode>('schema');
   const [graph, setGraph] = useState<OntologySchemaGraphPayload | null>(null);
   const [selectedSchemaType, setSelectedSchemaType] = useState<string>('customer');

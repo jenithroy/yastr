@@ -2,7 +2,8 @@ import { and, asc, eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/d1';
 import { z } from 'zod';
 import {
-  canAccessOps,
+  canAuthorOntology,
+  canReadObjectType,
   evaluateFormula,
   formatDerivedValue,
   parseFormula,
@@ -164,7 +165,7 @@ export async function listDerivedFunctions(
     customHiddenByType.set(p.objectType, m);
   }
 
-  const isOps = canAccessOps(role);
+  const canSeeMasked = canAuthorOntology(role);
   const visible: DerivedFunctionRecord[] = [];
   const hiddenCountByType: Record<ExtensibleObjectType, number> = {
     customer: 0,
@@ -190,7 +191,7 @@ export async function listDerivedFunctions(
     );
     const effectiveHidden = new Set<Role>([...explicitHidden, ...autoMasked]);
 
-    if (!isOps && effectiveHidden.has(role)) {
+    if (!canSeeMasked && (effectiveHidden.has(role) || !canReadObjectType(role, r.objectType))) {
       hiddenCountByType[r.objectType] += 1;
       continue;
     }

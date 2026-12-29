@@ -23,6 +23,8 @@ export interface RolePolicy {
   hiddenFields: readonly string[];
   requireRepFilter: boolean;
   canAccessOps: boolean;
+  /** True only for roles permitted to author business-ontology schemas, formulas, triggers, and business-data API keys. */
+  canAuthorOntology: boolean;
 }
 
 export const ROLE_POLICIES: Record<Role, RolePolicy> = {
@@ -56,6 +58,7 @@ export const ROLE_POLICIES: Record<Role, RolePolicy> = {
     hiddenFields: [],
     requireRepFilter: false,
     canAccessOps: true,
+    canAuthorOntology: true,
   },
   credit_control: {
     allowedObjects: [
@@ -73,6 +76,7 @@ export const ROLE_POLICIES: Record<Role, RolePolicy> = {
     hiddenFields: ['cost', 'cost_at_sale', 'gross_margin_12m', 'stock_value'],
     requireRepFilter: false,
     canAccessOps: false,
+    canAuthorOntology: false,
   },
   sales_rep: {
     allowedObjects: [
@@ -97,6 +101,7 @@ export const ROLE_POLICIES: Record<Role, RolePolicy> = {
     ],
     requireRepFilter: true,
     canAccessOps: false,
+    canAuthorOntology: false,
   },
   admin: {
     allowedObjects: [],
@@ -112,6 +117,7 @@ export const ROLE_POLICIES: Record<Role, RolePolicy> = {
     ],
     requireRepFilter: false,
     canAccessOps: true,
+    canAuthorOntology: false,
   },
 };
 
@@ -150,6 +156,10 @@ export function canApprovePlaybook(role: Role, playbook: PlaybookName): boolean 
 
 export function canAccessOps(role: Role): boolean {
   return ROLE_POLICIES[role].canAccessOps;
+}
+
+export function canAuthorOntology(role: Role): boolean {
+  return ROLE_POLICIES[role].canAuthorOntology;
 }
 
 /**

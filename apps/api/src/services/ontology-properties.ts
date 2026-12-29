@@ -2,7 +2,7 @@ import { and, asc, eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/d1';
 import { z } from 'zod';
 import {
-  canAccessOps,
+  canAuthorOntology,
   canReadObjectType,
   getRowFilter,
   IsoDateSchema,
@@ -176,7 +176,7 @@ export async function listPropertyDefs(
     )
     .orderBy(asc(ontologyPropertyDefs.objectType), asc(ontologyPropertyDefs.key));
 
-  const isOps = canAccessOps(role);
+  const canSeeMasked = canAuthorOntology(role);
   const hiddenCountByType: Record<ExtensibleObjectType, number> = {
     customer: 0,
     product: 0,
@@ -186,7 +186,7 @@ export async function listPropertyDefs(
 
   for (const r of rows) {
     const hiddenRoles = safeParseArray<Role>(r.hiddenRolesJson);
-    const isHidden = !isOps && hiddenRoles.includes(role);
+    const isHidden = !canSeeMasked && (hiddenRoles.includes(role) || !canReadObjectType(role, r.objectType));
     if (isHidden) {
       hiddenCountByType[r.objectType] += 1;
       continue;
@@ -401,7 +401,7 @@ export async function setEntityCustomProperty(
   }
 
   const hiddenRoles = safeParseArray<Role>(defRow.hiddenRolesJson);
-  if (!canAccessOps(principal.role) && hiddenRoles.includes(principal.role)) {
+  if (!canAuthorOntology(principal.role) && hiddenRoles.includes(principal.role)) {
     return { ok: false, status: 403, error: `Forbidden: property "${propertyKey}" is restricted for your role` };
   }
 

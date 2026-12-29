@@ -2,7 +2,7 @@ import { and, desc, eq, isNull } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/d1';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
-import { apiEnvelope, canAccessOps, IsoDateSchema } from '@yastr/ontology';
+import { apiEnvelope, canAccessOps, canAuthorOntology, IsoDateSchema } from '@yastr/ontology';
 import { apiKeys, companies } from '../db/schema.js';
 import type { AppContextEnv } from '../env.js';
 import { randomId, randomToken, sha256Hex } from '../lib/crypto.js';
@@ -175,6 +175,16 @@ syncRoutes.post('/ops/api-keys', requireAuth, async (c) => {
   const id = randomId('key');
   const now = new Date().toISOString();
   const uniqueScopes = [...new Set(parsed.data.scopes)];
+
+  const requestsBusinessDataScope = uniqueScopes.some(
+    (s) => s === 'ontology:read' || s === 'ontology:execute' || s === 'read',
+  );
+  if (requestsBusinessDataScope && !canAuthorOntology(principal.role)) {
+    return c.json(
+      { error: 'Forbidden: minting ontology data/execution API keys requires owner role' },
+      403,
+    );
+  }
 
   const db = drizzle(c.env.DB);
   await db.insert(apiKeys).values({
