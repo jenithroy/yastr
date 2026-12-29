@@ -132,7 +132,126 @@ async function callEngine(
   return fetch(`${baseUrl}${path}`, init);
 }
 
-function hasLiveEngine(env: Env): boolean {
+export interface EngineGraphSnapshotNode {
+  id: string;
+  entity_type: string;
+  label: string;
+  subtitle: string;
+  badge?: string;
+  status?: string;
+  rep_code?: string;
+  traversable: boolean;
+  properties: Record<string, unknown>;
+}
+
+export interface EngineGraphSnapshotEdge {
+  edge_id: string;
+  from_id: string;
+  to_id: string;
+  link_type: string;
+  kind: 'compiled' | 'custom';
+}
+
+export interface EngineGraphSyncRequest {
+  company_id: string;
+  nodes: EngineGraphSnapshotNode[];
+  edges: EngineGraphSnapshotEdge[];
+}
+
+export interface EngineGraphSyncResponse {
+  engine: 'ladybugdb';
+  engine_version: string;
+  company_id: string;
+  synced: boolean;
+  cached: boolean;
+  node_count: number;
+  edge_count: number;
+  version_hash: string;
+}
+
+export interface EngineGraphTraversalNode {
+  id: string;
+  type: string;
+  label: string;
+  subtitle: string;
+  badge?: string;
+  status?: string;
+  traversable: boolean;
+  hop_distance?: number;
+  properties: Record<string, unknown>;
+}
+
+export interface EngineGraphTraversalEdge {
+  id: string;
+  from_id: string;
+  to_id: string;
+  link_type: string;
+  kind: 'compiled' | 'custom';
+}
+
+export interface EngineGraphTraverseRequest {
+  company_id: string;
+  entity_id: string;
+  max_hops?: number;
+  allowed_types?: string[];
+  rep_code?: string | null;
+  max_nodes?: number;
+}
+
+export interface EngineGraphTraverseResponse {
+  engine: 'ladybugdb';
+  engine_version: string;
+  max_hops: number;
+  root: EngineGraphTraversalNode;
+  nodes: EngineGraphTraversalNode[];
+  edges: EngineGraphTraversalEdge[];
+}
+
+export interface EngineGraphPathRequest {
+  company_id: string;
+  from_id: string;
+  to_id: string;
+  max_hops?: number;
+  allowed_types?: string[];
+  rep_code?: string | null;
+}
+
+export interface EngineGraphPathResponse {
+  engine: 'ladybugdb';
+  engine_version: string;
+  found: boolean;
+  hop_count: number;
+  nodes: EngineGraphTraversalNode[];
+  edges: EngineGraphTraversalEdge[];
+}
+
+export interface EngineGraphCypherRequest {
+  company_id: string;
+  cypher: string;
+  limit?: number;
+}
+
+export interface EngineGraphCypherResponse {
+  engine: 'ladybugdb';
+  engine_version: string;
+  columns: string[];
+  rows: Record<string, unknown>[];
+  row_count: number;
+  truncated: boolean;
+  query_ms: number;
+}
+
+export class EngineHttpError extends Error {
+  constructor(
+    public readonly status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'EngineHttpError';
+  }
+}
+
+export function hasLiveEngine(env: Env): boolean {
   return Boolean(env.ENGINE_FETCH || env.ENGINE_CONTAINER || env.ENGINE_URL);
 }
 
@@ -225,4 +344,64 @@ export async function engineRunPipeline(
     throw new Error(`Engine pipeline failed (${res.status}): ${errText}`);
   }
   return (await res.json()) as EnginePipelineResponse;
+}
+
+async function parseEngineError(res: Response, fallback: string): Promise<EngineHttpError> {
+  const raw = await res.text().catch(() => '');
+  let message = fallback;
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw) as { error?: string };
+      if (parsed.error) message = parsed.error;
+      else message = `${fallback}: ${raw}`;
+    } catch {
+      message = `${fallback}: ${raw}`;
+    }
+  }
+  return new EngineHttpError(res.status, message);
+}
+
+export async function engineGraphSync(
+  env: Env,
+  req: EngineGraphSyncRequest,
+): Promise<EngineGraphSyncResponse> {
+  const res = await callEngine(env, req.company_id, '/internal/graph/sync', req);
+  if (!res.ok) {
+    throw await parseEngineError(res, `LadybugDB graph sync failed (${res.status})`);
+  }
+  return (await res.json()) as EngineGraphSyncResponse;
+}
+
+export async function engineGraphTraverse(
+  env: Env,
+  req: EngineGraphTraverseRequest,
+): Promise<EngineGraphTraverseResponse | null> {
+  const res = await callEngine(env, req.company_id, '/internal/graph/traverse', req);
+  if (res.status === 404) return null;
+  if (!res.ok) {
+    throw await parseEngineError(res, `LadybugDB traversal failed (${res.status})`);
+  }
+  return (await res.json()) as EngineGraphTraverseResponse;
+}
+
+export async function engineGraphPath(
+  env: Env,
+  req: EngineGraphPathRequest,
+): Promise<EngineGraphPathResponse> {
+  const res = await callEngine(env, req.company_id, '/internal/graph/path', req);
+  if (!res.ok) {
+    throw await parseEngineError(res, `LadybugDB shortest-path query failed (${res.status})`);
+  }
+  return (await res.json()) as EngineGraphPathResponse;
+}
+
+export async function engineGraphCypher(
+  env: Env,
+  req: EngineGraphCypherRequest,
+): Promise<EngineGraphCypherResponse> {
+  const res = await callEngine(env, req.company_id, '/internal/graph/cypher', req);
+  if (!res.ok) {
+    throw await parseEngineError(res, `LadybugDB Cypher query failed (${res.status})`);
+  }
+  return (await res.json()) as EngineGraphCypherResponse;
 }

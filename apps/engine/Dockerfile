@@ -1,6 +1,9 @@
 FROM node:22-bookworm-slim AS base
 WORKDIR /app
 
+# Runtime libraries for native DuckDB + LadybugDB C++ addons
+RUN apt-get update && apt-get install -y --no-install-recommends libssl3 libgomp1 && rm -rf /var/lib/apt/lists/*
+
 COPY package.json package-lock.json* ./
 COPY packages/ontology/package.json packages/ontology/
 COPY apps/engine/package.json apps/engine/

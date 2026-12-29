@@ -1413,10 +1413,23 @@ export const api = {
       `/ontology/entities/${encodeURIComponent(type)}${qs}`,
     );
   },
-  traverseOntologyEntity(type: 'customer' | 'product' | 'supplier', id: string) {
+  traverseOntologyEntity(type: 'customer' | 'product' | 'supplier', id: string, hops = 1) {
+    const qs = hops > 1 ? `?hops=${hops}` : '';
     return apiFetch<OntologyTraversalPayload>(
-      `/ontology/traverse/${encodeURIComponent(type)}/${encodeURIComponent(id)}`,
+      `/ontology/traverse/${encodeURIComponent(type)}/${encodeURIComponent(id)}${qs}`,
     );
+  },
+  findOntologyShortestPath(payload: { from_id: string; to_id: string; max_hops?: number }) {
+    return apiFetch<OntologyShortestPathPayload>('/ontology/graph/path', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  runOntologyCypher(payload: { cypher: string; limit?: number }) {
+    return apiFetch<OntologyCypherPayload>('/ontology/graph/cypher', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
   },
   createOntologyLink(payload: {
     from_type: 'customer' | 'product' | 'supplier';
@@ -1888,7 +1901,13 @@ export interface OntologySchemaEdge {
 }
 
 export interface OntologySchemaGraphPayload {
-  storage_engine: 'd1_property_graph';
+  storage_engine: 'ladybugdb' | 'd1_property_graph';
+  graph_capabilities?: {
+    multi_hop: boolean;
+    shortest_path: boolean;
+    cypher: boolean;
+    max_hops: number;
+  };
   role: Role;
   row_scoped_to_rep: boolean;
   rep_code: string | null;
@@ -1914,6 +1933,7 @@ export interface OntologyTraversalNode {
   badge?: string;
   status?: string;
   traversable: boolean;
+  hop_distance?: number;
   properties: Record<string, unknown>;
 }
 
@@ -1926,6 +1946,9 @@ export interface OntologyTraversalEdge {
 }
 
 export interface OntologyTraversalPayload {
+  engine?: 'ladybugdb' | 'd1_property_graph';
+  engine_version?: string;
+  max_hops?: number;
   root: OntologyTraversalNode;
   custom_properties?: OntologyEntityCustomProperty[];
   derived_values?: OntologyEvaluatedDerivedValue[];
@@ -1936,6 +1959,25 @@ export interface OntologyTraversalPayload {
     compiled_edges: number;
     custom_edges: number;
   };
+}
+
+export interface OntologyShortestPathPayload {
+  engine: 'ladybugdb' | 'd1_property_graph';
+  engine_version?: string;
+  found: boolean;
+  hop_count: number;
+  nodes: OntologyTraversalNode[];
+  edges: OntologyTraversalEdge[];
+}
+
+export interface OntologyCypherPayload {
+  engine: 'ladybugdb';
+  engine_version: string;
+  columns: string[];
+  rows: Record<string, unknown>[];
+  row_count: number;
+  truncated: boolean;
+  query_ms: number;
 }
 
 export interface OntologyQueryItem {

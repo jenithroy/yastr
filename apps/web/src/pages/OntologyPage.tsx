@@ -24,6 +24,7 @@ import { canAuthorOntology, type Money, type Role } from '@yastr/ontology';
 import {
   api,
   ApiError,
+  type OntologyCypherPayload,
   type OntologyEntityCustomProperty,
   type OntologyManifestPayload,
   type OntologyQueryItem,
@@ -31,6 +32,7 @@ import {
   type OntologySchemaGraphPayload,
   type OntologySchemaNode,
   type OntologySelectableEntity,
+  type OntologyShortestPathPayload,
   type OntologyTraversalNode,
   type OntologyTraversalPayload,
   type OntologyTriggerItem,
@@ -110,6 +112,27 @@ const DERIVED_FORMULA_PRESETS: Record<
     },
   ],
 };
+
+const CYPHER_PRESETS: Array<{ label: string; cypher: string }> = [
+  {
+    label: 'Customers & open invoices',
+    cypher: `MATCH (c:OntologyNode)-[r:ONTOLOGY_EDGE {link_type: 'OWES'}]->(i:OntologyNode)\nWHERE c.entity_type = 'customer'\nRETURN c.label AS customer, i.label AS invoice, i.status AS status\nLIMIT 25`,
+  },
+  {
+    label: 'Supplier → Product → Action',
+    cypher: `MATCH (s:OntologyNode {entity_type: 'supplier'})-[:ONTOLOGY_EDGE]->(p:OntologyNode {entity_type: 'product'})-[:ONTOLOGY_EDGE]->(a:OntologyNode {entity_type: 'action'})\nRETURN s.label AS supplier, p.label AS product, a.label AS action\nLIMIT 25`,
+  },
+  {
+    label: 'Most connected nodes',
+    cypher: `MATCH (n:OntologyNode)-[r:ONTOLOGY_EDGE]-(m:OntologyNode)\nRETURN n.entity_type AS type, n.label AS entity, COUNT(r) AS degree\nORDER BY degree DESC\nLIMIT 15`,
+  },
+];
+
+const HOP_OPTIONS = [
+  { id: '1', label: '1 hop' },
+  { id: '2', label: '2 hops' },
+  { id: '3', label: '3 hops' },
+] as const;
 
 const MODES = [
   { id: 'schema', label: 'Schema & Lineage', icon: Network },
@@ -243,11 +266,26 @@ export function OntologyPage({
   const [entityType, setEntityType] = useState<TraversableType>('customer');
   const [entities, setEntities] = useState<OntologySelectableEntity[] | null>(null);
   const [selectedEntityId, setSelectedEntityId] = useState<string>('');
+  const [traversalHops, setTraversalHops] = useState<'1' | '2' | '3'>('1');
   const [traversal, setTraversal] = useState<OntologyTraversalPayload | null>(null);
   const [inspectedNode, setInspectedNode] = useState<OntologyTraversalNode | null>(null);
   const [loadingTraversal, setLoadingTraversal] = useState(false);
   const entityRequest = useRef(0);
   const traversalRequest = useRef(0);
+
+  // Shortest-path finder state
+  const [showPathFinder, setShowPathFinder] = useState(false);
+  const [pathTargetType, setPathTargetType] = useState<TraversableType>('customer');
+  const [pathTargetEntities, setPathTargetEntities] = useState<OntologySelectableEntity[]>([]);
+  const [pathTargetId, setPathTargetId] = useState('');
+  const [findingPath, setFindingPath] = useState(false);
+  const [shortestPath, setShortestPath] = useState<OntologyShortestPathPayload | null>(null);
+
+  // LadybugDB Cypher console state
+  const [cypherText, setCypherText] = useState(CYPHER_PRESETS[0]!.cypher);
+  const [runningCypher, setRunningCypher] = useState(false);
+  const [cypherResult, setCypherResult] = useState<OntologyCypherPayload | null>(null);
+  const [cypherError, setCypherError] = useState<string | null>(null);
 
   // Custom link creation state
   const [showLinkForm, setShowLinkForm] = useState(false);
@@ -554,11 +592,11 @@ export function OntologyPage({
   }
 
   const runTraversal = useCallback(
-    async (t: TraversableType, id: string) => {
+    async (t: TraversableType, id: string, hops = Number(traversalHops)) => {
       const request = ++traversalRequest.current;
       setLoadingTraversal(true);
       try {
-        const res = await api.traverseOntologyEntity(t, id);
+        const res = await api.traverseOntologyEntity(t, id, hops);
         if (request !== traversalRequest.current) return;
         setTraversal(res.data);
         setInspectedNode(res.data.root);
@@ -576,14 +614,65 @@ export function OntologyPage({
         if (request === traversalRequest.current) setLoadingTraversal(false);
       }
     },
-    [pushToast],
+    [pushToast, traversalHops],
   );
 
   useEffect(() => {
     if (mode === 'traverse' && selectedEntityId) {
-      void runTraversal(entityType, selectedEntityId);
+      void runTraversal(entityType, selectedEntityId, Number(traversalHops));
     }
-  }, [mode, entityType, selectedEntityId, runTraversal]);
+  }, [mode, entityType, selectedEntityId, traversalHops, runTraversal]);
+
+  useEffect(() => {
+    if (!showPathFinder) return;
+    api
+      .listOntologyEntities(pathTargetType)
+      .then((res) => {
+        setPathTargetEntities(res.data.items);
+        setPathTargetId(res.data.items[0]?.id ?? '');
+      })
+      .catch(() => {
+        setPathTargetEntities([]);
+        setPathTargetId('');
+      });
+  }, [showPathFinder, pathTargetType]);
+
+  async function handleFindShortestPath(e: FormEvent) {
+    e.preventDefault();
+    if (!traversal || !pathTargetId) return;
+    setFindingPath(true);
+    try {
+      const res = await api.findOntologyShortestPath({
+        from_id: traversal.root.id,
+        to_id: pathTargetId,
+        max_hops: 5,
+      });
+      setShortestPath(res.data);
+      if (!res.data.found) {
+        pushToast('info', 'No path found within 5 hops between those records');
+      }
+    } catch (err) {
+      pushToast('error', err instanceof ApiError ? err.message : 'Shortest-path lookup failed');
+    } finally {
+      setFindingPath(false);
+    }
+  }
+
+  async function handleRunCypher(e: FormEvent) {
+    e.preventDefault();
+    if (!cypherText.trim()) return;
+    setRunningCypher(true);
+    setCypherError(null);
+    try {
+      const res = await api.runOntologyCypher({ cypher: cypherText.trim(), limit: 50 });
+      setCypherResult(res.data);
+    } catch (err) {
+      setCypherResult(null);
+      setCypherError(err instanceof ApiError ? err.message : 'Cypher query failed');
+    } finally {
+      setRunningCypher(false);
+    }
+  }
 
   useEffect(() => {
     if (!showLinkForm) return;
@@ -861,9 +950,14 @@ export function OntologyPage({
                   </span>
                 ))}
               </div>
-              <span>
-                <span className="font-mono tabular-nums text-zinc-200">{graph.total_objects}</span> live records ·{' '}
-                <span className="font-mono tabular-nums text-zinc-200">{graph.custom_links_count}</span> custom links
+              <span className="inline-flex flex-wrap items-center gap-2">
+                <Badge variant={graph.storage_engine === 'ladybugdb' ? 'success' : 'muted'}>
+                  {graph.storage_engine === 'ladybugdb' ? 'LadybugDB' : 'D1 Graph'}
+                </Badge>
+                <span>
+                  <span className="font-mono tabular-nums text-zinc-200">{graph.total_objects}</span> live records ·{' '}
+                  <span className="font-mono tabular-nums text-zinc-200">{graph.custom_links_count}</span> custom links
+                </span>
               </span>
             </div>
 
@@ -1261,18 +1355,119 @@ export function OntologyPage({
                 ))
               )}
             </Select>
-            {canEditLinks && traversal && (
-              <Button
-                variant="outline"
-                className="sm:ml-auto"
-                aria-expanded={showLinkForm}
-                onClick={() => setShowLinkForm((v) => !v)}
-              >
-                <Plus className="h-4 w-4" />
-                Add custom link
-              </Button>
-            )}
+            <Segmented
+              kind="filter"
+              ariaLabel="Traversal depth"
+              value={traversalHops}
+              onChange={setTraversalHops}
+              options={HOP_OPTIONS}
+            />
+            <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
+              {traversal && (
+                <Button
+                  variant="outline"
+                  aria-expanded={showPathFinder}
+                  onClick={() => {
+                    setShowPathFinder((v) => !v);
+                    setShowLinkForm(false);
+                  }}
+                >
+                  <GitBranch className="h-4 w-4" />
+                  Shortest path
+                </Button>
+              )}
+              {canEditLinks && traversal && (
+                <Button
+                  variant="outline"
+                  aria-expanded={showLinkForm}
+                  onClick={() => {
+                    setShowLinkForm((v) => !v);
+                    setShowPathFinder(false);
+                  }}
+                >
+                  <Plus className="h-4 w-4" />
+                  Add custom link
+                </Button>
+              )}
+            </div>
           </div>
+
+          {traversal && (
+            <Reveal open={showPathFinder}>
+              <Card className="space-y-4 p-5">
+                <SectionTitle
+                  hint={`Shortest relationship path from ${traversal.root.label} via ${graph.storage_engine === 'ladybugdb' ? 'LadybugDB openCypher SHORTEST' : 'D1 property-graph BFS'}.`}
+                >
+                  Shortest path finder
+                </SectionTitle>
+                <form
+                  onSubmit={(e) => void handleFindShortestPath(e)}
+                  className="grid grid-cols-1 items-end gap-3 sm:grid-cols-[1fr_2fr_auto]"
+                >
+                  <Field label="Target type">
+                    <Select
+                      value={pathTargetType}
+                      onChange={(e) => setPathTargetType(e.target.value as TraversableType)}
+                    >
+                      {allowedTraversableTypes.map((t) => (
+                        <option key={t} value={t}>
+                          {typeLabel(t)}
+                        </option>
+                      ))}
+                    </Select>
+                  </Field>
+                  <Field label="Target record">
+                    <Select value={pathTargetId} onChange={(e) => setPathTargetId(e.target.value)}>
+                      {pathTargetEntities.map((te) => (
+                        <option key={te.id} value={te.id}>
+                          {te.label}
+                        </option>
+                      ))}
+                    </Select>
+                  </Field>
+                  <Button type="submit" loading={findingPath} disabled={!pathTargetId}>
+                    Find path
+                  </Button>
+                </form>
+
+                {shortestPath && (
+                  <Panel className="space-y-2.5 text-xs">
+                    {shortestPath.found ? (
+                      <>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-medium text-zinc-100">
+                            Connected in {shortestPath.hop_count} hop{shortestPath.hop_count === 1 ? '' : 's'}
+                          </span>
+                          <Badge variant={shortestPath.engine === 'ladybugdb' ? 'success' : 'muted'}>
+                            {shortestPath.engine === 'ladybugdb' ? 'LadybugDB' : 'D1 Graph'}
+                          </Badge>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {shortestPath.nodes.map((node, idx) => (
+                            <span key={node.id} className="inline-flex items-center gap-2">
+                              <span className="rounded-lg border border-white/10 bg-white/[0.05] px-2.5 py-1 text-zinc-100">
+                                <span className="mr-1.5 font-mono text-[10px] uppercase text-zinc-400">
+                                  {node.type}
+                                </span>
+                                {node.label}
+                              </span>
+                              {idx < shortestPath.edges.length && (
+                                <span className="inline-flex items-center gap-1 font-mono text-[10px] text-zinc-400">
+                                  —{shortestPath.edges[idx]!.link_type}→
+                                </span>
+                              )}
+                            </span>
+                          ))}
+                        </div>
+                      </>
+                    ) : (
+                      <p className="text-zinc-400">No connecting path found within 5 hops.</p>
+                    )}
+                  </Panel>
+                )}
+              </Card>
+            </Reveal>
+          )}
 
           {traversal && (
             <Reveal open={showLinkForm}>
@@ -1344,7 +1539,11 @@ export function OntologyPage({
                       </>
                     )}{' '}
                     · <span className="font-mono tabular-nums text-zinc-200">{traversal.summary.custom_edges}</span> custom
-                    links. Select one to inspect it.
+                    links · depth <span className="font-mono tabular-nums text-zinc-200">{traversal.max_hops ?? 1}</span> ·{' '}
+                    <span className="font-mono text-zinc-300">
+                      {traversal.engine === 'ladybugdb' ? 'LadybugDB' : 'D1 Graph'}
+                    </span>
+                    . Select one to inspect it.
                   </p>
                   <div key={traversal.root.id} className="yastr-screen-enter">
                     <TraversalGraph
@@ -1371,8 +1570,13 @@ export function OntologyPage({
               {inspectedNode && traversal ? (
                 <div key={inspectedNode.id} className="yastr-screen-enter space-y-5">
                   <div>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <Badge variant="muted">{typeLabel(inspectedNode.type)}</Badge>
+                      {typeof inspectedNode.hop_distance === 'number' && inspectedNode.hop_distance > 0 && (
+                        <Badge variant="muted">
+                          {inspectedNode.hop_distance} hop{inspectedNode.hop_distance === 1 ? '' : 's'}
+                        </Badge>
+                      )}
                       {inspectedNode.status && <Badge>{inspectedNode.status}</Badge>}
                     </div>
                     <h2 className="mt-2 break-words text-base font-semibold leading-snug text-white">
@@ -1674,6 +1878,101 @@ export function OntologyPage({
           </Card>
 
           <div className="min-w-0 space-y-5 xl:col-span-5">
+            {canEditLinks && (
+              <Card className="space-y-4 p-5">
+                <SectionTitle
+                  icon={Database}
+                  hint="Owner-only, read-only openCypher over your isolated OntologyNode / ONTOLOGY_EDGE graph."
+                  actions={
+                    <Badge variant={graph.storage_engine === 'ladybugdb' ? 'success' : 'muted'}>
+                      {graph.storage_engine === 'ladybugdb' ? 'LadybugDB Live' : 'Engine Offline'}
+                    </Badge>
+                  }
+                >
+                  LadybugDB Cypher Console
+                </SectionTitle>
+
+                {graph.storage_engine !== 'ladybugdb' && (
+                  <Banner tone="info">
+                    Running on Cloudflare Free Tier D1 fallback. Attach <code className="font-mono">ENGINE_URL</code> or
+                    Cloudflare Containers to execute live openCypher queries in embedded LadybugDB; multi-hop traversal and
+                    shortest-path queries remain active now.
+                  </Banner>
+                )}
+
+                <div className="flex flex-wrap gap-1.5">
+                  {CYPHER_PRESETS.map((preset) => (
+                    <Button
+                      key={preset.label}
+                      type="button"
+                      variant="subtle"
+                      size="sm"
+                      onClick={() => setCypherText(preset.cypher)}
+                    >
+                      {preset.label}
+                    </Button>
+                  ))}
+                </div>
+
+                <form onSubmit={(e) => void handleRunCypher(e)} className="space-y-3">
+                  <textarea
+                    rows={4}
+                    value={cypherText}
+                    onChange={(e) => setCypherText(e.target.value)}
+                    spellCheck={false}
+                    className="yastr-focus w-full rounded-xl border border-white/[0.1] bg-black/40 p-3 font-mono text-xs leading-relaxed text-zinc-100 placeholder:text-zinc-500"
+                    placeholder="MATCH (n:OntologyNode) RETURN n.entity_type, n.label LIMIT 10"
+                  />
+                  <div className="flex items-center justify-between gap-3">
+                    {cypherResult ? (
+                      <span className="text-[11px] text-zinc-400">
+                        <span className="font-mono tabular-nums text-zinc-200">{cypherResult.row_count}</span> rows in{' '}
+                        <span className="font-mono tabular-nums">{cypherResult.query_ms}ms</span> (LadybugDB v
+                        {cypherResult.engine_version})
+                      </span>
+                    ) : (
+                      <span className="text-[11px] text-zinc-500">Write statements (CREATE/DELETE/SET) are blocked.</span>
+                    )}
+                    <Button type="submit" size="sm" loading={runningCypher}>
+                      <Play className="h-3.5 w-3.5" />
+                      Run Cypher
+                    </Button>
+                  </div>
+                </form>
+
+                {cypherError && <Banner tone="error">{cypherError}</Banner>}
+
+                {cypherResult && cypherResult.rows.length > 0 && (
+                  <div className="max-h-72 overflow-auto rounded-xl border border-white/[0.08] bg-black/30">
+                    <table className="w-full text-left font-mono text-[11px]">
+                      <thead className="border-b border-white/[0.08] bg-white/[0.03] text-zinc-400">
+                        <tr>
+                          {cypherResult.columns.map((col) => (
+                            <th key={col} className="px-3 py-2 font-medium">
+                              {col}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-white/[0.05] text-zinc-200">
+                        {cypherResult.rows.map((row, idx) => (
+                          <tr key={idx}>
+                            {cypherResult.columns.map((col) => (
+                              <td key={col} className="px-3 py-1.5 align-top">
+                                {typeof row[col] === 'object' && row[col] !== null
+                                  ? JSON.stringify(row[col])
+                                  : String(row[col] ?? '—')}
+                              </td>
+                            ))}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </Card>
+            )}
+
             <Card className="space-y-4 p-5">
               <SectionTitle
                 icon={Terminal}

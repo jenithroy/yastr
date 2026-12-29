@@ -33,7 +33,8 @@ import {
 } from '../services/dq-gates.js';
 import { rekeyLegacyCrosswalk } from '../services/identity-maintenance.js';
 import {
-  createD1OntologyGraphStore,
+  createOntologyGraphStore,
+  GraphStoreError,
   type TraversableEntityType,
 } from '../services/ontology-graph.js';
 import {
@@ -107,6 +108,17 @@ const MergeEntitiesSchema = z
   .refine((d) => d.from_golden_id !== d.to_golden_id, {
     message: 'from_golden_id and to_golden_id must be different',
   });
+
+const ShortestPathSchema = z.object({
+  from_id: z.string().trim().min(1).max(120),
+  to_id: z.string().trim().min(1).max(120),
+  max_hops: z.number().int().min(1).max(6).optional().default(4),
+});
+
+const CypherQuerySchema = z.object({
+  cypher: z.string().trim().min(1).max(4000),
+  limit: z.number().int().min(1).max(200).optional().default(50),
+});
 
 export const ontologyRoutes = new Hono<AppContextEnv>();
 
@@ -650,12 +662,12 @@ ontologyRoutes.post('/ontology/merge', requireAuth, async (c) => {
 
 /**
  * GET /api/v1/ontology/graph
- * Role-scoped Ontology Schema Graph with live D1 object counts, derived functions,
- * RBAC field-stripping telemetry, and typed directional edges.
+ * Role-scoped Ontology Schema Graph with live counts, derived functions,
+ * RBAC field-stripping telemetry, graph engine capabilities, and typed directional edges.
  */
 ontologyRoutes.get('/ontology/graph', requireSessionOrApiKey('ontology:read'), async (c) => {
   const principal = getPrincipal(c);
-  const store = createD1OntologyGraphStore(c.env.DB);
+  const store = createOntologyGraphStore(c.env);
   const graph = await store.getSchemaGraph(principal);
   return sendGovernedJson(c, graph);
 });
@@ -671,7 +683,7 @@ ontologyRoutes.get('/ontology/entities/:type', requireSessionOrApiKey('ontology:
     return c.json({ error: 'Invalid entity type; expected customer, product, or supplier' }, 400);
   }
   const search = c.req.query('search') ?? '';
-  const store = createD1OntologyGraphStore(c.env.DB);
+  const store = createOntologyGraphStore(c.env);
   const items = await store.listSelectableEntities(
     principal,
     parsedType.data as TraversableEntityType,
@@ -682,8 +694,9 @@ ontologyRoutes.get('/ontology/entities/:type', requireSessionOrApiKey('ontology:
 
 /**
  * GET /api/v1/ontology/traverse/:type/:id
- * Traverses all compiled relations + explicit custom ontology_links around an entity.
- * Enforces company_id, rep_code, allowedPlaybooksRead, and API-boundary field stripping.
+ * Traverses compiled relations + explicit custom ontology_links up to `?hops=1..4` around an entity.
+ * Routes to embedded LadybugDB (`@ladybugdb/core`) when the live engine is attached, with
+ * transparent D1 property-graph BFS fallback on Free Tier.
  */
 ontologyRoutes.get('/ontology/traverse/:type/:id', requireSessionOrApiKey('ontology:read'), async (c) => {
   const principal = getPrincipal(c);
@@ -692,11 +705,17 @@ ontologyRoutes.get('/ontology/traverse/:type/:id', requireSessionOrApiKey('ontol
     return c.json({ error: 'Invalid entity type; expected customer, product, or supplier' }, 400);
   }
   const entityId = c.req.param('id');
-  const store = createD1OntologyGraphStore(c.env.DB);
+  const hopsRaw = c.req.query('hops');
+  const hops = hopsRaw ? Number.parseInt(hopsRaw, 10) : 1;
+  if (!Number.isFinite(hops) || hops < 1 || hops > 4) {
+    return c.json({ error: 'Invalid hops parameter; expected an integer between 1 and 4' }, 400);
+  }
+  const store = createOntologyGraphStore(c.env);
   const result = await store.traverseEntity(
     principal,
     parsedType.data as TraversableEntityType,
     entityId,
+    hops,
   );
   if (!result) {
     return c.json({ error: 'Entity not found or forbidden for your role' }, 404);
@@ -705,8 +724,64 @@ ontologyRoutes.get('/ontology/traverse/:type/:id', requireSessionOrApiKey('ontol
 });
 
 /**
+ * POST /api/v1/ontology/graph/path
+ * Finds the shortest relationship path (1..6 hops) between any two visible ontology entities
+ * using LadybugDB openCypher SHORTEST (or D1 BFS fallback on Free Tier).
+ */
+ontologyRoutes.post('/ontology/graph/path', requireSessionOrApiKey('ontology:read'), async (c) => {
+  const principal = getPrincipal(c);
+  const body = await c.req.json().catch(() => null);
+  const parsed = ShortestPathSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid shortest-path payload', details: parsed.error.flatten() }, 400);
+  }
+  const store = createOntologyGraphStore(c.env);
+  const result = await store.findShortestPath(principal, parsed.data);
+  return sendGovernedJson(c, result);
+});
+
+/**
+ * POST /api/v1/ontology/graph/cypher
+ * Owner-only, strictly read-only openCypher query execution against the tenant's isolated
+ * LadybugDB graph instance. Audited to `audit_events`.
+ */
+ontologyRoutes.post('/ontology/graph/cypher', requireSessionOrApiKey('ontology:read'), async (c) => {
+  const principal = getPrincipal(c);
+  if (!canAuthorOntology(principal.role)) {
+    return c.json({ error: 'Forbidden: executing Cypher queries requires owner role' }, 403);
+  }
+  const body = await c.req.json().catch(() => null);
+  const parsed = CypherQuerySchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid Cypher query payload', details: parsed.error.flatten() }, 400);
+  }
+  const store = createOntologyGraphStore(c.env);
+  try {
+    const result = await store.runCypherQuery(principal, parsed.data.cypher, parsed.data.limit);
+    await writeAuditEvent(c.env.DB, {
+      companyId: principal.company_id,
+      userId: principal.user_id,
+      role: principal.role,
+      eventType: 'ontology_cypher_query',
+      resourceType: 'ladybugdb',
+      metadata: {
+        row_count: result.row_count,
+        query_ms: result.query_ms,
+        cypher_preview: parsed.data.cypher.slice(0, 160),
+      },
+    });
+    return sendGovernedJson(c, result);
+  } catch (err) {
+    if (err instanceof GraphStoreError) {
+      return c.json({ error: err.message }, err.status as 400 | 403 | 404 | 409 | 503);
+    }
+    throw err;
+  }
+});
+
+/**
  * POST /api/v1/ontology/links
- * Creates an explicit custom property-graph edge between two ontology objects (owner/admin only).
+ * Creates an explicit custom property-graph edge between two ontology objects (owner only).
  */
 ontologyRoutes.post('/ontology/links', requireAuth, async (c) => {
   const principal = getPrincipal(c);
@@ -719,7 +794,7 @@ ontologyRoutes.post('/ontology/links', requireAuth, async (c) => {
     return c.json({ error: 'Invalid ontology link payload', details: parsed.error.flatten() }, 400);
   }
 
-  const store = createD1OntologyGraphStore(c.env.DB);
+  const store = createOntologyGraphStore(c.env);
   try {
     const created = await store.createCustomLink(principal, parsed.data);
     await writeAuditEvent(c.env.DB, {
@@ -743,7 +818,7 @@ ontologyRoutes.post('/ontology/links', requireAuth, async (c) => {
 
 /**
  * DELETE /api/v1/ontology/links/:id
- * Removes an explicit custom ontology link (owner/admin only).
+ * Removes an explicit custom ontology link (owner only).
  */
 ontologyRoutes.delete('/ontology/links/:id', requireAuth, async (c) => {
   const principal = getPrincipal(c);
@@ -751,7 +826,7 @@ ontologyRoutes.delete('/ontology/links/:id', requireAuth, async (c) => {
     return c.json({ error: 'Forbidden: deleting custom ontology links requires owner role' }, 403);
   }
   const linkId = c.req.param('id');
-  const store = createD1OntologyGraphStore(c.env.DB);
+  const store = createOntologyGraphStore(c.env);
   const deleted = await store.deleteCustomLink(principal, linkId);
   if (!deleted) {
     return c.json({ error: 'Ontology link not found' }, 404);
@@ -894,7 +969,7 @@ ontologyRoutes.put('/ontology/entities/:type/:id/properties/:key', requireAuth, 
  */
 ontologyRoutes.get('/ontology/manifest', requireSessionOrApiKey('ontology:read'), async (c) => {
   const principal = getPrincipal(c);
-  const manifest = await buildOntologyManifest(c.env.DB, principal);
+  const manifest = await buildOntologyManifest(c.env, principal);
   return sendGovernedJson(c, manifest);
 });
 

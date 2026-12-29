@@ -29,7 +29,7 @@ import { writeAuditEvent } from '../middleware/audit.js';
 import { claimActionForSend, releaseClaimedAction } from './action-dispatcher.js';
 import { getNativeDqFreezeState } from './dq-gates.js';
 import { DailySendLimitError, sendApprovedEmail } from './mailer.js';
-import { createD1OntologyGraphStore } from './ontology-graph.js';
+import { createOntologyGraphStore } from './ontology-graph.js';
 import {
   listPropertyDefs,
   setEntityCustomProperty,
@@ -1172,14 +1172,16 @@ export async function executeGovernedOntologyAction(
  * Generates a machine-readable, role-scoped Ontology & Action Manifest for AI Agents,
  * MCP servers, and SDK clients.
  */
-export async function buildOntologyManifest(d1: D1Database, principal: Principal) {
-  const store = createD1OntologyGraphStore(d1);
+export async function buildOntologyManifest(envOrD1: Env | D1Database, principal: Principal) {
+  const env: Env = 'DB' in envOrD1 ? envOrD1 : { DB: envOrD1 };
+  const store = createOntologyGraphStore(env);
   const graph = await store.getSchemaGraph(principal);
   const policy = ROLE_POLICIES[principal.role];
 
   return {
     schema_version: 'yastr.ontology.v1',
     storage_engine: graph.storage_engine,
+    graph_capabilities: graph.graph_capabilities,
     auth: {
       header: 'Authorization: Bearer yst_<key>',
       scopes: {
@@ -1192,7 +1194,9 @@ export async function buildOntologyManifest(d1: D1Database, principal: Principal
     endpoints: {
       manifest: 'GET /api/v1/ontology/manifest',
       schema_graph: 'GET /api/v1/ontology/graph',
-      traverse: 'GET /api/v1/ontology/traverse/:type/:id',
+      traverse: 'GET /api/v1/ontology/traverse/:type/:id?hops=1..4',
+      graph_path: 'POST /api/v1/ontology/graph/path',
+      graph_cypher: 'POST /api/v1/ontology/graph/cypher',
       query: 'POST /api/v1/ontology/query',
       execute_action: 'POST /api/v1/ontology/actions/execute',
     },

@@ -1,12 +1,14 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { canAuthorOntology } from '@yastr/ontology';
+import { canAuthorOntology, stripHiddenFields } from '@yastr/ontology';
 import type { AppContextEnv } from '../env.js';
 import { writeAuditEvent } from '../middleware/audit.js';
 import { requireSessionOrApiKey } from '../middleware/auth.js';
 import { getPrincipal } from '../middleware/policy.js';
+import { hasLiveEngine } from '../services/engine-client.js';
 import {
-  createD1OntologyGraphStore,
+  createOntologyGraphStore,
+  GraphStoreError,
   type TraversableEntityType,
 } from '../services/ontology-graph.js';
 import {
@@ -30,6 +32,18 @@ const JsonRpcRequestSchema = z.object({
 const TraverseArgsSchema = z.object({
   entity_type: z.enum(['customer', 'product', 'supplier']),
   entity_id: z.string().trim().min(1).max(80),
+  hops: z.number().int().min(1).max(4).optional().default(1),
+});
+
+const ShortestPathArgsSchema = z.object({
+  from_id: z.string().trim().min(1).max(120),
+  to_id: z.string().trim().min(1).max(120),
+  max_hops: z.number().int().min(1).max(6).optional().default(4),
+});
+
+const CypherArgsSchema = z.object({
+  cypher: z.string().trim().min(1).max(4000),
+  limit: z.number().int().min(1).max(200).optional().default(50),
 });
 
 interface McpToolDescriptor {
@@ -182,7 +196,7 @@ mcpRoutes.post('/mcp', requireSessionOrApiKey('ontology:read'), async (c) => {
   if (method === 'resources/read') {
     const uri = typeof params?.uri === 'string' ? params.uri : '';
     if (uri === 'yastr://ontology/manifest') {
-      const manifest = await buildOntologyManifest(c.env.DB, principal);
+      const manifest = await buildOntologyManifest(c.env, principal);
       return c.json(
         jsonRpcResult(id, {
           contents: [
@@ -196,7 +210,7 @@ mcpRoutes.post('/mcp', requireSessionOrApiKey('ontology:read'), async (c) => {
       );
     }
     if (uri === 'yastr://ontology/schema') {
-      const store = createD1OntologyGraphStore(c.env.DB);
+      const store = createOntologyGraphStore(c.env);
       const graph = await store.getSchemaGraph(principal);
       return c.json(
         jsonRpcResult(id, {
@@ -271,17 +285,48 @@ mcpRoutes.post('/mcp', requireSessionOrApiKey('ontology:read'), async (c) => {
       {
         name: 'ontology_traverse',
         description:
-          'Traverses all compiled relationships and explicit custom property-graph links around a specific customer, product, or supplier.',
+          'Traverses compiled relationships and explicit custom property-graph links up to 1..4 hops around a specific customer, product, or supplier (powered by LadybugDB when attached, D1 BFS fallback otherwise).',
         inputSchema: {
           type: 'object',
           required: ['entity_type', 'entity_id'],
           properties: {
             entity_type: { type: 'string', enum: ['customer', 'product', 'supplier'] },
             entity_id: { type: 'string', description: 'Golden entity ID' },
+            hops: { type: 'integer', minimum: 1, maximum: 4, default: 1 },
+          },
+        },
+      },
+      {
+        name: 'ontology_shortest_path',
+        description:
+          'Finds the shortest relationship path between two ontology entities (e.g., supplier to action, or customer to customer across custom links).',
+        inputSchema: {
+          type: 'object',
+          required: ['from_id', 'to_id'],
+          properties: {
+            from_id: { type: 'string', description: 'Source entity ID' },
+            to_id: { type: 'string', description: 'Target entity ID' },
+            max_hops: { type: 'integer', minimum: 1, maximum: 6, default: 4 },
           },
         },
       },
     ];
+
+    if (canAuthorOntology(principal.role) && hasLiveEngine(c.env)) {
+      tools.push({
+        name: 'ontology_cypher',
+        description:
+          'Executes a strictly read-only openCypher query over the company OntologyNode / ONTOLOGY_EDGE graph in embedded LadybugDB (owner-only).',
+        inputSchema: {
+          type: 'object',
+          required: ['cypher'],
+          properties: {
+            cypher: { type: 'string', description: 'Read-only openCypher MATCH...RETURN query' },
+            limit: { type: 'integer', minimum: 1, maximum: 200, default: 50 },
+          },
+        },
+      });
+    }
 
     if (canExecuteScope) {
       tools.push({
@@ -367,7 +412,7 @@ mcpRoutes.post('/mcp', requireSessionOrApiKey('ontology:read'), async (c) => {
     });
 
     if (toolName === 'ontology_manifest') {
-      const manifest = await buildOntologyManifest(c.env.DB, principal);
+      const manifest = await buildOntologyManifest(c.env, principal);
       return c.json(jsonRpcResult(id, toolOk(manifest)));
     }
 
@@ -392,18 +437,57 @@ mcpRoutes.post('/mcp', requireSessionOrApiKey('ontology:read'), async (c) => {
           jsonRpcResult(id, toolError('Invalid ontology_traverse arguments; expected entity_type and entity_id', 400)),
         );
       }
-      const store = createD1OntologyGraphStore(c.env.DB);
+      const store = createOntologyGraphStore(c.env);
       const traversal = await store.traverseEntity(
         principal,
         parsedArgs.data.entity_type as TraversableEntityType,
         parsedArgs.data.entity_id,
+        parsedArgs.data.hops,
       );
       if (!traversal) {
         return c.json(
           jsonRpcResult(id, toolError('Entity not found or forbidden for your role', 404)),
         );
       }
-      return c.json(jsonRpcResult(id, toolOk(traversal)));
+      return c.json(jsonRpcResult(id, toolOk(stripHiddenFields(principal.role, traversal))));
+    }
+
+    if (toolName === 'ontology_shortest_path') {
+      const parsedArgs = ShortestPathArgsSchema.safeParse(args);
+      if (!parsedArgs.success) {
+        return c.json(
+          jsonRpcResult(id, toolError('Invalid ontology_shortest_path arguments; expected from_id and to_id', 400)),
+        );
+      }
+      const store = createOntologyGraphStore(c.env);
+      const pathRes = await store.findShortestPath(principal, parsedArgs.data);
+      return c.json(jsonRpcResult(id, toolOk(stripHiddenFields(principal.role, pathRes))));
+    }
+
+    if (toolName === 'ontology_cypher') {
+      if (!canAuthorOntology(principal.role)) {
+        return c.json(jsonRpcResult(id, toolError('Forbidden: requires owner role', 403)));
+      }
+      const parsedArgs = CypherArgsSchema.safeParse(args);
+      if (!parsedArgs.success) {
+        return c.json(
+          jsonRpcResult(id, toolError('Invalid ontology_cypher arguments; expected cypher string', 400)),
+        );
+      }
+      const store = createOntologyGraphStore(c.env);
+      try {
+        const cypherRes = await store.runCypherQuery(
+          principal,
+          parsedArgs.data.cypher,
+          parsedArgs.data.limit,
+        );
+        return c.json(jsonRpcResult(id, toolOk(cypherRes)));
+      } catch (err) {
+        if (err instanceof GraphStoreError) {
+          return c.json(jsonRpcResult(id, toolError(err.message, err.status)));
+        }
+        throw err;
+      }
     }
 
     if (toolName === 'ontology_execute_action') {

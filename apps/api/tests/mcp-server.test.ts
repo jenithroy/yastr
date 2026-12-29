@@ -159,6 +159,7 @@ describe('Ontology Pillar 4: Native Remote MCP Server (Streamable HTTP JSON-RPC 
       'ontology_manifest',
       'ontology_query',
       'ontology_traverse',
+      'ontology_shortest_path',
       'ontology_list_triggers',
     ]);
 
