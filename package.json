@@ -10,7 +10,7 @@
   "scripts": {
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "vitest run",
-    "build": "npm run build --workspace=@yastr/ontology && npm run build --workspace=@yastr/engine && npm run build --workspace=@yastr/web",
+    "build": "npm run build --workspace=@yastr/ontology && npm run build --workspace=@yastr/engine && npm run build --workspace=@yastr/memory-mcp && npm run build --workspace=@yastr/web",
     "sync:day1": "npm run generate:day1 --workspace=@yastr/sync-agent",
     "sync:day2": "npm run generate:day2 --workspace=@yastr/sync-agent",
     "sync:north": "npm run generate:north --workspace=@yastr/sync-agent",
@@ -21,7 +21,13 @@
     "db:seed:local": "npm run db:seed:local --workspace=@yastr/api",
     "dev:api": "npm run dev --workspace=@yastr/api",
     "dev:engine": "npm run dev --workspace=@yastr/engine",
-    "dev:web": "npm run dev --workspace=@yastr/web"
+    "dev:web": "npm run dev --workspace=@yastr/web",
+    "memory:mcp": "npm run mcp --workspace=@yastr/memory-mcp",
+    "memory:mcp:http": "npm run mcp:http --workspace=@yastr/memory-mcp",
+    "memory:log": "npm run log --workspace=@yastr/memory-mcp --",
+    "memory:dream": "npm run dream --workspace=@yastr/memory-mcp --",
+    "memory:search": "npm run search --workspace=@yastr/memory-mcp --",
+    "memory:stats": "npm run stats --workspace=@yastr/memory-mcp"
   },
   "devDependencies": {
     "typescript": "^5.8.2",

@@ -18,5 +18,7 @@ apps/api/.tmp-sql/
 *.db-wal
 *.duckdb
 *.duckdb.wal
+*.lbug
+*.lbug.wal
 .DS_Store
 coverage/
