@@ -64,6 +64,7 @@ import {
   CreateOntologyTriggerSchema,
   deleteOntologyTrigger,
   listOntologyTriggers,
+  resetOntologyTriggerHistory,
   runOntologyTrigger,
   updateOntologyTrigger,
   UpdateOntologyTriggerSchema,
@@ -1081,6 +1082,20 @@ ontologyRoutes.delete('/ontology/triggers/:id', requireAuth, async (c) => {
   const deleted = await deleteOntologyTrigger(c.env.DB, principal, c.req.param('id'));
   if (!deleted) return c.json({ error: 'Trigger not found' }, 404);
   return sendGovernedJson(c, { id: c.req.param('id'), deleted: true });
+});
+
+/**
+ * POST /api/v1/ontology/triggers/:id/reset
+ * Clears the idempotency execution history for a trigger so matched entities can fire again.
+ */
+ontologyRoutes.post('/ontology/triggers/:id/reset', requireAuth, async (c) => {
+  const principal = getPrincipal(c);
+  if (!canAuthorOntology(principal.role)) {
+    return c.json({ error: 'Forbidden: resetting trigger history requires owner role' }, 403);
+  }
+  const res = await resetOntologyTriggerHistory(c.env.DB, principal, c.req.param('id'));
+  if (!res) return c.json({ error: 'Trigger not found' }, 404);
+  return sendGovernedJson(c, { id: c.req.param('id'), cleared: res.cleared });
 });
 
 /**

@@ -41,6 +41,7 @@ export const CreateOntologyTriggerSchema = z
     name: z.string().trim().min(2).max(120),
     object_type: z.enum(['customer', 'product', 'supplier']),
     enabled: z.boolean().optional().default(true),
+    cooldown_days: z.number().int().min(1).max(365).nullable().optional().default(null),
     conditions: z.array(QueryFilterSchema).min(1).max(8),
     effect: TriggerEffectConfigSchema,
   })
@@ -52,6 +53,7 @@ export const CreateOntologyTriggerSchema = z
 export const UpdateOntologyTriggerSchema = z.object({
   enabled: z.boolean().optional(),
   name: z.string().trim().min(2).max(120).optional(),
+  cooldown_days: z.number().int().min(1).max(365).nullable().optional(),
 });
 
 export interface OntologyTriggerRecord {
@@ -59,6 +61,7 @@ export interface OntologyTriggerRecord {
   name: string;
   object_type: ExtensibleObjectType;
   enabled: boolean;
+  cooldown_days: number | null;
   conditions: Array<z.infer<typeof QueryFilterSchema>>;
   effect_type: 'create_task' | 'set_dispute_pause' | 'set_custom_property';
   effect_config: Record<string, unknown>;
@@ -109,6 +112,7 @@ export async function listOntologyTriggers(
     name: r.name,
     object_type: r.objectType,
     enabled: r.enabled,
+    cooldown_days: r.cooldownDays ?? null,
     conditions: JSON.parse(r.conditionsJson) as Array<z.infer<typeof QueryFilterSchema>>,
     effect_type: r.effectType,
     effect_config: JSON.parse(r.effectConfigJson) as Record<string, unknown>,
@@ -127,12 +131,13 @@ export async function createOntologyTrigger(
 ): Promise<OntologyTriggerRecord> {
   const id = randomId('trg');
   const now = new Date().toISOString();
+  const cooldownDays = input.cooldown_days ?? null;
 
   await d1
     .prepare(
       `INSERT INTO ontology_triggers
-       (id, company_id, name, object_type, enabled, conditions_json, effect_type, effect_config_json, last_run_at, last_matched_count, created_by, created_at, updated_at)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, 0, ?9, ?10, ?10)`,
+       (id, company_id, name, object_type, enabled, conditions_json, effect_type, effect_config_json, cooldown_days, last_run_at, last_matched_count, created_by, created_at, updated_at)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, 0, ?10, ?11, ?11)`,
     )
     .bind(
       id,
@@ -143,6 +148,7 @@ export async function createOntologyTrigger(
       JSON.stringify(input.conditions),
       input.effect.effect_type,
       JSON.stringify(input.effect),
+      cooldownDays,
       principal.user_id,
       now,
     )
@@ -159,6 +165,7 @@ export async function createOntologyTrigger(
       name: input.name,
       object_type: input.object_type,
       effect_type: input.effect.effect_type,
+      cooldown_days: cooldownDays,
       conditions_count: input.conditions.length,
     },
   });
@@ -168,6 +175,7 @@ export async function createOntologyTrigger(
     name: input.name,
     object_type: input.object_type,
     enabled: input.enabled,
+    cooldown_days: cooldownDays,
     conditions: input.conditions,
     effect_type: input.effect.effect_type,
     effect_config: input.effect,
@@ -196,14 +204,47 @@ export async function updateOntologyTrigger(
   const now = new Date().toISOString();
   const nextName = patch.name ?? existing.name;
   const nextEnabled = patch.enabled !== undefined ? patch.enabled : existing.enabled;
+  const nextCooldown = patch.cooldown_days !== undefined ? patch.cooldown_days : existing.cooldownDays;
 
   await db
     .update(ontologyTriggers)
-    .set({ name: nextName, enabled: nextEnabled, updatedAt: now })
+    .set({ name: nextName, enabled: nextEnabled, cooldownDays: nextCooldown, updatedAt: now })
     .where(and(eq(ontologyTriggers.companyId, principal.company_id), eq(ontologyTriggers.id, triggerId)));
 
   const list = await listOntologyTriggers(d1, principal.company_id);
   return list.find((t) => t.id === triggerId) ?? null;
+}
+
+export async function resetOntologyTriggerHistory(
+  d1: D1Database,
+  principal: Principal,
+  triggerId: string,
+): Promise<{ cleared: number } | null> {
+  const db = drizzle(d1);
+  const [existing] = await db
+    .select({ id: ontologyTriggers.id, name: ontologyTriggers.name })
+    .from(ontologyTriggers)
+    .where(and(eq(ontologyTriggers.companyId, principal.company_id), eq(ontologyTriggers.id, triggerId)))
+    .limit(1);
+  if (!existing) return null;
+
+  const res = await d1
+    .prepare(`DELETE FROM ontology_trigger_runs WHERE company_id = ?1 AND trigger_id = ?2`)
+    .bind(principal.company_id, triggerId)
+    .run();
+  const cleared = Number(res.meta?.changes ?? 0);
+
+  await writeAuditEvent(d1, {
+    companyId: principal.company_id,
+    userId: principal.user_id,
+    role: principal.role,
+    eventType: 'ontology_trigger_history_reset',
+    resourceType: 'ontology_trigger',
+    resourceId: triggerId,
+    metadata: { name: existing.name, cleared },
+  });
+
+  return { cleared };
 }
 
 export async function deleteOntologyTrigger(
@@ -244,7 +285,7 @@ export async function runOntologyTrigger(
   env: Env,
   principal: Principal,
   triggerId: string,
-  options?: { dry_run?: boolean; apiKeyId?: string; apiKeyName?: string },
+  options?: { dry_run?: boolean; apiKeyId?: string; apiKeyName?: string; nowIso?: string },
 ): Promise<
   | {
       ok: true;
@@ -314,7 +355,7 @@ export async function runOntologyTrigger(
 
   const [priorRuns, derivedDefsRes] = await Promise.all([
     db
-      .select({ objectId: ontologyTriggerRuns.objectId })
+      .select({ objectId: ontologyTriggerRuns.objectId, executedAt: ontologyTriggerRuns.executedAt })
       .from(ontologyTriggerRuns)
       .where(
         and(
@@ -324,7 +365,7 @@ export async function runOntologyTrigger(
       ),
     listDerivedFunctions(env.DB, principal.company_id, principal.role, trg.objectType),
   ]);
-  const alreadyFiredIds = new Set(priorRuns.map((r) => r.objectId));
+  const priorRunByObject = new Map(priorRuns.map((r) => [r.objectId, r.executedAt]));
   const derivedUnitByKey = new Map(derivedDefsRes.visible.map((d) => [d.key, d.output_unit]));
 
   const results: Array<{
@@ -335,20 +376,65 @@ export async function runOntologyTrigger(
   }> = [];
   let firedCount = 0;
   let skippedCount = 0;
-  const now = new Date().toISOString();
+  const now = options?.nowIso ?? new Date().toISOString();
+  const nowMs = Date.parse(now) || Date.now();
+  const cooldownMs =
+    trg.cooldownDays && trg.cooldownDays > 0 ? trg.cooldownDays * 86_400_000 : null;
+
+  const recordRunUpsert = (
+    itemId: string,
+    label: string,
+    effectType: string,
+    resultObj: Record<string, unknown>,
+  ) =>
+    env.DB.prepare(
+      `INSERT INTO ontology_trigger_runs
+       (id, company_id, trigger_id, object_type, object_id, object_label, effect_type, effect_result_json, executed_at)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+       ON CONFLICT(company_id, trigger_id, object_id) DO UPDATE SET
+         object_label = excluded.object_label,
+         effect_result_json = excluded.effect_result_json,
+         executed_at = excluded.executed_at`,
+    )
+      .bind(
+        randomId('trun'),
+        principal.company_id,
+        trg.id,
+        trg.objectType,
+        itemId,
+        label,
+        effectType,
+        JSON.stringify(resultObj),
+        now,
+      )
+      .run();
 
   for (const item of queryRes.data.items) {
     const label = String(item.properties.name ?? item.properties.sku ?? item.id);
 
-    if (alreadyFiredIds.has(item.id)) {
-      skippedCount += 1;
-      results.push({
-        object_id: item.id,
-        object_label: label,
-        status: 'skipped_already_fired',
-        detail: 'Already executed for this entity (idempotent)',
-      });
-      continue;
+    const lastExecutedAt = priorRunByObject.get(item.id);
+    if (lastExecutedAt) {
+      if (cooldownMs === null) {
+        skippedCount += 1;
+        results.push({
+          object_id: item.id,
+          object_label: label,
+          status: 'skipped_already_fired',
+          detail: 'Already executed for this entity (once-only rule)',
+        });
+        continue;
+      }
+      const elapsedMs = nowMs - (Date.parse(lastExecutedAt) || 0);
+      if (elapsedMs < cooldownMs) {
+        skippedCount += 1;
+        results.push({
+          object_id: item.id,
+          object_label: label,
+          status: 'skipped_already_fired',
+          detail: `Within ${trg.cooldownDays}d cooldown window`,
+        });
+        continue;
+      }
     }
 
     // Build deterministic template variables for {{name}}, {{custom_<key>}}, {{derived_<key>}}
@@ -397,23 +483,11 @@ export async function runOntologyTrigger(
         completedAt: null,
       });
 
-      await env.DB.prepare(
-        `INSERT OR IGNORE INTO ontology_trigger_runs
-         (id, company_id, trigger_id, object_type, object_id, object_label, effect_type, effect_result_json, executed_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)`,
-      )
-        .bind(
-          randomId('trun'),
-          principal.company_id,
-          trg.id,
-          trg.objectType,
-          item.id,
-          label,
-          effectConfig.effect_type,
-          JSON.stringify({ task_id: taskId, title: renderedTitle, due_date: dueDate }),
-          now,
-        )
-        .run();
+      await recordRunUpsert(item.id, label, effectConfig.effect_type, {
+        task_id: taskId,
+        title: renderedTitle,
+        due_date: dueDate,
+      });
 
       firedCount += 1;
       results.push({
@@ -443,23 +517,10 @@ export async function runOntologyTrigger(
         })
         .where(and(eq(crmCustomers.companyId, principal.company_id), eq(crmCustomers.id, item.id)));
 
-      await env.DB.prepare(
-        `INSERT OR IGNORE INTO ontology_trigger_runs
-         (id, company_id, trigger_id, object_type, object_id, object_label, effect_type, effect_result_json, executed_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)`,
-      )
-        .bind(
-          randomId('trun'),
-          principal.company_id,
-          trg.id,
-          trg.objectType,
-          item.id,
-          label,
-          effectConfig.effect_type,
-          JSON.stringify({ dispute_paused: effectConfig.dispute_paused, reason }),
-          now,
-        )
-        .run();
+      await recordRunUpsert(item.id, label, effectConfig.effect_type, {
+        dispute_paused: effectConfig.dispute_paused,
+        reason,
+      });
 
       firedCount += 1;
       results.push({
@@ -498,23 +559,10 @@ export async function runOntologyTrigger(
         continue;
       }
 
-      await env.DB.prepare(
-        `INSERT OR IGNORE INTO ontology_trigger_runs
-         (id, company_id, trigger_id, object_type, object_id, object_label, effect_type, effect_result_json, executed_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)`,
-      )
-        .bind(
-          randomId('trun'),
-          principal.company_id,
-          trg.id,
-          trg.objectType,
-          item.id,
-          label,
-          effectConfig.effect_type,
-          JSON.stringify({ key: setRes.key, value: setRes.value }),
-          now,
-        )
-        .run();
+      await recordRunUpsert(item.id, label, effectConfig.effect_type, {
+        key: setRes.key,
+        value: setRes.value,
+      });
 
       firedCount += 1;
       results.push({

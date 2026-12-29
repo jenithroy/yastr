@@ -679,6 +679,10 @@ export const apiKeys = sqliteTable(
     keyPrefix: text('key_prefix').notNull(),
     keyHash: text('key_hash').notNull().unique(),
     scopesJson: text('scopes_json').notNull(),
+    actingRole: text('acting_role', {
+      enum: ['owner', 'credit_control', 'sales_rep'],
+    }),
+    actingRepCode: text('acting_rep_code'),
     lastUsedAt: text('last_used_at'),
     revokedAt: text('revoked_at'),
     createdBy: text('created_by')
@@ -991,6 +995,7 @@ export const ontologyTriggers = sqliteTable(
       enum: ['create_task', 'set_dispute_pause', 'set_custom_property'],
     }).notNull(),
     effectConfigJson: text('effect_config_json').notNull(),
+    cooldownDays: integer('cooldown_days'),
     lastRunAt: text('last_run_at'),
     lastMatchedCount: integer('last_matched_count').notNull().default(0),
     createdBy: text('created_by').references(() => users.id),

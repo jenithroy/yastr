@@ -314,6 +314,7 @@ export function OntologyPage({
     'Review {{name}} account terms & exposure',
   );
   const [trgDueDays, setTrgDueDays] = useState('3');
+  const [trgCooldownDays, setTrgCooldownDays] = useState('');
   const [trgPropKey, setTrgPropKey] = useState('');
   const [trgPropVal, setTrgPropVal] = useState('');
   const [savingTrigger, setSavingTrigger] = useState(false);
@@ -480,14 +481,21 @@ export function OntologyPage({
 
     setSavingTrigger(true);
     try {
+      const parsedCooldown =
+        trgCooldownDays.trim() === '' ? null : Number.parseInt(trgCooldownDays.trim(), 10);
       await api.createOntologyTrigger({
         name: trgName.trim(),
         object_type: trgObjType,
+        cooldown_days:
+          parsedCooldown && Number.isFinite(parsedCooldown) && parsedCooldown > 0
+            ? parsedCooldown
+            : null,
         conditions: [{ field: trgField, op: trgOp, value: typedFilterValue(trgValue.trim(), trgOp) }],
         effect,
       });
       pushToast('success', `Created trigger "${trgName.trim()}"`);
       setTrgName('');
+      setTrgCooldownDays('');
       await loadTriggers();
     } catch (err) {
       pushToast('error', err instanceof ApiError ? err.message : 'Failed to create trigger');
@@ -532,6 +540,16 @@ export function OntologyPage({
       await loadTriggers();
     } catch (err) {
       pushToast('error', err instanceof ApiError ? err.message : 'Failed to delete trigger');
+    }
+  }
+
+  async function handleResetTriggerHistory(trg: OntologyTriggerItem) {
+    try {
+      const res = await api.resetOntologyTriggerHistory(trg.id);
+      pushToast('info', `Cleared ${res.data.cleared} execution record${res.data.cleared === 1 ? '' : 's'} for "${trg.name}"`);
+      await loadTriggers();
+    } catch (err) {
+      pushToast('error', err instanceof ApiError ? err.message : 'Failed to reset trigger history');
     }
   }
 
@@ -1842,6 +1860,21 @@ export function OntologyPage({
                 )}
               </div>
 
+              <Field
+                label="Repeat cooldown (days)"
+                hint="Leave blank to fire at most once per record. Enter e.g. 14 or 30 to allow re-firing after N days."
+              >
+                <Input
+                  type="number"
+                  min={1}
+                  max={365}
+                  step={1}
+                  placeholder="Once forever"
+                  value={trgCooldownDays}
+                  onChange={(e) => setTrgCooldownDays(e.target.value)}
+                />
+              </Field>
+
               <div className="flex justify-end pt-1">
                 <Button type="submit" loading={savingTrigger}>
                   Create trigger
@@ -1936,11 +1969,22 @@ export function OntologyPage({
 
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="text-[11px] text-zinc-500">
+                            {trg.cooldown_days ? `Cooldown ${trg.cooldown_days}d · ` : 'Once per record · '}
                             {trg.last_run_at
                               ? `Fired ${trg.fired_count} time${trg.fired_count === 1 ? '' : 's'} · last run ${formatDateTime(trg.last_run_at)}, ${trg.last_matched_count} matched`
                               : 'Never run'}
                           </span>
                           <div className="flex items-center gap-1.5">
+                            {trg.fired_count > 0 && (
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                disabled={busy}
+                                onClick={() => void handleResetTriggerHistory(trg)}
+                              >
+                                Reset
+                              </Button>
+                            )}
                             <Button
                               variant="outline"
                               size="sm"

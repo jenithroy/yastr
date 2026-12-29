@@ -41,6 +41,8 @@ export interface Env {
   TURNSTILE_SECRET_KEY?: string;
   ALLOW_PUBLIC_SIGNUP?: string;
   ALLOWED_ORIGINS?: string;
+  API_KEY_READ_RPM?: string;
+  API_KEY_EXEC_RPM?: string;
 }
 
 export interface AppVariables {

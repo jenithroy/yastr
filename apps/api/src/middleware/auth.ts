@@ -6,6 +6,7 @@ import { PrincipalSchema } from '@yastr/ontology';
 import { apiKeys, pipelineRuns, sessions, users } from '../db/schema.js';
 import type { AppContextEnv } from '../env.js';
 import { sha256Hex } from '../lib/crypto.js';
+import { checkRateLimit } from '../lib/rate-limit.js';
 
 export const SESSION_COOKIE_NAME = 'yastr_session';
 
@@ -97,6 +98,8 @@ export function requireSessionOrApiKey(
           keyName: apiKeys.name,
           companyId: apiKeys.companyId,
           scopesJson: apiKeys.scopesJson,
+          actingRole: apiKeys.actingRole,
+          actingRepCode: apiKeys.actingRepCode,
           userId: users.id,
           email: users.email,
           name: users.name,
@@ -132,18 +135,48 @@ export function requireSessionOrApiKey(
         );
       }
 
+      // Per-API-key rate limit to guard against runaway agent/MCP loops
+      const isExec = requiredScope === 'ontology:execute';
+      const defaultMax = isExec ? 30 : 120;
+      const envMax = Number.parseInt(
+        (isExec ? c.env.API_KEY_EXEC_RPM : c.env.API_KEY_READ_RPM) ?? '',
+        10,
+      );
+      const maxRpm = Number.isFinite(envMax) && envMax > 0 ? envMax : defaultMax;
+      const rl = await checkRateLimit(c, {
+        namespace: isExec ? 'apikey_exec' : 'apikey_read',
+        identifier: row.keyId,
+        max: maxRpm,
+        windowSeconds: 60,
+      });
+      if (!rl.allowed) {
+        c.header('Retry-After', String(rl.retryAfterSeconds));
+        return c.json(
+          { error: `API key rate limit exceeded (${maxRpm}/min). Retry after ${rl.retryAfterSeconds}s.` },
+          429,
+        );
+      }
+
       await db
         .update(apiKeys)
         .set({ lastUsedAt: new Date().toISOString() })
         .where(eq(apiKeys.id, row.keyId));
+
+      // Apply optional least-privilege acting_role / acting_rep_code ceiling (never escalates above creator)
+      const effectiveRole =
+        row.actingRole && row.role === 'owner' ? row.actingRole : row.role;
+      const effectiveRepCode =
+        effectiveRole === 'sales_rep'
+          ? (row.actingRepCode ?? row.repCode)
+          : row.repCode;
 
       const principal = PrincipalSchema.parse({
         user_id: row.userId,
         company_id: row.companyId,
         email: row.email,
         name: row.name,
-        role: row.role,
-        rep_code: row.repCode,
+        role: effectiveRole,
+        rep_code: effectiveRepCode,
       });
 
       c.set('principal', principal);

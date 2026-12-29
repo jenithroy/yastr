@@ -12,11 +12,18 @@ import { getPrincipal, sendGovernedJson } from '../middleware/policy.js';
 import { executeAndPersistPipelineRun } from '../services/pipeline-sync.js';
 
 const ApiKeyScopeSchema = z.enum(['sync:write', 'read', 'ontology:read', 'ontology:execute']);
+const ApiKeyActingRoleSchema = z.enum(['owner', 'credit_control', 'sales_rep']);
 
-const CreateApiKeySchema = z.object({
-  name: z.string().trim().min(1).max(120),
-  scopes: z.array(ApiKeyScopeSchema).min(1).max(4).default(['sync:write']),
-});
+const CreateApiKeySchema = z
+  .object({
+    name: z.string().trim().min(1).max(120),
+    scopes: z.array(ApiKeyScopeSchema).min(1).max(4).default(['sync:write']),
+    acting_role: ApiKeyActingRoleSchema.nullable().optional().default(null),
+    acting_rep_code: z.string().trim().min(1).max(32).nullable().optional().default(null),
+  })
+  .refine((d) => d.acting_role !== 'sales_rep' || Boolean(d.acting_rep_code), {
+    message: 'acting_rep_code is required when acting_role is sales_rep',
+  });
 
 const RunIdSchema = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/);
 const AllowedTableSchema = z.enum([
@@ -129,6 +136,8 @@ syncRoutes.get('/ops/api-keys', requireAuth, async (c) => {
       name: apiKeys.name,
       keyPrefix: apiKeys.keyPrefix,
       scopesJson: apiKeys.scopesJson,
+      actingRole: apiKeys.actingRole,
+      actingRepCode: apiKeys.actingRepCode,
       lastUsedAt: apiKeys.lastUsedAt,
       revokedAt: apiKeys.revokedAt,
       createdBy: apiKeys.createdBy,
@@ -145,6 +154,8 @@ syncRoutes.get('/ops/api-keys', requireAuth, async (c) => {
       name: r.name,
       key_prefix: r.keyPrefix,
       scopes: JSON.parse(r.scopesJson) as string[],
+      acting_role: r.actingRole ?? null,
+      acting_rep_code: r.actingRepCode ?? null,
       last_used_at: r.lastUsedAt,
       revoked_at: r.revokedAt,
       created_by: r.createdBy,
@@ -186,6 +197,9 @@ syncRoutes.post('/ops/api-keys', requireAuth, async (c) => {
     );
   }
 
+  const actingRole = parsed.data.acting_role ?? null;
+  const actingRepCode = actingRole === 'sales_rep' ? (parsed.data.acting_rep_code ?? null) : null;
+
   const db = drizzle(c.env.DB);
   await db.insert(apiKeys).values({
     id,
@@ -194,6 +208,8 @@ syncRoutes.post('/ops/api-keys', requireAuth, async (c) => {
     keyPrefix,
     keyHash,
     scopesJson: JSON.stringify(uniqueScopes),
+    actingRole,
+    actingRepCode,
     lastUsedAt: null,
     revokedAt: null,
     createdBy: principal.user_id,
@@ -207,7 +223,13 @@ syncRoutes.post('/ops/api-keys', requireAuth, async (c) => {
     eventType: 'api_key_created',
     resourceType: 'api_key',
     resourceId: id,
-    metadata: { name: parsed.data.name, key_prefix: keyPrefix, scopes: uniqueScopes },
+    metadata: {
+      name: parsed.data.name,
+      key_prefix: keyPrefix,
+      scopes: uniqueScopes,
+      acting_role: actingRole,
+      acting_rep_code: actingRepCode,
+    },
   });
 
   return sendGovernedJson(
@@ -217,6 +239,8 @@ syncRoutes.post('/ops/api-keys', requireAuth, async (c) => {
       name: parsed.data.name,
       key_prefix: keyPrefix,
       scopes: uniqueScopes,
+      acting_role: actingRole,
+      acting_rep_code: actingRepCode,
       created_at: now,
       api_key: rawKey,
     },

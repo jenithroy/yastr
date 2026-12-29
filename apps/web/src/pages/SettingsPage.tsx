@@ -259,6 +259,8 @@ export function SettingsPage({
   const [apiKeys, setApiKeys] = useState<ApiKeyItem[] | null>(null);
   const [newKeyName, setNewKeyName] = useState('');
   const [newKeyScopes, setNewKeyScopes] = useState<ApiKeyScope[]>(['ontology:read', 'ontology:execute']);
+  const [newKeyRole, setNewKeyRole] = useState<'' | 'credit_control' | 'sales_rep'>('');
+  const [newKeyRepCode, setNewKeyRepCode] = useState('');
   const [createdKeySecret, setCreatedKeySecret] = useState<string | null>(null);
 
   // Audit log
@@ -569,11 +571,17 @@ export function SettingsPage({
   function handleCreateApiKey(e: FormEvent) {
     e.preventDefault();
     if (!newKeyName.trim() || newKeyScopes.length === 0) return;
+    if (newKeyRole === 'sales_rep' && !newKeyRepCode.trim()) return;
     setCreatedKeySecret(null);
     void run('create-key', 'Failed to create API key', async () => {
-      const res = await api.createApiKey(newKeyName.trim(), newKeyScopes);
+      const res = await api.createApiKey(newKeyName.trim(), newKeyScopes, {
+        acting_role: newKeyRole || null,
+        acting_rep_code: newKeyRole === 'sales_rep' ? newKeyRepCode.trim() : null,
+      });
       setCreatedKeySecret(res.data.api_key);
       setNewKeyName('');
+      setNewKeyRole('');
+      setNewKeyRepCode('');
       await loadApiKeys();
     });
   }
@@ -1152,15 +1160,39 @@ export function SettingsPage({
               </SectionTitle>
               <form onSubmit={handleCreateApiKey} className="space-y-3.5">
                 <div className="flex flex-wrap items-end gap-3">
-                  <Field label="Key name" className="w-full sm:w-80">
+                  <Field label="Key name" className="w-full sm:w-64">
                     <Input
-                      placeholder="e.g. Sage nightly sync"
+                      placeholder="e.g. Rep A Copilot MCP"
                       value={newKeyName}
                       onChange={(e) => setNewKeyName(e.target.value)}
                       required
                     />
                   </Field>
-                  <Button type="submit" loading={busy === 'create-key'} disabled={newKeyScopes.length === 0}>
+                  <Field label="Role ceiling (optional)" className="w-full sm:w-48">
+                    <Select
+                      value={newKeyRole}
+                      onChange={(e) => setNewKeyRole(e.target.value as '' | 'credit_control' | 'sales_rep')}
+                    >
+                      <option value="">Same as owner</option>
+                      <option value="credit_control">Credit control</option>
+                      <option value="sales_rep">Sales rep (row-scoped)</option>
+                    </Select>
+                  </Field>
+                  {newKeyRole === 'sales_rep' && (
+                    <Field label="Rep code" className="w-full sm:w-32">
+                      <Input
+                        placeholder="REP_A"
+                        value={newKeyRepCode}
+                        onChange={(e) => setNewKeyRepCode(e.target.value)}
+                        required
+                      />
+                    </Field>
+                  )}
+                  <Button
+                    type="submit"
+                    loading={busy === 'create-key'}
+                    disabled={newKeyScopes.length === 0 || (newKeyRole === 'sales_rep' && !newKeyRepCode.trim())}
+                  >
                     Create key
                   </Button>
                 </div>
@@ -1208,7 +1240,17 @@ export function SettingsPage({
                         {k.name} <span className="font-mono font-normal text-zinc-500">{k.key_prefix}…</span>
                       </div>
                       <div className="mt-0.5 text-[11px] text-zinc-500">
-                        <span className="font-mono">{k.scopes.join(', ')}</span>,{' '}
+                        <span className="font-mono">{k.scopes.join(', ')}</span>
+                        {k.acting_role && (
+                          <>
+                            {' · '}
+                            <span className="font-mono text-zinc-300">
+                              role:{k.acting_role}
+                              {k.acting_rep_code ? ` (${k.acting_rep_code})` : ''}
+                            </span>
+                          </>
+                        )}
+                        {' · '}
                         {k.last_used_at ? `last used ${formatDateTime(k.last_used_at)}` : 'never used'}
                       </div>
                     </div>

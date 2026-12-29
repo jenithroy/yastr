@@ -580,6 +580,8 @@ export interface ApiKeyItem {
   name: string;
   key_prefix: string;
   scopes: string[];
+  acting_role?: 'owner' | 'credit_control' | 'sales_rep' | null;
+  acting_rep_code?: string | null;
   last_used_at: string | null;
   revoked_at: string | null;
   created_by: string;
@@ -1286,10 +1288,19 @@ export const api = {
   createApiKey(
     name: string,
     scopes: Array<'sync:write' | 'read' | 'ontology:read' | 'ontology:execute'> = ['sync:write'],
+    options?: {
+      acting_role?: 'owner' | 'credit_control' | 'sales_rep' | null;
+      acting_rep_code?: string | null;
+    },
   ) {
     return apiFetch<ApiKeyItem & { api_key: string }>('/ops/api-keys', {
       method: 'POST',
-      body: JSON.stringify({ name, scopes }),
+      body: JSON.stringify({
+        name,
+        scopes,
+        ...(options?.acting_role ? { acting_role: options.acting_role } : {}),
+        ...(options?.acting_rep_code ? { acting_rep_code: options.acting_rep_code } : {}),
+      }),
     });
   },
   revokeApiKey(id: string) {
@@ -1476,6 +1487,7 @@ export const api = {
     name: string;
     object_type: 'customer' | 'product' | 'supplier';
     enabled?: boolean;
+    cooldown_days?: number | null;
     conditions: Array<{
       field: string;
       op: 'eq' | 'neq' | 'gt' | 'gte' | 'lt' | 'lte' | 'contains' | 'in';
@@ -1495,7 +1507,10 @@ export const api = {
       body: JSON.stringify(payload),
     });
   },
-  updateOntologyTrigger(id: string, patch: { enabled?: boolean; name?: string }) {
+  updateOntologyTrigger(
+    id: string,
+    patch: { enabled?: boolean; name?: string; cooldown_days?: number | null },
+  ) {
     return apiFetch<OntologyTriggerItem>(`/ontology/triggers/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify(patch),
@@ -1504,6 +1519,12 @@ export const api = {
   deleteOntologyTrigger(id: string) {
     return apiFetch<{ id: string; deleted: boolean }>(`/ontology/triggers/${encodeURIComponent(id)}`, {
       method: 'DELETE',
+    });
+  },
+  resetOntologyTriggerHistory(id: string) {
+    return apiFetch<{ id: string; cleared: number }>(`/ontology/triggers/${encodeURIComponent(id)}/reset`, {
+      method: 'POST',
+      body: JSON.stringify({}),
     });
   },
   runOntologyTrigger(id: string, dryRun = false) {
@@ -1801,6 +1822,7 @@ export interface OntologyTriggerItem {
   name: string;
   object_type: 'customer' | 'product' | 'supplier';
   enabled: boolean;
+  cooldown_days: number | null;
   conditions: Array<{
     field: string;
     op: string;

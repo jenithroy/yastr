@@ -27,7 +27,8 @@ export default {
           if (
             summary.sessions_deleted > 0 ||
             summary.reset_tokens_deleted > 0 ||
-            summary.rate_limits_deleted > 0
+            summary.rate_limits_deleted > 0 ||
+            summary.read_audit_events_deleted > 0
           ) {
             console.log('Scheduled auth hygiene summary:', JSON.stringify(summary));
           }
