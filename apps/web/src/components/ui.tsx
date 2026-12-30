@@ -348,7 +348,7 @@ export function Segmented<T extends string>({
   return (
     <div
       className={cn(
-        'inline-flex max-w-full min-w-0 overflow-hidden rounded-full border border-white/10 bg-white/[0.03] p-1',
+        'yastr-segmented-track inline-flex max-w-full min-w-0 overflow-hidden rounded-full border border-white/10 bg-white/[0.03] p-1',
         fill && 'flex w-full',
         className,
       )}
@@ -363,7 +363,7 @@ export function Segmented<T extends string>({
         <span
           ref={pillRef}
           aria-hidden
-          className="absolute inset-y-0 rounded-full bg-zinc-50 opacity-0 origin-left"
+          className="yastr-segmented-pill absolute inset-y-0 rounded-full bg-zinc-50 opacity-0 origin-left"
         />
         {options.map((opt) => {
           const active = opt.id === value;
@@ -380,7 +380,7 @@ export function Segmented<T extends string>({
               tabIndex={active || kind === 'filter' ? 0 : -1}
               onClick={() => onChange(opt.id)}
               className={cn(
-                'relative inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-full font-medium transition-colors duration-150 cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-blue-400',
+                'yastr-segmented-btn relative inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-full font-medium transition-colors duration-150 cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-blue-400',
                 size === 'sm' ? 'h-6 px-2.5 text-[11px]' : 'h-7 px-3 text-xs',
                 fill && 'flex-1',
                 active ? 'text-zinc-950' : 'text-zinc-400 hover:text-white',

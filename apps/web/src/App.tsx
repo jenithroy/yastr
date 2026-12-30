@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
+import { applyWorkspaceTheme } from './hooks/useTheme';
 import { LandingPage } from './pages/LandingPage';
 
 const WorkspaceShell = lazy(() =>
@@ -40,6 +41,14 @@ export function App() {
   }, []);
 
   if (isAppRoute(pathname)) {
+    const saved = (() => {
+      try {
+        return window.localStorage.getItem('yastr_workspace_theme');
+      } catch {
+        return null;
+      }
+    })();
+    applyWorkspaceTheme(saved === 'dark' ? 'dark' : 'light');
     return (
       <Suspense fallback={<RouteLoadingFallback darkWorkspace />}>
         <WorkspaceShell />

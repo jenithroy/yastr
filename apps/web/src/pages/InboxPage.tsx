@@ -422,8 +422,8 @@ export function InboxPage({
                       className={cn(
                         'yastr-btn yastr-focus relative w-full overflow-hidden rounded-2xl border p-3.5 text-left cursor-pointer',
                         isSelected
-                          ? 'border-white/20 bg-white/[0.04] lg:border-white/45 lg:bg-white/[0.1]'
-                          : 'border-white/[0.08] bg-[#0c0e13]/80 hover:border-white/[0.16] hover:bg-white/[0.04]',
+                          ? 'yastr-glass border-white/25 lg:border-blue-400/50'
+                          : 'yastr-glass hover:border-white/[0.16]',
                         leavingId === item.id && 'yastr-leaving',
                       )}
                     >
@@ -658,7 +658,7 @@ export function InboxPage({
               </div>
 
               {canAction && (
-                <div className="sticky bottom-0 z-10 rounded-b-2xl bg-[#0c0f16] p-4 sm:px-5">
+                <div className="yastr-glass-solid sticky bottom-0 z-10 rounded-b-2xl border-x-0 border-b-0 p-4 sm:px-5">
                   {actionError && (
                     <Banner tone="error" className="mb-3">
                       {actionError}

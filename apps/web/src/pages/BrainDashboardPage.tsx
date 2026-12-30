@@ -146,8 +146,8 @@ function RealTimeSeriesSpline({
       >
         <defs>
           <linearGradient id="yastrCalmArea" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#3b82f6" stopOpacity="0.22" />
-            <stop offset="100%" stopColor="#09090b" stopOpacity="0" />
+            <stop offset="0%" style={{ stopColor: 'var(--yastr-chart-area-top)', stopOpacity: 'var(--yastr-chart-area-top-opacity)' }} />
+            <stop offset="100%" style={{ stopColor: 'var(--yastr-chart-area-bottom)', stopOpacity: 0 }} />
           </linearGradient>
         </defs>
 
@@ -158,14 +158,14 @@ function RealTimeSeriesSpline({
               x2={width - padRight}
               y1={t.y}
               y2={t.y}
-              stroke="rgba(255, 255, 255, 0.06)"
+              stroke="var(--yastr-chart-grid)"
               strokeWidth="1"
             />
             <text
               x={padLeft - 8}
               y={t.y + 3.5}
               textAnchor="end"
-              fill="#8b8b95"
+              fill="var(--yastr-chart-axis)"
               fontSize="10"
               fontFamily="ui-monospace, SFMono-Regular, monospace"
             >
@@ -181,7 +181,7 @@ function RealTimeSeriesSpline({
               x2={width - padRight}
               y1={refY}
               y2={refY}
-              stroke="rgba(255, 255, 255, 0.22)"
+              stroke="var(--yastr-chart-ref)"
               strokeWidth="1"
               strokeDasharray="4 4"
             />
@@ -189,7 +189,7 @@ function RealTimeSeriesSpline({
               x={padLeft + 6}
               y={refY - 6}
               textAnchor="start"
-              fill="#a1a1aa"
+              fill="var(--yastr-chart-ref-text)"
               fontSize="10"
               fontWeight="500"
             >
@@ -204,7 +204,7 @@ function RealTimeSeriesSpline({
             d={linePath}
             pathLength={1}
             fill="none"
-            stroke="#60a5fa"
+            stroke="var(--yastr-chart-line)"
             strokeWidth="2.2"
             strokeLinecap="round"
             className="yastr-chart-line"
@@ -222,7 +222,7 @@ function RealTimeSeriesSpline({
                   x={pt.x}
                   y={height - 6}
                   textAnchor="middle"
-                  fill="#8b8b95"
+                  fill="var(--yastr-chart-axis)"
                   fontSize="10"
                   fontFamily="ui-monospace, SFMono-Regular, monospace"
                 >
@@ -231,13 +231,13 @@ function RealTimeSeriesSpline({
               )}
               {isActive && (
                 <>
-                  <circle cx={pt.x} cy={pt.y} r="7" fill="#ffffff" fillOpacity="0.14" />
+                  <circle cx={pt.x} cy={pt.y} r="7" fill="var(--yastr-chart-dot-ring)" />
                   <circle
                     cx={pt.x}
                     cy={pt.y}
                     r="3.8"
-                    fill="#ffffff"
-                    stroke="#0c0e13"
+                    fill="var(--yastr-chart-dot)"
+                    stroke="var(--yastr-chart-dot-stroke)"
                     strokeWidth="2"
                   />
                 </>
@@ -258,7 +258,7 @@ function RealTimeSeriesSpline({
       </svg>
 
       {active && (
-        <div className="pointer-events-none absolute right-2 top-0 rounded-full border border-white/12 bg-[#0c0f16] px-2.5 py-1 font-mono text-[11px] tabular-nums text-zinc-200">
+        <div className="yastr-glass-solid pointer-events-none absolute right-2 top-0 rounded-full px-2.5 py-1 font-mono text-[11px] tabular-nums text-zinc-200">
           {active.label}: {formatMoney({ amount: active.value, currency: 'GBP' })}
           {active.detail ? ` · ${active.detail}` : ''}
         </div>
@@ -379,7 +379,7 @@ function RecoveryArcGauge({ percent }: { percent: number }) {
           y1={t.p1.y}
           x2={t.p2.x}
           y2={t.p2.y}
-          stroke={t.major ? 'rgba(255, 255, 255, 0.25)' : 'rgba(255, 255, 255, 0.09)'}
+          stroke={t.major ? 'var(--yastr-gauge-tick-major)' : 'var(--yastr-gauge-tick-minor)'}
           strokeWidth={t.major ? '1.4' : '1'}
           strokeLinecap="round"
         />
@@ -388,7 +388,7 @@ function RecoveryArcGauge({ percent }: { percent: number }) {
       <path
         d={`M ${trackStart.x} ${trackStart.y} A ${r} ${r} 0 0 1 ${trackEnd.x} ${trackEnd.y}`}
         fill="none"
-        stroke="rgba(255, 255, 255, 0.08)"
+        stroke="var(--yastr-gauge-track)"
         strokeWidth="11"
         strokeLinecap="round"
       />
@@ -408,17 +408,17 @@ function RecoveryArcGauge({ percent }: { percent: number }) {
         y1={cy}
         x2={needleTip.x}
         y2={needleTip.y}
-        stroke="#e4e4e7"
+        stroke="var(--yastr-gauge-needle)"
         strokeWidth="2"
         strokeLinecap="round"
       />
-      <circle cx={cx} cy={cy} r="5" fill="#ffffff" stroke="#0c0e13" strokeWidth="2.5" />
+      <circle cx={cx} cy={cy} r="5" fill="var(--yastr-chart-dot)" stroke="var(--yastr-chart-dot-stroke)" strokeWidth="2.5" />
 
       <text
         x={cx}
         y={cy - 26}
         textAnchor="middle"
-        fill="#ffffff"
+        fill="var(--yastr-gauge-text)"
         fontSize="30"
         fontWeight="600"
         fontFamily="Inter, sans-serif"

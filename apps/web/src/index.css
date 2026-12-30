@@ -175,6 +175,43 @@ html:has(.yastr-workspace) {
   /* Single calm plain linear gradient from midnight blue to obsidian black */
   background-image: linear-gradient(145deg, #0b1930 0%, #060b16 42%, #020307 100%);
   background-attachment: fixed;
+
+  /* Theme-aware SVG chart & ontology graph tokens (Dark default) */
+  --yastr-graph-node-fill: #10131a;
+  --yastr-graph-node-fill-active: #1a1f2b;
+  --yastr-graph-node-stroke: rgba(255, 255, 255, 0.16);
+  --yastr-graph-node-stroke-emphasis: rgba(255, 255, 255, 0.4);
+  --yastr-graph-node-stroke-selected: #fafafa;
+  --yastr-graph-text-primary: #fafafa;
+  --yastr-graph-text-secondary: #a1a1aa;
+  --yastr-graph-edge: rgba(255, 255, 255, 0.16);
+  --yastr-graph-edge-custom: rgba(255, 255, 255, 0.4);
+  --yastr-graph-arrow: rgba(255, 255, 255, 0.35);
+  --yastr-graph-active: #60a5fa;
+  --yastr-graph-label-active: #e4e4e7;
+  --yastr-graph-label-muted: #8b8b95;
+  --yastr-graph-halo: #0c0e13;
+
+  --yastr-chart-grid: rgba(255, 255, 255, 0.06);
+  --yastr-chart-ref: rgba(255, 255, 255, 0.22);
+  --yastr-chart-axis: #8b8b95;
+  --yastr-chart-ref-text: #a1a1aa;
+  --yastr-chart-line: #60a5fa;
+  --yastr-chart-area-top: #3b82f6;
+  --yastr-chart-area-top-opacity: 0.22;
+  --yastr-chart-area-bottom: #09090b;
+  --yastr-chart-dot: #ffffff;
+  --yastr-chart-dot-ring: rgba(255, 255, 255, 0.14);
+  --yastr-chart-dot-stroke: #0c0e13;
+
+  --yastr-gauge-tick-major: rgba(255, 255, 255, 0.25);
+  --yastr-gauge-tick-minor: rgba(255, 255, 255, 0.09);
+  --yastr-gauge-track: rgba(255, 255, 255, 0.08);
+  --yastr-gauge-needle: #e4e4e7;
+  --yastr-gauge-text: #ffffff;
+
+  --yastr-spark-line: #a1a1aa;
+  --yastr-spark-crosshair: rgba(255, 255, 255, 0.35);
 }
 
 .font-editorial {
@@ -669,4 +706,315 @@ html:has(.yastr-workspace)::-webkit-scrollbar-thumb {
 .yastr-workspace ::-webkit-scrollbar-thumb:hover,
 html:has(.yastr-workspace)::-webkit-scrollbar-thumb:hover {
   background: rgba(255, 255, 255, 0.26);
+}
+
+/* ==================== WORKSPACE LIGHT MODE (WHITE GROUND + LUMINOUS GRADIENTS) ==================== */
+
+html[data-yastr-theme='light']:has(.yastr-workspace) {
+  color-scheme: light;
+  background-color: #ffffff;
+}
+
+html[data-yastr-theme='light']:has(.yastr-workspace)::-webkit-scrollbar-thumb {
+  background: rgba(15, 23, 42, 0.16);
+  border: 2px solid #ffffff;
+}
+html[data-yastr-theme='light']:has(.yastr-workspace)::-webkit-scrollbar-thumb:hover {
+  background: rgba(15, 23, 42, 0.28);
+}
+
+.yastr-workspace[data-theme='light'],
+html[data-yastr-theme='light'] .yastr-workspace {
+  color-scheme: light;
+  color: #0f172a;
+  background-color: #ffffff;
+  /* Pure white canvas with soft, luminous atmospheric cobalt/sky/indigo gradients */
+  background-image:
+    radial-gradient(1080px 520px at 6% -6%, rgba(59, 130, 246, 0.12) 0%, rgba(99, 102, 241, 0.045) 42%, rgba(255, 255, 255, 0) 72%),
+    radial-gradient(920px 480px at 94% 2%, rgba(14, 165, 233, 0.10) 0%, rgba(59, 130, 246, 0.035) 44%, rgba(255, 255, 255, 0) 72%),
+    radial-gradient(820px 420px at 52% 104%, rgba(99, 102, 241, 0.06) 0%, rgba(255, 255, 255, 0) 68%);
+  background-attachment: fixed;
+
+  /* Crisp WCAG-AA+ ink hierarchy for Tailwind zinc & semantic status tokens on white */
+  --color-zinc-50: #09090b;
+  --color-zinc-100: #0f172a;
+  --color-zinc-200: #1e293b;
+  --color-zinc-300: #334155;
+  --color-zinc-400: #475569;
+  --color-zinc-500: #64748b;
+  --color-zinc-600: #94a3b8;
+  --color-zinc-900: #f1f5f9;
+  --color-zinc-950: #ffffff;
+
+  --color-emerald-200: #065f46;
+  --color-emerald-300: #047857;
+  --color-emerald-400: #059669;
+  --color-rose-200: #9f1239;
+  --color-rose-300: #be123c;
+  --color-rose-400: #e11d48;
+  --color-amber-200: #92400e;
+  --color-amber-300: #b45309;
+  --color-blue-300: #1d4ed8;
+  --color-blue-400: #2563eb;
+
+  /* Theme-aware SVG chart & ontology graph tokens (Light) */
+  --yastr-graph-node-fill: #ffffff;
+  --yastr-graph-node-fill-active: #eff6ff;
+  --yastr-graph-node-stroke: rgba(15, 23, 42, 0.13);
+  --yastr-graph-node-stroke-emphasis: rgba(37, 99, 235, 0.42);
+  --yastr-graph-node-stroke-selected: #2563eb;
+  --yastr-graph-text-primary: #0f172a;
+  --yastr-graph-text-secondary: #64748b;
+  --yastr-graph-edge: rgba(15, 23, 42, 0.14);
+  --yastr-graph-edge-custom: rgba(79, 70, 229, 0.45);
+  --yastr-graph-arrow: rgba(15, 23, 42, 0.32);
+  --yastr-graph-active: #2563eb;
+  --yastr-graph-label-active: #1e3a8a;
+  --yastr-graph-label-muted: #64748b;
+  --yastr-graph-halo: #ffffff;
+
+  --yastr-chart-grid: rgba(15, 23, 42, 0.065);
+  --yastr-chart-ref: rgba(37, 99, 235, 0.28);
+  --yastr-chart-axis: #64748b;
+  --yastr-chart-ref-text: #475569;
+  --yastr-chart-line: #2563eb;
+  --yastr-chart-area-top: #3b82f6;
+  --yastr-chart-area-top-opacity: 0.18;
+  --yastr-chart-area-bottom: #ffffff;
+  --yastr-chart-dot: #2563eb;
+  --yastr-chart-dot-ring: rgba(37, 99, 235, 0.16);
+  --yastr-chart-dot-stroke: #ffffff;
+
+  --yastr-gauge-tick-major: rgba(15, 23, 42, 0.22);
+  --yastr-gauge-tick-minor: rgba(15, 23, 42, 0.08);
+  --yastr-gauge-track: rgba(15, 23, 42, 0.08);
+  --yastr-gauge-needle: #0f172a;
+  --yastr-gauge-text: #0f172a;
+
+  --yastr-spark-line: #475569;
+  --yastr-spark-crosshair: rgba(37, 99, 235, 0.35);
+}
+
+/* Pearlescent frosted white glass surfaces with subtle blue-white depth gradients */
+html[data-yastr-theme='light'] .yastr-workspace .yastr-glass {
+  background: linear-gradient(165deg, rgba(255, 255, 255, 0.96) 0%, rgba(248, 250, 255, 0.88) 100%);
+  border-color: rgba(15, 23, 42, 0.085);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 1),
+    0 14px 34px -22px rgba(30, 58, 138, 0.16),
+    0 2px 6px -2px rgba(15, 23, 42, 0.04);
+}
+html[data-yastr-theme='light'] .yastr-workspace .yastr-glass-interactive:hover {
+  border-color: rgba(37, 99, 235, 0.26);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 1),
+    0 18px 38px -20px rgba(37, 99, 235, 0.2),
+    0 2px 8px -2px rgba(15, 23, 42, 0.06);
+}
+
+html[data-yastr-theme='light'] .yastr-workspace .yastr-glass-soft {
+  background: linear-gradient(180deg, rgba(248, 250, 252, 0.92) 0%, rgba(241, 245, 255, 0.62) 100%);
+  border-color: rgba(15, 23, 42, 0.075);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+
+html[data-yastr-theme='light'] .yastr-workspace .yastr-glass-solid {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.11);
+  box-shadow:
+    0 24px 60px -18px rgba(15, 23, 42, 0.2),
+    0 4px 12px -4px rgba(15, 23, 42, 0.06);
+}
+
+html[data-yastr-theme='light'] .yastr-workspace .yastr-sidebar-shell {
+  background: linear-gradient(
+    165deg,
+    rgba(255, 255, 255, 0.96) 0%,
+    rgba(241, 246, 255, 0.90) 52%,
+    rgba(248, 250, 255, 0.94) 100%
+  );
+  border-color: rgba(15, 23, 42, 0.09);
+  box-shadow:
+    0 22px 54px -22px rgba(30, 58, 138, 0.16),
+    0 2px 8px -2px rgba(15, 23, 42, 0.05),
+    inset 0 1px 0 rgba(255, 255, 255, 1);
+}
+
+html[data-yastr-theme='light'] .yastr-workspace .yastr-rail-glass {
+  background: linear-gradient(
+    180deg,
+    rgba(239, 246, 255, 0.82) 0%,
+    rgba(248, 250, 252, 0.65) 55%,
+    rgba(238, 242, 255, 0.72) 100%
+  );
+  border-right-color: rgba(15, 23, 42, 0.08);
+  box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.9);
+}
+
+/* Primary gradient CTA & active nav pills */
+html[data-yastr-theme='light'] .yastr-workspace .yastr-accent-primary {
+  background: linear-gradient(135deg, #2563eb 0%, #4f46e5 100%);
+  color: #ffffff !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    0 6px 16px -6px rgba(37, 99, 235, 0.5);
+}
+html[data-yastr-theme='light'] .yastr-workspace .yastr-btn.yastr-accent-primary:hover {
+  background: linear-gradient(135deg, #1d4ed8 0%, #4338ca 100%);
+}
+
+html[data-yastr-theme='light'] .yastr-workspace .yastr-raised {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 1px 2px rgba(15, 23, 42, 0.07);
+}
+
+html[data-yastr-theme='light'] .yastr-workspace .yastr-nav-active {
+  background: linear-gradient(135deg, rgba(37, 99, 235, 0.11) 0%, rgba(99, 102, 241, 0.09) 100%) !important;
+  border-color: rgba(37, 99, 235, 0.22) !important;
+  color: #0f172a !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    0 4px 12px -6px rgba(37, 99, 235, 0.24) !important;
+}
+
+/* Segmented track & floating pure-white pill in Light Mode */
+html[data-yastr-theme='light'] .yastr-workspace .yastr-segmented-track {
+  background: linear-gradient(180deg, rgba(241, 245, 249, 0.95) 0%, rgba(248, 250, 252, 0.95) 100%);
+  border-color: rgba(15, 23, 42, 0.09);
+}
+html[data-yastr-theme='light'] .yastr-workspace .yastr-segmented-pill {
+  background: #ffffff;
+  box-shadow:
+    0 2px 8px -2px rgba(37, 99, 235, 0.18),
+    0 1px 2px rgba(15, 23, 42, 0.08);
+}
+html[data-yastr-theme='light'] .yastr-workspace .yastr-segmented-btn[data-active='true'] {
+  color: #0f172a !important;
+}
+
+/* Light-mode form controls, selects, checkboxes, tables & dialogs */
+html[data-yastr-theme='light'] .yastr-workspace .yastr-field {
+  border-color: rgba(15, 23, 42, 0.14);
+  background-color: #ffffff;
+  color: #0f172a;
+}
+html[data-yastr-theme='light'] .yastr-workspace .yastr-field:hover:not(:disabled) {
+  border-color: rgba(15, 23, 42, 0.26);
+}
+html[data-yastr-theme='light'] .yastr-workspace .yastr-field:focus {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.16);
+}
+html[data-yastr-theme='light'] .yastr-workspace .yastr-select {
+  background-color: #ffffff;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%23475569' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4.5 6.5 3.5 3.5 3.5-3.5'/%3E%3C/svg%3E");
+}
+html[data-yastr-theme='light'] .yastr-workspace option,
+html[data-yastr-theme='light'] .yastr-workspace optgroup {
+  background-color: #ffffff;
+  color: #0f172a;
+}
+
+html[data-yastr-theme='light'] .yastr-workspace .yastr-check {
+  border-color: rgba(15, 23, 42, 0.28);
+  background-color: #ffffff;
+}
+html[data-yastr-theme='light'] .yastr-workspace .yastr-check::before {
+  background-color: #ffffff;
+}
+html[data-yastr-theme='light'] .yastr-workspace .yastr-check:checked {
+  background: linear-gradient(135deg, #2563eb 0%, #4f46e5 100%);
+  border-color: #2563eb;
+}
+
+html[data-yastr-theme='light'] .yastr-workspace .yastr-table th {
+  color: #64748b;
+  border-bottom-color: rgba(15, 23, 42, 0.1);
+}
+html[data-yastr-theme='light'] .yastr-workspace .yastr-table td {
+  color: #334155;
+  border-bottom-color: rgba(15, 23, 42, 0.06);
+}
+
+html[data-yastr-theme='light'] .yastr-workspace .yastr-shimmer {
+  background: linear-gradient(90deg, rgba(226, 232, 240, 0.65), rgba(241, 245, 249, 0.9), rgba(226, 232, 240, 0.65));
+}
+
+html[data-yastr-theme='light'] dialog.yastr-dialog {
+  color: #0f172a;
+  color-scheme: light;
+}
+html[data-yastr-theme='light'] dialog.yastr-dialog::backdrop {
+  background: rgba(15, 23, 42, 0.35);
+  backdrop-filter: blur(4px);
+}
+
+html[data-yastr-theme='light'] .yastr-workspace .yastr-node:hover .yastr-node-box {
+  fill: #eff6ff;
+}
+html[data-yastr-theme='light'] .yastr-workspace .yastr-node:hover .yastr-node-box:not(.yastr-node-selected) {
+  stroke: rgba(37, 99, 235, 0.45);
+}
+
+/* Light-mode utility overrides scoped strictly inside .yastr-workspace so all 9 pages stay crisp */
+html[data-yastr-theme='light'] .yastr-workspace .text-white,
+html[data-yastr-theme='light'] .yastr-workspace .text-white\! {
+  color: #0f172a;
+}
+html[data-yastr-theme='light'] .yastr-workspace .hover\:text-white:hover {
+  color: #0f172a;
+}
+html[data-yastr-theme='light'] .yastr-workspace .group:hover .group-hover\:text-white {
+  color: #0f172a;
+}
+/* Preserve pure white text on filled gradient/semantic accent pills & badges */
+html[data-yastr-theme='light'] .yastr-workspace :is(.yastr-accent-primary, .bg-rose-500, .bg-blue-600, .bg-emerald-600, [data-on-accent='true']),
+html[data-yastr-theme='light'] .yastr-workspace :is(.yastr-accent-primary, .bg-rose-500, .bg-blue-600, .bg-emerald-600, [data-on-accent='true']) * {
+  color: #ffffff;
+}
+
+/* Hairline borders & translucent dark-glass utility layers mapped cleanly to light slate */
+html[data-yastr-theme='light'] .yastr-workspace [class*='border-white/'] {
+  border-color: rgba(15, 23, 42, 0.10);
+}
+html[data-yastr-theme='light'] .yastr-workspace [class*='hover:border-white/']:hover {
+  border-color: rgba(37, 99, 235, 0.28);
+}
+html[data-yastr-theme='light'] .yastr-workspace [class*='divide-white/'] > :not(:last-child) {
+  border-color: rgba(15, 23, 42, 0.07);
+}
+html[data-yastr-theme='light'] .yastr-workspace [class*='bg-white/['] {
+  background-color: rgba(15, 23, 42, 0.035);
+}
+html[data-yastr-theme='light'] .yastr-workspace [class*='hover:bg-white/[']:hover {
+  background-color: rgba(37, 99, 235, 0.065);
+}
+html[data-yastr-theme='light'] .yastr-workspace [class*='bg-black/']:not(.yastr-modal-backdrop) {
+  background: linear-gradient(180deg, #f8fafc 0%, #f1f5f9 100%);
+  color: #1e293b;
+}
+html[data-yastr-theme='light'] .yastr-workspace .yastr-modal-backdrop {
+  background-color: rgba(15, 23, 42, 0.35);
+}
+html[data-yastr-theme='light'] .yastr-workspace .decoration-white\/25 {
+  text-decoration-color: rgba(15, 23, 42, 0.25);
+}
+html[data-yastr-theme='light'] .yastr-workspace .hover\:decoration-white\/60:hover {
+  text-decoration-color: rgba(37, 99, 235, 0.6);
+}
+
+/* Vivid gradient bars on Light Mode */
+html[data-yastr-theme='light'] .yastr-workspace .yastr-bar-grow.bg-zinc-300 {
+  background: linear-gradient(90deg, #2563eb 0%, #6366f1 100%);
+}
+html[data-yastr-theme='light'] .yastr-workspace .yastr-bar-grow.bg-emerald-400 {
+  background: linear-gradient(90deg, #059669 0%, #10b981 100%);
+}
+
+html[data-yastr-theme='light'] .yastr-workspace ::-webkit-scrollbar-thumb {
+  background: rgba(15, 23, 42, 0.14);
+}
+html[data-yastr-theme='light'] .yastr-workspace ::-webkit-scrollbar-thumb:hover {
+  background: rgba(15, 23, 42, 0.26);
 }

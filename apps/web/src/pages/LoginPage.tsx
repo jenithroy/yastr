@@ -1,7 +1,8 @@
 import { useState, type FormEvent } from 'react';
-import { ShieldCheck } from 'lucide-react';
+import { Moon, ShieldCheck, Sun } from 'lucide-react';
+import type { WorkspaceTheme } from '../hooks/useTheme';
 import { api, ApiError, type MePayload } from '../lib/api';
-import { Banner, Button, Card, Field, Input, Segmented } from '../components/ui';
+import { Banner, Button, Card, Field, IconButton, Input, Segmented } from '../components/ui';
 
 type AuthMode = 'login' | 'invite' | 'reset';
 
@@ -24,7 +25,15 @@ const DEV_ACCOUNTS = DEMO_LOGIN_ENABLED
     ] as const)
   : ([] as const);
 
-export function LoginPage({ onSignedIn }: { onSignedIn: (me: MePayload) => void }) {
+export function LoginPage({
+  theme = 'light',
+  onToggleTheme,
+  onSignedIn,
+}: {
+  theme?: WorkspaceTheme;
+  onToggleTheme?: () => void;
+  onSignedIn: (me: MePayload) => void;
+}) {
   const [mode, setMode] = useState<AuthMode>('login');
   const [email, setEmail] = useState(DEMO_LOGIN_ENABLED ? 'owner@thames.test' : '');
   const [password, setPassword] = useState(DEMO_LOGIN_ENABLED ? 'yastr-dev-password' : '');
@@ -130,16 +139,30 @@ export function LoginPage({ onSignedIn }: { onSignedIn: (me: MePayload) => void 
   }
 
   return (
-    <div className="yastr-workspace flex min-h-screen items-start justify-center px-4 py-[max(1.5rem,12vh)] sm:px-6">
+    <div
+      data-theme={theme}
+      className="yastr-workspace flex min-h-screen items-start justify-center px-4 py-[max(1.5rem,12vh)] sm:px-6"
+    >
       <Card className="yastr-modal-panel w-full max-w-md p-6 sm:p-7">
-        <div className="mb-6 flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-full border border-white/15 bg-white/[0.08] text-white">
-            <ShieldCheck className="h-5 w-5" />
+        <div className="mb-6 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-full border border-white/15 bg-white/[0.08] text-white">
+              <ShieldCheck className="h-5 w-5" />
+            </div>
+            <div>
+              <h1 className="font-editorial text-2xl leading-none text-white">yastr</h1>
+              <p className="mt-1 text-xs text-zinc-400">Company Brain &amp; Governed Operations</p>
+            </div>
           </div>
-          <div>
-            <h1 className="font-editorial text-2xl leading-none text-white">yastr</h1>
-            <p className="mt-1 text-xs text-zinc-400">Company Brain &amp; Governed Operations</p>
-          </div>
+          {onToggleTheme && (
+            <IconButton
+              label={theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode'}
+              onClick={onToggleTheme}
+              className="h-9 w-9 border-white/10 bg-white/[0.04] text-zinc-300"
+            >
+              {theme === 'light' ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />}
+            </IconButton>
+          )}
         </div>
 
         <Segmented

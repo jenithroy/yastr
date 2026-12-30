@@ -14,17 +14,17 @@ import { cn } from '../lib/utils';
  */
 
 const MONO = 'var(--font-mono)';
-const LINE = 'rgba(255, 255, 255, 0.16)';
-const ACTIVE = '#60a5fa';
+const LINE = 'var(--yastr-graph-edge)';
+const ACTIVE = 'var(--yastr-graph-active)';
 
 /** Most nodes the ring layout can hold before boxes touch. */
 export const RING_LIMIT = 14;
 
 export const DOMAINS = {
-  supply: { label: 'Supply', fill: '#fbbf24' },
-  commercial: { label: 'Commercial', fill: '#e4e4e7' },
-  financial: { label: 'Financial', fill: '#34d399' },
-  execution: { label: 'Actions', fill: '#fb7185' },
+  supply: { label: 'Supply', fill: '#f59e0b' },
+  commercial: { label: 'Commercial', fill: '#6366f1' },
+  financial: { label: 'Financial', fill: '#10b981' },
+  execution: { label: 'Actions', fill: '#f43f5e' },
 } as const;
 
 function domainOf(type: string): keyof typeof DOMAINS {
@@ -80,8 +80,14 @@ function GraphNode({
         width={width}
         height={height}
         rx="12"
-        fill={selected || emphasis ? '#1a1f2b' : '#10131a'}
-        stroke={selected ? '#fafafa' : emphasis ? 'rgba(255,255,255,0.4)' : 'rgba(255,255,255,0.16)'}
+        fill={selected || emphasis ? 'var(--yastr-graph-node-fill-active)' : 'var(--yastr-graph-node-fill)'}
+        stroke={
+          selected
+            ? 'var(--yastr-graph-node-stroke-selected)'
+            : emphasis
+              ? 'var(--yastr-graph-node-stroke-emphasis)'
+              : 'var(--yastr-graph-node-stroke)'
+        }
         strokeWidth={selected ? 1.5 : 1}
       />
       {children}
@@ -96,11 +102,11 @@ function EdgeLabel({ x, y, active, children }: { x: number; y: number; active: b
       y={y.toFixed(1)}
       textAnchor="middle"
       dominantBaseline="middle"
-      fill={active ? '#e4e4e7' : '#8b8b95'}
+      fill={active ? 'var(--yastr-graph-label-active)' : 'var(--yastr-graph-label-muted)'}
       fontSize="10"
       fontFamily={MONO}
       // Halo in the card colour keeps the words readable where they cross a line
-      stroke="#0c0e13"
+      stroke="var(--yastr-graph-halo)"
       strokeWidth="4"
       paintOrder="stroke"
     >
@@ -206,7 +212,7 @@ export function SchemaGraph({
       <svg width={width} height={height} role="group" aria-label="Record types and how they connect" className="block">
         <defs>
           {[
-            { id: 'ontArrow', fill: 'rgba(255,255,255,0.35)' },
+            { id: 'ontArrow', fill: 'var(--yastr-graph-arrow)' },
             { id: 'ontArrowActive', fill: ACTIVE },
           ].map((m) => (
             <marker
@@ -254,10 +260,10 @@ export function SchemaGraph({
               onSelect={() => onSelectType(node.type)}
             >
               <circle cx="14" cy="18" r="3.5" fill={DOMAINS[node.domain].fill} />
-              <text x="24" y="22" fill="#fafafa" fontSize="12" fontWeight="600">
+              <text x="24" y="22" fill="var(--yastr-graph-text-primary)" fontSize="12" fontWeight="600">
                 {truncate(node.label, narrow ? 11 : 13)}
               </text>
-              <text x="12" y="38" fill="#a1a1aa" fontSize="10.5" fontFamily={MONO}>
+              <text x="12" y="38" fill="var(--yastr-graph-text-secondary)" fontSize="10.5" fontFamily={MONO}>
                 {count}
               </text>
             </GraphNode>
@@ -300,10 +306,10 @@ function NodeText({ node, maxChars, x = 12 }: { node: OntologyTraversalNode; max
   return (
     <>
       <circle cx={x + 3} cy="16" r="3.5" fill={DOMAINS[domainOf(node.type)].fill} />
-      <text x={x + 13} y="20" fill="#fafafa" fontSize="11.5" fontWeight="600">
+      <text x={x + 13} y="20" fill="var(--yastr-graph-text-primary)" fontSize="11.5" fontWeight="600">
         {truncate(node.label, maxChars)}
       </text>
-      <text x={x} y="36" fill="#a1a1aa" fontSize="10.5" fontFamily={MONO}>
+      <text x={x} y="36" fill="var(--yastr-graph-text-secondary)" fontSize="10.5" fontFamily={MONO}>
         {truncate(`${node.type}${node.status ? ` · ${node.status}` : ''}`, maxChars + 1)}
       </text>
     </>
@@ -369,7 +375,7 @@ function TraversalRing({ traversal, selectedNodeId, onSelectNode, width }: Graph
           key={edge.id}
           d={`M ${start.x} ${start.y} Q ${control.x} ${control.y} ${end.x} ${end.y}`}
           fill="none"
-          stroke={active ? ACTIVE : edge.kind === 'custom' ? 'rgba(255,255,255,0.4)' : LINE}
+          stroke={active ? ACTIVE : edge.kind === 'custom' ? 'var(--yastr-graph-edge-custom)' : LINE}
           strokeWidth={active ? 1.5 : 1}
           strokeDasharray={active ? '5 4' : edge.kind === 'custom' ? '2 4' : undefined}
           className={active ? 'yastr-edge-flow' : undefined}
@@ -415,10 +421,10 @@ function TraversalRing({ traversal, selectedNodeId, onSelectNode, width }: Graph
         label={nodeLabel(root)}
         onSelect={() => onSelectNode(root)}
       >
-        <text x={rootW / 2} y="26" textAnchor="middle" fill="#fafafa" fontSize="13" fontWeight="600">
+        <text x={rootW / 2} y="26" textAnchor="middle" fill="var(--yastr-graph-text-primary)" fontSize="13" fontWeight="600">
           {truncate(root.label, 24)}
         </text>
-        <text x={rootW / 2} y="44" textAnchor="middle" fill="#a1a1aa" fontSize="10.5" fontFamily={MONO}>
+        <text x={rootW / 2} y="44" textAnchor="middle" fill="var(--yastr-graph-text-secondary)" fontSize="10.5" fontFamily={MONO}>
           {truncate(root.subtitle || root.type, 27)}
         </text>
       </GraphNode>
@@ -473,7 +479,7 @@ function TraversalTree({ traversal, selectedNodeId, onSelectNode, width }: Graph
               strokeDasharray={active ? '5 4' : undefined}
               className={active ? 'yastr-edge-flow' : undefined}
             />
-            <text x={left(row.depth) + 2} y={top(i) - 7} fill="#8b8b95" fontSize="10" fontFamily={MONO}>
+            <text x={left(row.depth) + 2} y={top(i) - 7} fill="var(--yastr-graph-label-muted)" fontSize="10" fontFamily={MONO}>
               {row.linkType}
             </text>
           </g>
@@ -508,10 +514,10 @@ function TraversalTree({ traversal, selectedNodeId, onSelectNode, width }: Graph
         label={nodeLabel(root)}
         onSelect={() => onSelectNode(root)}
       >
-        <text x="14" y="23" fill="#fafafa" fontSize="13" fontWeight="600">
+        <text x="14" y="23" fill="var(--yastr-graph-text-primary)" fontSize="13" fontWeight="600">
           {truncate(root.label, Math.floor((width - 40) / 7))}
         </text>
-        <text x="14" y="40" fill="#a1a1aa" fontSize="10.5" fontFamily={MONO}>
+        <text x="14" y="40" fill="var(--yastr-graph-text-secondary)" fontSize="10.5" fontFamily={MONO}>
           {truncate(root.subtitle || root.type, Math.floor((width - 40) / 6.4))}
         </text>
       </GraphNode>

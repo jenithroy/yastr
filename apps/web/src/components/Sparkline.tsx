@@ -91,16 +91,16 @@ export function Sparkline({
         }}
       >
         {geometry.segments.map((d, i) => (
-          <path key={i} d={d} fill="none" stroke="#a1a1aa" strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
+          <path key={i} d={d} fill="none" stroke="var(--yastr-spark-line)" strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
         ))}
         {hover !== null && (
-          <line x1={geometry.x(hover)} x2={geometry.x(hover)} y1={0} y2={height} stroke="rgba(255,255,255,0.35)" strokeWidth={1} />
+          <line x1={geometry.x(hover)} x2={geometry.x(hover)} y1={0} y2={height} stroke="var(--yastr-spark-crosshair)" strokeWidth={1} />
         )}
         {active?.value !== null && active && hover !== null && (
-          <circle cx={geometry.x(hover)} cy={geometry.y(active.value!)} r={4} fill="#fafafa" stroke="#0c0e13" strokeWidth={2} />
+          <circle cx={geometry.x(hover)} cy={geometry.y(active.value!)} r={4} fill="var(--yastr-chart-dot)" stroke="var(--yastr-chart-dot-stroke)" strokeWidth={2} />
         )}
         {hover === null && last && last.value !== null && (
-          <circle cx={geometry.x(lastIdx)} cy={geometry.y(last.value)} r={4} fill="#fafafa" stroke="#0c0e13" strokeWidth={2} />
+          <circle cx={geometry.x(lastIdx)} cy={geometry.y(last.value)} r={4} fill="var(--yastr-chart-dot)" stroke="var(--yastr-chart-dot-stroke)" strokeWidth={2} />
         )}
       </svg>
       {active && hover !== null && (

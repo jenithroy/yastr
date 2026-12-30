@@ -21,13 +21,16 @@ import {
   Inbox,
   LogOut,
   Menu,
+  Moon,
   Network,
   Search,
   Settings,
   ShieldCheck,
   Sparkles,
+  Sun,
   X,
 } from 'lucide-react';
+import { useWorkspaceTheme } from './hooks/useTheme';
 import {
   api,
   ApiError,
@@ -393,6 +396,7 @@ function CommandPalette({
 }
 
 export function WorkspaceShell() {
+  const { theme, toggleTheme } = useWorkspaceTheme();
   const [me, setMe] = useState<MePayload | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [screen, setScreen] = useState<Screen>('brain');
@@ -472,7 +476,10 @@ export function WorkspaceShell() {
 
   if (checkingAuth) {
     return (
-      <div className="yastr-workspace flex min-h-screen items-center justify-center text-sm text-zinc-400">
+      <div
+        data-theme={theme}
+        className="yastr-workspace flex min-h-screen items-center justify-center text-sm text-zinc-400"
+      >
         <div className="flex items-center gap-2.5">
           <span className="h-2 w-2 rounded-full bg-blue-500 animate-pulse" />
           Initializing Company Brain...
@@ -482,7 +489,7 @@ export function WorkspaceShell() {
   }
 
   if (!me) {
-    return <LoginPage onSignedIn={(payload) => setMe(payload)} />;
+    return <LoginPage theme={theme} onToggleTheme={toggleTheme} onSignedIn={(payload) => setMe(payload)} />;
   }
 
   const isAdmin = me.principal.role === 'admin';
@@ -633,7 +640,7 @@ export function WorkspaceShell() {
                   aria-current={isActive ? 'page' : undefined}
                   className={
                     isActive
-                      ? 'yastr-btn yastr-focus flex w-full items-center justify-between rounded-full border border-white/20 bg-white/[0.13] px-3.5 py-2.5 text-xs font-semibold text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_6px_18px_-6px_rgba(0,0,0,0.5)] cursor-pointer'
+                      ? 'yastr-btn yastr-focus yastr-nav-active flex w-full items-center justify-between rounded-full border border-white/20 bg-white/[0.13] px-3.5 py-2.5 text-xs font-semibold text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_6px_18px_-6px_rgba(0,0,0,0.5)] cursor-pointer'
                       : 'yastr-btn yastr-focus flex w-full items-center justify-between rounded-full border border-transparent bg-white/[0.025] px-3.5 py-2.5 text-xs font-medium text-zinc-400 hover:border-white/12 hover:bg-white/[0.07] hover:text-white cursor-pointer'
                   }
                 >
@@ -646,7 +653,7 @@ export function WorkspaceShell() {
                     <span className="truncate">{item.label}</span>
                   </span>
                   {item.badge !== undefined && item.badge > 0 && (
-                    <span className="min-w-5 rounded-full bg-amber-400/90 px-1.5 py-0.5 text-center font-mono text-[10px] font-semibold tabular-nums text-zinc-950">
+                    <span className="min-w-5 rounded-full bg-amber-400/90 px-1.5 py-0.5 text-center font-mono text-[10px] font-semibold tabular-nums text-slate-950">
                       {item.badge}
                     </span>
                   )}
@@ -717,7 +724,7 @@ export function WorkspaceShell() {
   );
 
   return (
-    <div className="yastr-workspace min-h-screen w-full">
+    <div data-theme={theme} className="yastr-workspace min-h-screen w-full">
       <ToastProvider>
         <ConfirmProvider>
           <div className="flex min-h-screen w-full gap-4 p-3 sm:p-4 lg:gap-6 lg:p-4">
@@ -773,6 +780,14 @@ export function WorkspaceShell() {
                   <span className="hidden px-1 font-mono text-[11px] tabular-nums text-zinc-400 xl:inline">
                     {clockLabel}
                   </span>
+
+                  <IconButton
+                    label={theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode'}
+                    onClick={toggleTheme}
+                    className="h-9 w-9 border-white/10 bg-white/[0.04] text-zinc-300"
+                  >
+                    {theme === 'light' ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />}
+                  </IconButton>
 
                   <IconButton
                     label="Search"
