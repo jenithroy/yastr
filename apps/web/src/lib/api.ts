@@ -1697,6 +1697,33 @@ export const api = {
       },
     );
   },
+  getCopilotStatus() {
+    return apiFetch<CopilotStatusPayload>('/copilot/status');
+  },
+  sendCopilotMessage(payload: {
+    message: string;
+    history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+    model?: string;
+    include_memory?: boolean;
+    log_conversation?: boolean;
+  }) {
+    return apiFetch<CopilotChatPayload>('/copilot/chat', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  searchCopilotMemories(query: string, topK = 8) {
+    return apiFetch<CopilotMemorySearchPayload>('/copilot/memory/search', {
+      method: 'POST',
+      body: JSON.stringify({ query, top_k: topK }),
+    });
+  },
+  runCopilotDream(dryRun = false) {
+    return apiFetch<CopilotDreamPayload>('/copilot/dream', {
+      method: 'POST',
+      body: JSON.stringify({ dry_run: dryRun }),
+    });
+  },
 };
 
 export interface RuleDiffEntryItem {
@@ -2038,4 +2065,82 @@ export interface OntologyManifestPayload {
     required_params: string[];
     optional_params: string[];
   }>;
+}
+
+export interface CopilotRecalledMemory {
+  id: string;
+  content: string;
+  kind: string;
+  tags: string[];
+  score: number;
+  updated_at?: string;
+  related?: Array<{ relation: string; memory: { id: string; content: string } }>;
+}
+
+export interface CopilotStatusPayload {
+  configured: boolean;
+  online: boolean;
+  url: string | null;
+  default_model: string;
+  available_models: string[];
+  graph_engine: 'ladybugdb' | 'd1_property_graph';
+  can_run_cypher: boolean;
+  can_trigger_dream: boolean;
+  memory_stats: {
+    active: number;
+    superseded: number;
+    forgotten: number;
+    pending_episodes: number;
+    dreamed_episodes: number;
+    edges_total: number;
+  } | null;
+  error?: string;
+}
+
+export interface CopilotChatPayload {
+  reply: string;
+  model: string;
+  latency_ms: number;
+  storage_engine: 'ladybugdb' | 'd1_property_graph';
+  logged_for_dreaming: boolean;
+  grounding: {
+    role: Role;
+    row_scoped_to_rep: boolean;
+    customers_loaded: number;
+    actions_loaded: number;
+    memories_recalled: number;
+    recalled_memories: CopilotRecalledMemory[];
+    cypher_query?: string;
+    cypher_rows?: number;
+  };
+}
+
+export interface CopilotMemorySearchPayload {
+  query: string;
+  used_embeddings: boolean;
+  items: CopilotRecalledMemory[];
+}
+
+export interface CopilotDreamPayload {
+  dry_run: boolean;
+  episodes_processed: number;
+  chunks_processed: number;
+  noop_chunks: number;
+  counts: {
+    new: number;
+    update: number;
+    extend: number;
+    derive: number;
+    forget: number;
+    skipped_invalid: number;
+  };
+  applied_operations: Array<{
+    op: string;
+    episode_id: string;
+    memory_id?: string;
+    target_id?: string;
+    status: string;
+    detail: string;
+  }>;
+  duration_ms: number;
 }

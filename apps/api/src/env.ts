@@ -12,9 +12,14 @@ export interface Env {
   ENGINE_FETCH?: EngineFetcher;
   /** Optional direct fetch handler for zero-network Vitest OAuth/mailer tests */
   OAUTH_FETCH?: EngineFetcher;
+  /** Optional direct fetch handler for zero-network Vitest Copilot/Local AI tests */
+  LOCAL_AI_FETCH?: EngineFetcher;
   WAITLIST_LIMITER?: RateLimit;
   AUTH_LIMITER?: RateLimit;
   APP_VERSION?: string;
+  LOCAL_AI_URL?: string;
+  LOCAL_AI_TOKEN?: string;
+  LOCAL_AI_MODEL?: string;
   EMAIL_MODE?: string; // 'dry_run' | 'graph' | 'gmail'
   EMAIL_FROM?: string;
   MS_GRAPH_ACCESS_TOKEN?: string;

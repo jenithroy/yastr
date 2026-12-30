@@ -79,11 +79,15 @@ const SettingsPage = lazy(() =>
 const OntologyPage = lazy(() =>
   import('./pages/OntologyPage').then((m) => ({ default: m.OntologyPage })),
 );
+const CopilotPage = lazy(() =>
+  import('./pages/CopilotPage').then((m) => ({ default: m.CopilotPage })),
+);
 
-type Screen = 'brain' | 'ontology' | 'inbox' | 'accounts' | 'tasks' | 'rules' | 'analytics' | 'settings';
+type Screen = 'brain' | 'copilot' | 'ontology' | 'inbox' | 'accounts' | 'tasks' | 'rules' | 'analytics' | 'settings';
 
 const SCREEN_META: Record<Screen, { label: string; railLabel: string }> = {
   brain: { label: 'Overview', railLabel: 'OVERVIEW' },
+  copilot: { label: 'Copilot', railLabel: 'COPILOT' },
   ontology: { label: 'Ontology Explorer', railLabel: 'ONTOLOGY' },
   inbox: { label: 'Action Inbox', railLabel: 'INBOX' },
   accounts: { label: 'Accounts', railLabel: 'ACCOUNTS' },
@@ -511,6 +515,7 @@ export function WorkspaceShell() {
       ]
     : [
         { id: 'brain', label: 'Overview', hint: 'Brain pulse & KPIs', icon: Cpu },
+        { id: 'copilot', label: 'Copilot', hint: 'Local AI & dreaming memory', icon: Sparkles },
         { id: 'ontology', label: 'Ontology', hint: 'Schema graph & traversal', icon: Network },
         {
           id: 'inbox',
@@ -852,6 +857,8 @@ export function WorkspaceShell() {
                           onOpenTasks={() => navigate('tasks')}
                           onOpenSettings={canManageSettings ? () => navigate('settings') : undefined}
                         />
+                      ) : screen === 'copilot' ? (
+                        <CopilotPage role={me.principal.role} />
                       ) : screen === 'ontology' ? (
                         <OntologyPage
                           role={me.principal.role}

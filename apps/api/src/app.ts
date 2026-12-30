@@ -8,6 +8,7 @@ import { actionRoutes } from './routes/actions.js';
 import { alertRoutes } from './routes/alerts.js';
 import { authRoutes } from './routes/auth.js';
 import { brainRoutes } from './routes/brain.js';
+import { copilotRoutes } from './routes/copilot.js';
 import { crmRoutes } from './routes/crm.js';
 import { integrationRoutes } from './routes/integrations.js';
 import { mcpRoutes } from './routes/mcp.js';
@@ -62,6 +63,7 @@ export function createApp() {
   const v1 = new Hono<AppContextEnv>();
   v1.route('/', authRoutes);
   v1.route('/', brainRoutes);
+  v1.route('/', copilotRoutes);
   v1.route('/', alertRoutes);
   v1.route('/', crmRoutes);
   v1.route('/', ontologyRoutes);

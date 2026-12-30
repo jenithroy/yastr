@@ -21,11 +21,24 @@ import { writeAuditEvent } from '../middleware/audit.js';
 import { requireAuth } from '../middleware/auth.js';
 import { getPrincipal, sendGovernedJson } from '../middleware/policy.js';
 import { claimActionForSend, releaseClaimedAction } from '../services/action-dispatcher.js';
+import { logOutcomeToDreaming } from '../services/copilot.js';
 import { DailySendLimitError, sendApprovedEmail } from '../services/mailer.js';
 import { computeDecisionEditDelta } from '../services/rule-pr-engine.js';
 import { buildProvenance, loadDqRuns } from '../services/provenance.js';
 
 export const actionRoutes = new Hono<AppContextEnv>();
+
+function fireAndForget(
+  c: { executionCtx?: { waitUntil(promise: Promise<unknown>): void } },
+  work: Promise<unknown>,
+): void {
+  const safe = work.catch(() => undefined);
+  try {
+    c.executionCtx?.waitUntil(safe);
+  } catch {
+    // Hono throws when executionCtx is absent in unit tests; promise still runs safely
+  }
+}
 
 actionRoutes.get('/actions', requireAuth, async (c) => {
   const principal = getPrincipal(c);
@@ -359,6 +372,20 @@ actionRoutes.post('/actions/:id/approve', requireAuth, async (c) => {
     },
   });
 
+  fireAndForget(
+    c,
+    logOutcomeToDreaming(c.env, principal, {
+      decision: 'approve',
+      action_id: existing.id,
+      playbook: existing.playbook,
+      subject_name: existing.subjectName,
+      impact_gbp: Number((existing.impactPence / 100).toFixed(2)),
+      note: parsed.data.note ?? null,
+      edited_draft: Boolean(parsed.data.draft),
+      delivery_mode: delivery.delivery_mode,
+    }),
+  );
+
   return sendGovernedJson(c, {
     action_id: existing.id,
     status: 'done',
@@ -430,6 +457,18 @@ actionRoutes.post('/actions/:id/dismiss', requireAuth, async (c) => {
     resourceId: existing.id,
     metadata: { reason: parsed.data.reason, decision_id: decisionId },
   });
+
+  fireAndForget(
+    c,
+    logOutcomeToDreaming(c.env, principal, {
+      decision: 'dismiss',
+      action_id: existing.id,
+      playbook: existing.playbook,
+      subject_name: existing.subjectName,
+      impact_gbp: Number((existing.impactPence / 100).toFixed(2)),
+      note: parsed.data.reason,
+    }),
+  );
 
   return sendGovernedJson(c, {
     action_id: existing.id,
@@ -512,6 +551,20 @@ actionRoutes.post('/actions/:id/schedule', requireAuth, async (c) => {
       decision_id: decisionId,
     },
   });
+
+  fireAndForget(
+    c,
+    logOutcomeToDreaming(c.env, principal, {
+      decision: 'schedule',
+      action_id: existing.id,
+      playbook: existing.playbook,
+      subject_name: existing.subjectName,
+      impact_gbp: Number((existing.impactPence / 100).toFixed(2)),
+      note: parsed.data.note ?? null,
+      edited_draft: Boolean(parsed.data.draft),
+      scheduled_for: parsed.data.scheduled_for,
+    }),
+  );
 
   return sendGovernedJson(c, {
     action_id: existing.id,
