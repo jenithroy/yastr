@@ -47,9 +47,9 @@ EMAIL_MODE = "dry_run"
 DAILY_EMAIL_LIMIT = "50"
 SESSION_COOKIE_SECURE = "true"
 OAUTH_REDIRECT_BASE_URL = "https://yastr.cloud"
-# No DuckDB engine on the free tier: empty means "not configured", so engine calls fall back to the
-# D1 read-cache. (The top-level value is a local-dev address and must never reach a deployed worker.)
-ENGINE_URL = ""
+# Live LadybugDB + DuckDB engine hosted via Cloudflare Tunnel (protected by ENGINE_INTERNAL_TOKEN secret).
+# Automatically falls back to D1 BFS traversal/shortest-path if the tunnel host is temporarily offline.
+ENGINE_URL = "https://engine.yastr.cloud"
 
 # R2 (DATA_LAKE) is deliberately not bound on the free tier: R2 is not enabled on the account, and a
 # binding to a missing bucket fails the deploy. Without it only the sync-agent upload endpoint

@@ -1210,40 +1210,50 @@ export function createOntologyGraphStore(env: Env): OntologyGraphStore {
       let edges: TraversalEdge[];
 
       if (useLadybug) {
-        await engineGraphSync(env, {
-          company_id: companyId,
-          nodes: snapshot.nodes,
-          edges: snapshot.edges,
-        });
-        const lbugRes = await engineGraphTraverse(env, {
-          company_id: companyId,
-          entity_id: entityId,
-          max_hops: safeHops,
-          allowed_types: allowedTypes,
-          rep_code: rowFilter.rep_code ?? null,
-          max_nodes: 60,
-        });
-        if (!lbugRes || lbugRes.root.type !== entityType) return null;
+        try {
+          await engineGraphSync(env, {
+            company_id: companyId,
+            nodes: snapshot.nodes,
+            edges: snapshot.edges,
+          });
+          const lbugRes = await engineGraphTraverse(env, {
+            company_id: companyId,
+            entity_id: entityId,
+            max_hops: safeHops,
+            allowed_types: allowedTypes,
+            rep_code: rowFilter.rep_code ?? null,
+            max_nodes: 60,
+          });
+          if (!lbugRes || lbugRes.root.type !== entityType) return null;
 
-        // Enforce playbook-level RBAC on action nodes returned from LadybugDB
-        const allowedNodeIds = new Set<string>([lbugRes.root.id]);
-        const filteredNodes = lbugRes.nodes.filter((n) => {
-          if (n.type === 'action') {
-            const pb = n.properties.playbook as PlaybookName | undefined;
-            if (!pb || !allowedPlaybooks.has(pb)) return false;
-          }
-          allowedNodeIds.add(n.id);
-          return true;
-        });
-        const filteredEdges = lbugRes.edges.filter(
-          (e) => allowedNodeIds.has(e.from_id) && allowedNodeIds.has(e.to_id),
-        );
+          // Enforce playbook-level RBAC on action nodes returned from LadybugDB
+          const allowedNodeIds = new Set<string>([lbugRes.root.id]);
+          const filteredNodes = lbugRes.nodes.filter((n) => {
+            if (n.type === 'action') {
+              const pb = n.properties.playbook as PlaybookName | undefined;
+              if (!pb || !allowedPlaybooks.has(pb)) return false;
+            }
+            allowedNodeIds.add(n.id);
+            return true;
+          });
+          const filteredEdges = lbugRes.edges.filter(
+            (e) => allowedNodeIds.has(e.from_id) && allowedNodeIds.has(e.to_id),
+          );
 
-        engine = 'ladybugdb';
-        engineVersion = lbugRes.engine_version;
-        root = lbugRes.root;
-        nodes = filteredNodes;
-        edges = filteredEdges;
+          engine = 'ladybugdb';
+          engineVersion = lbugRes.engine_version;
+          root = lbugRes.root;
+          nodes = filteredNodes;
+          edges = filteredEdges;
+        } catch (err) {
+          // Graceful resilience: if a remote tunnel/engine host is temporarily unreachable, fall back to D1 BFS
+          console.warn('LadybugDB traverse unavailable, falling back to D1 property graph:', err);
+          const bfsRes = bfsTraverseSnapshot(snapshot, principal, entityType, entityId, safeHops);
+          if (!bfsRes) return null;
+          root = bfsRes.root;
+          nodes = bfsRes.nodes;
+          edges = bfsRes.edges;
+        }
       } else {
         const bfsRes = bfsTraverseSnapshot(snapshot, principal, entityType, entityId, safeHops);
         if (!bfsRes) return null;
@@ -1295,47 +1305,52 @@ export function createOntologyGraphStore(env: Env): OntologyGraphStore {
       const snapshot = await buildCompanyGraphSnapshot(d1, companyId);
 
       if (useLadybug) {
-        await engineGraphSync(env, {
-          company_id: companyId,
-          nodes: snapshot.nodes,
-          edges: snapshot.edges,
-        });
-        const lbugRes = await engineGraphPath(env, {
-          company_id: companyId,
-          from_id: input.from_id,
-          to_id: input.to_id,
-          max_hops: safeHops,
-          allowed_types: allowedTypes,
-          rep_code: rowFilter.rep_code ?? null,
-        });
-
-        // Verify no disallowed-playbook action sits on the path
-        if (lbugRes.found) {
-          const hasForbiddenAction = lbugRes.nodes.some((n) => {
-            if (n.type !== 'action') return false;
-            const pb = n.properties.playbook as PlaybookName | undefined;
-            return !pb || !allowedPlaybooks.has(pb);
+        try {
+          await engineGraphSync(env, {
+            company_id: companyId,
+            nodes: snapshot.nodes,
+            edges: snapshot.edges,
           });
-          if (hasForbiddenAction) {
-            return {
-              engine: 'ladybugdb',
-              engine_version: lbugRes.engine_version,
-              found: false,
-              hop_count: 0,
-              nodes: [],
-              edges: [],
-            };
-          }
-        }
+          const lbugRes = await engineGraphPath(env, {
+            company_id: companyId,
+            from_id: input.from_id,
+            to_id: input.to_id,
+            max_hops: safeHops,
+            allowed_types: allowedTypes,
+            rep_code: rowFilter.rep_code ?? null,
+          });
 
-        return {
-          engine: 'ladybugdb',
-          engine_version: lbugRes.engine_version,
-          found: lbugRes.found,
-          hop_count: lbugRes.hop_count,
-          nodes: lbugRes.nodes,
-          edges: lbugRes.edges,
-        };
+          // Verify no disallowed-playbook action sits on the path
+          if (lbugRes.found) {
+            const hasForbiddenAction = lbugRes.nodes.some((n) => {
+              if (n.type !== 'action') return false;
+              const pb = n.properties.playbook as PlaybookName | undefined;
+              return !pb || !allowedPlaybooks.has(pb);
+            });
+            if (hasForbiddenAction) {
+              return {
+                engine: 'ladybugdb',
+                engine_version: lbugRes.engine_version,
+                found: false,
+                hop_count: 0,
+                nodes: [],
+                edges: [],
+              };
+            }
+          }
+
+          return {
+            engine: 'ladybugdb',
+            engine_version: lbugRes.engine_version,
+            found: lbugRes.found,
+            hop_count: lbugRes.hop_count,
+            nodes: lbugRes.nodes,
+            edges: lbugRes.edges,
+          };
+        } catch (err) {
+          console.warn('LadybugDB shortest-path unavailable, falling back to D1 property graph:', err);
+          return bfsShortestPathSnapshot(snapshot, principal, input.from_id, input.to_id, safeHops);
+        }
       }
 
       return bfsShortestPathSnapshot(snapshot, principal, input.from_id, input.to_id, safeHops);
@@ -1372,9 +1387,18 @@ export function createOntologyGraphStore(env: Env): OntologyGraphStore {
         });
       } catch (err) {
         if (err instanceof EngineHttpError) {
+          if (err.status >= 500) {
+            throw new GraphStoreError(
+              503,
+              'LadybugDB engine is temporarily unreachable (check your local engine & Cloudflare Tunnel).',
+            );
+          }
           throw new GraphStoreError(err.status, err.message);
         }
-        throw err;
+        throw new GraphStoreError(
+          503,
+          'LadybugDB engine is temporarily unreachable (check your local engine & Cloudflare Tunnel).',
+        );
       }
     },
 

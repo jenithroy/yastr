@@ -129,7 +129,10 @@ async function callEngine(
   }
 
   const baseUrl = (env.ENGINE_URL || 'http://127.0.0.1:8080').replace(/\/$/, '');
-  return fetch(`${baseUrl}${path}`, init);
+  return fetch(`${baseUrl}${path}`, {
+    ...init,
+    signal: AbortSignal.timeout(10_000),
+  });
 }
 
 export interface EngineGraphSnapshotNode {

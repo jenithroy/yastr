@@ -1,4 +1,8 @@
+import { timingSafeEqual } from 'node:crypto';
+import fs from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
 import { z } from 'zod';
 import { OntologyObjectTypeSchema } from '@yastr/ontology';
 import { storageConfigFromEnv } from './duckdb.js';
@@ -11,8 +15,33 @@ import { runPipeline } from './pipeline.js';
 import { getOntologyObjectProfile, listOntologyObjects } from './query.js';
 import type { PipelineRunRequest } from './types.js';
 
-const PORT = Number.parseInt(process.env.PORT ?? '8080', 10);
-const INTERNAL_TOKEN = process.env.ENGINE_INTERNAL_TOKEN ?? '';
+function loadLocalGatewayEnv(): void {
+  const envPath =
+    process.env.MEMORY_GATEWAY_ENV_FILE?.trim() ||
+    path.join(os.homedir(), '.yastr-memory', 'gateway.env');
+  if (!fs.existsSync(envPath)) return;
+  for (const line of fs.readFileSync(envPath, 'utf8').split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const eq = trimmed.indexOf('=');
+    if (eq <= 0) continue;
+    const key = trimmed.slice(0, eq).trim();
+    let val = trimmed.slice(eq + 1).trim();
+    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+      val = val.slice(1, -1);
+    }
+    if (!process.env[key]) {
+      process.env[key] = val;
+    }
+  }
+}
+
+function tokenMatches(provided: string, expected: string): boolean {
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
 
 const ListQuerySchema = z.object({
   company_id: z.string().min(1),
@@ -99,9 +128,13 @@ function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.end(body);
 }
 
-export function createEngineServer(options?: { ladybug?: LadybugGraphManager }) {
+export function createEngineServer(options?: {
+  ladybug?: LadybugGraphManager;
+  internalToken?: string;
+}) {
   const storage = storageConfigFromEnv();
   const ladybug = options?.ladybug ?? createLadybugManagerFromEnv();
+  const internalToken = (options?.internalToken ?? process.env.ENGINE_INTERNAL_TOKEN ?? '').trim();
 
   const server = createServer(async (req, res) => {
     try {
@@ -114,12 +147,14 @@ export function createEngineServer(options?: { ladybug?: LadybugGraphManager }) 
           storage_mode: storage.mode,
           graph_engine: 'ladybugdb',
           graph_engine_version: ladybugVersion,
+          auth_required: internalToken.length > 0,
         });
       }
 
-      if (INTERNAL_TOKEN) {
-        const authHeader = req.headers['x-engine-token'];
-        if (authHeader !== INTERNAL_TOKEN) {
+      if (internalToken) {
+        const authHeader =
+          typeof req.headers['x-engine-token'] === 'string' ? req.headers['x-engine-token'].trim() : '';
+        if (!authHeader || !tokenMatches(authHeader, internalToken)) {
           return sendJson(res, 401, { error: 'Unauthorized engine call' });
         }
       }
@@ -238,8 +273,12 @@ export function createEngineServer(options?: { ladybug?: LadybugGraphManager }) 
 const isDirect =
   process.argv[1]?.endsWith('server.ts') || process.argv[1]?.endsWith('server.js');
 if (isDirect) {
+  loadLocalGatewayEnv();
+  const port = Number.parseInt(process.env.ENGINE_PORT ?? process.env.PORT ?? '8080', 10) || 8080;
+  const host = process.env.ENGINE_HOST ?? '127.0.0.1';
   const server = createEngineServer();
-  server.listen(PORT, '0.0.0.0', () => {
-    console.log(`yastr DuckDB + LadybugDB engine listening on http://127.0.0.1:${PORT}`);
+  server.listen(port, host, () => {
+    const authState = process.env.ENGINE_INTERNAL_TOKEN ? 'x-engine-token ON' : 'no token';
+    console.log(`yastr DuckDB + LadybugDB engine listening on http://${host}:${port} (${authState})`);
   });
 }

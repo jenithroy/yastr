@@ -68,17 +68,27 @@ async function main() {
     const envPath = path.join(os.homedir(), '.yastr-memory', 'gateway.env');
     fs.mkdirSync(path.dirname(envPath), { recursive: true });
     let token = process.env.MEMORY_MCP_TOKEN?.trim() || '';
+    let engineToken = process.env.ENGINE_INTERNAL_TOKEN?.trim() || '';
     let createdNew = false;
 
-    if (!fs.existsSync(envPath) || flags.rotate === true || token.length < 24) {
-      token = `ymcp_${randomBytes(24).toString('hex')}`;
-      createdNew = true;
+    if (!fs.existsSync(envPath) || flags.rotate === true || token.length < 24 || engineToken.length < 24) {
+      if (!token || flags.rotate === true || token.length < 24) {
+        token = `ymcp_${randomBytes(24).toString('hex')}`;
+        createdNew = true;
+      }
+      if (!engineToken || flags.rotate === true || engineToken.length < 24) {
+        engineToken = `yeng_${randomBytes(24).toString('hex')}`;
+        createdNew = true;
+      }
       const lines = [
-        '# yastr Local AI + LadybugDB Memory MCP Gateway configuration',
-        '# Keep this file private — anyone with MEMORY_MCP_TOKEN can query your local AI & memory.',
+        '# yastr Local AI + LadybugDB Engine & Memory MCP Gateway configuration',
+        '# Keep this file private — anyone with these tokens can query your local AI & graph engine.',
         `MEMORY_MCP_TOKEN=${token}`,
+        `ENGINE_INTERNAL_TOKEN=${engineToken}`,
         `MEMORY_MCP_HOST=${typeof flags.host === 'string' ? flags.host : '0.0.0.0'}`,
         `MEMORY_MCP_PORT=${typeof flags.port === 'string' ? flags.port : '4141'}`,
+        `ENGINE_HOST=${process.env.ENGINE_HOST ?? '127.0.0.1'}`,
+        `ENGINE_PORT=${process.env.ENGINE_PORT ?? '8080'}`,
         `MEMORY_DB_PATH=${dbPath}`,
         `OLLAMA_URL=${process.env.OLLAMA_URL ?? 'http://127.0.0.1:11434'}`,
         `OLLAMA_CHAT_MODEL=${process.env.OLLAMA_CHAT_MODEL ?? 'llama3.1:8b'}`,
